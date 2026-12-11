@@ -1,0 +1,11 @@
+#! fixture proton-vault-data (made-up values are filled in at run time)
+{"version": "1.21.2", "userId": "{{uid:random:20}}", "encrypted": false, "vaults": {"{{sid:random:20}}": {"name": "Personal", "description": "", "display": {"color": 0, "icon": 0}, "items": [
+ {"itemId": "{{i1:random:20}}", "shareId": "{{sid}}", "state": 1, "aliasEmail": null, "contentFormatVersion": 6, "createTime": 1767225600, "modifyTime": 1767225600, "pinned": false,
+  "data": {"metadata": {"name": "{{t1:word}}", "note": "{{n1:note}}", "itemUuid": "{{u0:hex:8}}"}, "type": "login",
+   "extraFields": [{"fieldName": "Recovery code", "type": "hidden", "data": {"content": "{{r1:random:16}}"}}],
+   "content": {"itemEmail": "{{u1:email}}", "itemUsername": "", "password": "{{p1:password-esc:20|json}}", "urls": ["https://{{h1:host}}/"], "totpUri": "otpauth://totp/x?secret={{o1:base32:32}}", "passkeys": []}}},
+ {"itemId": "{{i2:random:20}}", "shareId": "{{sid}}", "state": 2, "aliasEmail": null, "contentFormatVersion": 6, "createTime": 1767225600, "modifyTime": 1767225600, "pinned": false,
+  "data": {"metadata": {"name": "{{t2:word}}", "note": "", "itemUuid": "{{u2:hex:8}}"}, "type": "note", "extraFields": [], "content": {}}},
+ {"itemId": "{{i3:random:20}}", "shareId": "{{sid}}", "state": 1, "aliasEmail": "{{e3:email}}", "contentFormatVersion": 6, "createTime": 1767225600, "modifyTime": 1767225600, "pinned": false,
+  "data": {"metadata": {"name": "{{t3:word}}", "note": "", "itemUuid": "{{u3:hex:8}}"}, "type": "alias", "extraFields": [], "content": {}}}
+]}}}

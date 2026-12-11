@@ -1,0 +1,68 @@
+#!/bin/bash
+# M5 end to end with the debug build and two throwaway binaries: the broker starts a program suspended and lets it
+# run only if the kernel's cdhash of what it loaded is the one taken at the pin check. A file swapped while the
+# approval waits is killed before it runs. Also: stdin, exit codes and the key in the environment still work.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+W=$(mktemp -d "${TMPDIR:-/tmp}/hp-spawn.XXXXXX")
+trap 'rm -rf "$W"' EXIT
+(cd native && swift build -q) || { echo "SPAWNCHECK FAIL build"; exit 1; }
+B=native/.build/debug/hushporter
+export HUSHPORTER_TEST_STATE="$W/s"
+fail=0
+ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fail=1; }
+for n in a b; do
+  # Writes its name, the length of the key it got (never the value) and whether a caller's EDITOR reached it to
+  # $HUSHPORTER_SPAWN_TEST_MARK (debug builds pass HUSHPORTER_* through; X4 builds the rest); exits with its first argument.
+  cat > "$W/$n.c" <<C
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int c, char **v) {
+  const char *k = getenv("PLANT");
+  const char *m = getenv("HUSHPORTER_SPAWN_TEST_MARK");
+  if (!m) return 99;
+  FILE *f = fopen(m, "a");
+  fprintf(f, "$n ran keylen=%zu editor=%s\\n", k ? strlen(k) : 0, getenv("EDITOR") ? "yes" : "no");
+  fclose(f);
+  return c > 1 ? atoi(v[1]) : 0;
+}
+C
+  cc -o "$W/$n" "$W/$n.c" || { echo "SPAWNCHECK FAIL cc"; exit 1; }
+done
+
+# 1. No swap: runs, exit code comes back.
+cp "$W/a" "$W/prog"
+HUSHPORTER_SPAWN_TEST_MARK="$W/m1" EDITOR=/tmp/x $B check --test-spawn "$W/prog" 3; rc=$?
+[ "$rc" = 3 ] && grep -q '^a ran keylen=24 ' "$W/m1" && ok "unchanged program runs with the key, exit 3 comes back" || bad "unchanged program (rc $rc, $(cat "$W/m1" 2>/dev/null))"
+grep -q 'editor=no$' "$W/m1" && ok "the caller's EDITOR does not reach the program (X4: its environment is built)" || bad "the caller's EDITOR reached the program: $(cat "$W/m1" 2>/dev/null)"
+
+# 2. Swapped while the approval waits: killed before it runs.
+cp "$W/a" "$W/prog"
+( HUSHPORTER_SPAWN_TEST_MARK="$W/m2" HUSHPORTER_SPAWN_TEST_WAIT="$W/go" $B check --test-spawn "$W/prog" > "$W/o2" 2> "$W/e2"; echo $? > "$W/rc2" ) &
+for _ in $(seq 100); do [ -e "$W/go.ready" ] && break; /bin/sleep 0.1; done
+cp "$W/b" "$W/prog.new" && mv -f "$W/prog.new" "$W/prog"
+touch "$W/go"; wait
+[ "$(cat "$W/rc2")" = 77 ] && [ ! -e "$W/m2" ] && ok "a file swapped during the approval is stopped before it runs (exit 77, it wrote nothing)" || bad "swap ran: rc $(cat "$W/rc2"), $(cat "$W/m2" 2>/dev/null)"
+grep -q 'changed after it was checked' "$W/e2" && ok "the refusal says why" || bad "refusal text: $(cat "$W/e2")"
+grep -q 'changed after the pin check' "$W/s/audit.log" 2>/dev/null || grep -rq 'changed after the pin check' "$W/s" && ok "the refusal is in the audit log" || bad "no audit line"
+
+# 3. Rewritten in place (same inode) while waiting: also stopped.
+cp "$W/a" "$W/prog"
+( HUSHPORTER_SPAWN_TEST_MARK="$W/m3" HUSHPORTER_SPAWN_TEST_WAIT="$W/go3" $B check --test-spawn "$W/prog" > /dev/null 2>&1; echo $? > "$W/rc3" ) &
+for _ in $(seq 100); do [ -e "$W/go3.ready" ] && break; /bin/sleep 0.1; done
+cat "$W/b" > "$W/prog"
+touch "$W/go3"; wait
+[ "$(cat "$W/rc3")" != 0 ] && [ ! -e "$W/m3" ] && ok "a file rewritten in place is stopped too (exit $(cat "$W/rc3"))" || bad "in-place rewrite ran: rc $(cat "$W/rc3")"
+
+# 4. stdin still reaches the program, output is scrubbed.
+out=$(HUSHPORTER_SPAWN_TEST_STDIN="hello fixture-spawn-value-1234" $B check --test-spawn /bin/cat)
+[ "$out" = "hello [secret PLANT]" ] && ok "stdin reaches the program and its output is scrubbed" || bad "stdin: $out"
+
+# 5. SIGTERM to the broker reaches the program, and its signal comes back as 128 + 15.
+$B check --test-spawn /bin/sleep 30 & bp=$!
+/bin/sleep 0.5; kill -TERM $bp; wait $bp; rc=$?
+[ "$rc" = 143 ] && ! pgrep -f '^/bin/sleep 30$' >/dev/null && ok "SIGTERM is forwarded and the program's signal comes back (143)" || bad "signal forwarding (rc $rc)"
+
+[ $fail = 0 ] && echo "SPAWNCHECK PASS" || echo "SPAWNCHECK FAIL"
+exit $fail

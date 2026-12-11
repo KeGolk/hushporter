@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Check the debug CLI's signing-agent lifetime with disposable files and process groups."""
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+binary = root / "native/.build/debug/hushporter"
+if not binary.is_file():
+    raise SystemExit("Build the debug hushporter first with swift build --package-path native")
+
+
+def group_exists(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+with tempfile.TemporaryDirectory(prefix="hp-sign-") as scratch:
+    here = Path(scratch)
+    state = here / "state"
+    state.mkdir(mode=0o700)
+    env = {
+        "PATH": "/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch,
+        "SSH_ASKPASS_REQUIRE": "never", "HUSHPORTER_CI_NO_PANELS": "1",
+        "HUSHPORTER_TEST_STATE": str(state), "HUSHPORTER_SSHCERT_TEST_APPROVE": "yes",
+    }
+    quiet = dict(cwd=here, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for key in ("ca", "user"):
+        subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True, **quiet)
+    shutil.copyfile(here / "ca.pub", state / "TESTCA.ca.pub")
+    (here / "invalid").write_text("synthetic invalid key\n")
+    cli = [str(binary), "ssh-cert", "TESTCA", "--pub", str(here / "user.pub"), "--principal", "fixture-user", "--minutes", "5"]
+    for key, expected in [("ca", 0), ("invalid", 1)]:
+        env["HUSHPORTER_SSHCERT_TEST_KEY_FILE"] = str(here / key)
+        proc = subprocess.Popen(cli, start_new_session=True, **dict(quiet, stderr=subprocess.PIPE))
+        try:
+            _, error = proc.communicate(timeout=15)
+            if key == "invalid" and b"the CA key did not load" not in error:
+                raise SystemExit("FAIL invalid: the intended key-load failure was not observed")
+            if proc.returncode != expected or group_exists(proc.pid) or any(state.glob("hp-ca-*")):
+                raise SystemExit(f"FAIL {key}: unexpected signing status or a signing helper remained")
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=5)
+        print(f"ok {key}: expected exit and no signing helper or socket directory")

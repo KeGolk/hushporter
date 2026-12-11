@@ -1,0 +1,68 @@
+#!/bin/bash
+# `hushporter receipts reset` (Stand-in 9): starts a new receipt log after Touch ID, keeps the old one under a dated
+# name, clears the stored head, and refuses while a gate runs. Runs the debug build from this checkout in a scratch
+# state folder (HUSHPORTER_TEST_STATE), where the head is a file, so the real keychain is never read or changed.
+# HUSHPORTER_TEST_CONFIRM=yes answers the panel yes; HUSHPORTER_SNAPSHOT_CONFIRM renders it off screen and answers no.
+# No vault item, no Touch ID, no panel on screen. Test values only.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$here/native" && swift build -q) || exit 1
+B="$here/native/.build/debug/hushporter"
+t=$(mktemp -d); HTTP=""
+trap '[ -n "$HTTP" ] && kill $HTTP 2>/dev/null; pkill -P $$ 2>/dev/null; rm -rf "$t"' EXIT
+KEY=$(openssl rand -hex 32)
+fail=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fail=1; }
+
+# A chained log of 5 lines under KEY, and the head the keychain would hold, in state folder $1. $2: edit line 2.
+setup() {
+  rm -rf "$1"; mkdir -p "$1/gate"
+  /usr/bin/python3 -I - "$KEY" "$1" "${2:-}" <<'PY'
+import hmac, hashlib, json, sys
+key, d, edit = bytes.fromhex(sys.argv[1]), sys.argv[2], sys.argv[3]
+prev, out = "start", []
+for n in range(5):
+    line = '{"v":"sti1","n":%d,"ts":"2026-10-29T16:00:0%d.000Z","decision":"forward","name":"K","prev":"%s"}' % (n, n, prev)
+    out.append(line); prev = hmac.new(key, line.encode(), hashlib.sha256).hexdigest()
+if edit: out[2] = out[2].replace('"forward"', '"refuse"')
+open(d + "/gate/receipts.jsonl", "w").write("\n".join(out) + "\n")
+open(d + "/receipts-head.json", "w").write(json.dumps({"count": 5, "last": prev}))
+PY
+}
+run() { local s=$1; shift; env HUSHPORTER_TEST_STATE="$s" HUSHPORTER_TEST_RECEIPT_KEY="$KEY" "$@" "$B" receipts reset > "$s.out" 2>&1; echo $?; }
+
+# 1. A whole log, approved: moved aside byte for byte, the head gone, written down as verified.
+S="$t/whole"; setup "$S"; before=$(shasum -a 256 < "$S/gate/receipts.jsonl")
+rc=$(run "$S" HUSHPORTER_TEST_CONFIRM=yes)
+kept=$(ls "$S/gate" | grep -E '^receipts-[0-9]{8}-[0-9]{6}\.jsonl$' | head -1)
+if [ "$rc" = 0 ] && [ ! -e "$S/gate/receipts.jsonl" ] && [ -n "$kept" ] && [ "$(shasum -a 256 < "$S/gate/$kept")" = "$before" ] && [ ! -e "$S/receipts-head.json" ] \
+   && grep -q 'the old one verified' "$S/audit.jsonl"; then ok "a whole log: kept as $kept, the head cleared, written down as verified"
+else bad "a whole log (rc $rc): $(cat "$S.out")"; fi
+
+# 2. An edited log, approved: the same, written down as not verifying.
+S="$t/edited"; setup "$S" edit
+rc=$(run "$S" HUSHPORTER_TEST_CONFIRM=yes)
+if [ "$rc" = 0 ] && [ ! -e "$S/gate/receipts.jsonl" ] && grep -q 'did not verify' "$S/audit.jsonl"; then ok "an edited log: moved aside, written down as not verifying"
+else bad "an edited log (rc $rc): $(cat "$S.out")"; fi
+
+# 3. Not approved: nothing changes. Control: the same assertion fails on case 1's folder.
+unchanged() { [ -e "$1/gate/receipts.jsonl" ] && [ -e "$1/receipts-head.json" ] && [ "$(ls "$1/gate" | grep -c '^receipts-')" = 0 ]; }
+S="$t/no"; setup "$S"; mkdir -p "$t/snap"
+rc=$(run "$S" HUSHPORTER_SNAPSHOT_CONFIRM="$t/snap")
+if [ "$rc" = 1 ] && unchanged "$S" && [ -s "$t/snap/confirm-light.png" ]; then ok "not approved: the log and the head are as they were"
+else bad "not approved (rc $rc): $(cat "$S.out")"; fi
+if unchanged "$t/whole"; then bad "control: the unchanged check could not see case 1's reset"; else ok "control: the unchanged check sees a reset"; fi
+
+# 4. A gate still answers on this state folder: refused, nothing changes.
+S="$t/running"; setup "$S"
+(cd "$t" && exec /usr/bin/python3 -I -u -m http.server 0 --bind 127.0.0.1 > "$t/http.out" 2>&1) &
+HTTP=$!
+for _ in $(seq 50); do p=$(grep -o 'port [0-9]*' "$t/http.out" | grep -o '[0-9]*'); [ -n "$p" ] && break; sleep 0.1; done
+printf '{"port":%s,"keys":[]}' "${p:-0}" > "$S/gate/manifest.json"
+rc=$(run "$S" HUSHPORTER_TEST_CONFIRM=yes)
+if [ "$rc" = 75 ] && unchanged "$S"; then ok "a gate running: refused (75), nothing changed"
+else bad "a gate running (rc $rc, port ${p:-none}): $(cat "$S.out")"; fi
+
+[ $fail = 0 ] && echo "RECEIPTCHECK PASS" || echo "RECEIPTCHECK FAIL"
+exit $fail

@@ -1,0 +1,14 @@
+#! fixture enpass-json (made-up values are filled in at run time)
+{"folders": [{"icon": "", "parent_uuid": "", "title": "Work", "updated_at": 1767225600, "uuid": "{{f1:uuid}}"}],
+ "items": [
+  {"archived": 0, "auto_submit": 1, "category": "login", "createdAt": 1767225600, "favorite": 0, "icon": {}, "note": "{{n1:note}}", "subtitle": "", "template_type": "login.default",
+   "title": "{{t1:word}}", "trashed": 0, "updated_at": 1767225600, "uuid": "{{i1:uuid}}", "folders": ["{{f1}}"],
+   "fields": [
+    {"deleted": 0, "label": "Username", "order": 1, "sensitive": 0, "type": "username", "uid": 0, "value": "{{u1:email}}"},
+    {"deleted": 0, "label": "Password", "order": 2, "sensitive": 1, "type": "password", "uid": 1, "value": "{{p1:password-esc:20|json}}"},
+    {"deleted": 0, "label": "Website", "order": 3, "sensitive": 0, "type": "url", "uid": 2, "value": "https://{{h1:host}}"},
+    {"deleted": 0, "label": "TOTP", "order": 4, "sensitive": 1, "type": "totp", "uid": 3, "value": "{{o1:base32:32|spaced}}"},
+    {"deleted": 0, "label": "Security answer", "order": 5, "sensitive": 1, "type": "text", "uid": 4, "value": "{{a1:word}}"}
+   ]},
+  {"archived": 0, "category": "login", "createdAt": 1767225600, "favorite": 0, "note": "", "subtitle": "", "template_type": "login.default", "title": "{{t2:word}}", "trashed": 1, "updated_at": 1767225600, "uuid": "{{i2:uuid}}", "fields": []}
+ ]}

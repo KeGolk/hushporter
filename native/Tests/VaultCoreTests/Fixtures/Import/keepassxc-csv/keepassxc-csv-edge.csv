@@ -1,0 +1,8 @@
+﻿"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"
+"Root/Internet","Пример","kp","fixture-kpxc-pw-1","https://kp.example.test","fixture-kpxc-note-1
+second, line","JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP","0","2024-02-01T10:00:00Z","2024-01-01T10:00:00Z"
+"Root/Recycle Bin","Deleted","x","fixture-kpxc-pw-2","","","","0","2024-02-01T10:00:00Z","2024-01-01T10:00:00Z"
+"Root","Top","top","fixture-kpxc-pw-3","","","otpauth://totp/Ex:top?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP","0","2024-02-01T10:00:00Z","2024-01-01T10:00:00Z"
+"Root/Internet","Dup","d","fixture-kpxc-pw-4","https://dup.example.test","","","0","2024-02-01T10:00:00Z","2024-01-01T10:00:00Z"
+"Root/Internet","Dup","d","fixture-kpxc-pw-4","https://dup.example.test","","","0","2024-02-01T10:00:00Z","2024-01-01T10:00:00Z"
+"Root/Internet","Empty","","","","","","0","",""

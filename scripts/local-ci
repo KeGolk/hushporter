@@ -1,0 +1,142 @@
+#!/bin/bash
+# The release gate on this Mac, while GitHub Actions is off: the same steps as .github/workflows/ci.yml plus the
+# leak check. Writes ~/.cache/hushporter-repo/local-ci-YYYYMMDD-HHMM.log and prints its path. Needs no keychain item
+# and no Touch ID: the leak check plants its own value in a temporary folder.
+# --post: also put the result on the tested commit on GitHub as the "local CI" commit status. It goes through the
+# running gate with GITHUB_TOKEN's placeholder (from the gate's manifest), so no value and no new binding is involved;
+# the token needs commit status write and its scope must allow POST to /repos/KeGolk/hushporter/statuses. Only a
+# clean tree is posted, since the status speaks for that commit alone.
+# --post-only: run nothing; post success for HEAD from the newest log that tested exactly HEAD, clean, and passed.
+set -uo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+logs="$HOME/.cache/hushporter-repo"
+gatebin=/usr/local/libexec/hushporter/hushporter-gate
+post=0
+case "${1:-}" in
+  --post) post=1 ;;
+  --post-only) post=2 ;;
+  "") ;;
+  *) echo "usage: scripts/local-ci [--post | --post-only]" >&2; exit 64 ;;
+esac
+
+# post_status SHA STATE LOG: 0 once GitHub took the status.
+post_status() {
+  local sha=$1 state=$2 log=$3 manifest="$HOME/.local/state/hushporter/gate/manifest.json"
+  local steps failed port pid exe name ph="" format="" header="" i=0 body code
+  steps=$(grep -c '^exit ' "$log"); failed=$(grep -c '^exit [1-9]' "$log")
+  port=$(/usr/bin/plutil -extract port raw -o - "$manifest" 2>/dev/null)
+  # The manifest outlives its gate, and another program may hold the port since: the listener must be our gate.
+  pid=$([ -n "$port" ] && /usr/sbin/lsof -nP -a -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | head -1)
+  exe=$([ -n "$pid" ] && /usr/sbin/lsof -a -p "$pid" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
+  if [ -z "$pid" ] || [ "$exe" != "$gatebin" ]; then
+    echo "not posted: no gate running (the manifest names port ${port:-none}$([ -n "$pid" ] && echo ", held by ${exe:-pid $pid}")); start one: hushporter gate GITHUB_TOKEN"
+    return 1
+  fi
+  while name=$(/usr/bin/plutil -extract "keys.$i.name" raw -o - "$manifest" 2>/dev/null); do
+    if [ "$name" = GITHUB_TOKEN ]; then
+      ph=$(/usr/bin/plutil -extract "keys.$i.placeholder" raw -o - "$manifest")
+      format=$(/usr/bin/plutil -extract "keys.$i.format" raw -o - "$manifest")
+      header=$(/usr/bin/plutil -extract "keys.$i.header" raw -o - "$manifest")
+      break
+    fi
+    i=$((i + 1))
+  done
+  if [ -z "$ph" ]; then
+    echo "not posted: the running gate has no GITHUB_TOKEN; start one with it: hushporter gate GITHUB_TOKEN"
+    return 1
+  fi
+  body=$(printf '{"state":"%s","context":"local CI","description":"%s of %s steps passed on the maintainer'"'"'s Mac"}' \
+    "$state" "$((steps - failed))" "$steps")
+  # The placeholder goes on curl's stdin, not argv (MAINTENANCE lesson 2); -q skips ~/.curlrc (lesson 5).
+  code=$(printf 'header = "%s: %s"\n' "$header" "${format//\{value\}/$ph}" | /usr/bin/curl -q -sS -o /dev/null \
+    -w '%{http_code}' -K - -X POST -H 'Content-Type: application/json' -H 'Accept: application/vnd.github+json' \
+    --data-binary "$body" "http://127.0.0.1:$port/api.github.com/repos/KeGolk/hushporter/statuses/$sha")
+  case "$code" in
+    201) echo "posted: local CI $state on $sha"; return 0 ;;
+    403|429) echo "not posted: the gate or GitHub refused ($code; GITHUB_TOKEN's scope must allow POST to /repos/KeGolk/hushporter/statuses, and the token commit status write)" ;;
+    404|422) echo "not posted: GitHub answered $code (is $sha pushed, and may the token write commit statuses?)" ;;
+    *) echo "not posted: gate answered ${code:-nothing}" ;;
+  esac
+  return 1
+}
+
+if [ $post = 2 ]; then
+  sha=$(git -C "$here" rev-parse HEAD)
+  log=$(grep -lx "HEAD $sha" "$logs"/local-ci-*.log 2>/dev/null | sort | tail -1)
+  if [ -z "$log" ]; then echo "not posted: no local CI log tested $sha on a clean tree; run scripts/local-ci --post"; exit 1; fi
+  if ! grep -q '^LOCAL CI PASS' "$log"; then echo "not posted: $log did not pass"; exit 1; fi
+  echo "log: $log"
+  post_status "$sha" success "$log"; exit $?
+fi
+
+mkdir -p "$logs"
+log="$logs/local-ci-$(date +%Y%m%d-%H%M).log"
+fail=0
+release_build() {
+  swift build -c release --package-path "$here/native" &&
+    swift build -c release --package-path "$here/egress" --product hushporter-gate &&
+    swift build -c release --package-path "$here/mcp" --product hushporter-mcp
+}
+step() { # title command...
+  echo "== $1"; shift
+  "$@"; local rc=$?
+  echo "exit $rc"; [ $rc = 0 ] || fail=1
+}
+{
+  echo "local CI, $(date)"
+  echo "HEAD $(git -C "$here" rev-parse HEAD)$(git -C "$here" diff --quiet HEAD -- || echo ' (with uncommitted changes)')"
+  echo "installed $(/usr/local/libexec/hushporter/hushporter --version 2>/dev/null || echo none)"
+  step "swift test native" env HUSHPORTER_SLOW_TESTS=1 swift test --package-path "$here/native"
+  step "swift test egress" swift test --package-path "$here/egress"
+  step "swift test mcp" swift test --package-path "$here/mcp"
+  step "mcpparentcheck" bash "$here/scripts/mcpparentcheck"
+  # The products as install.sh builds them: a release build can fail where debug and the tests pass (2026-11-10,
+  # a DEBUG-only name used outside #if DEBUG).
+  step "release build" release_build
+  step "plugin tests" claude plugin test "$here"
+  step "leakcheck" bash "$here/egress/scripts/leakcheck.sh"
+  step "importcheck" bash "$here/scripts/importcheck"
+  step "importformatcheck" sh "$here/scripts/importformatcheck"
+  step "sbomcheck" bash "$here/scripts/sbomcheck"
+  step "sumscheck" bash "$here/scripts/sumscheck"
+  step "securitytxtcheck" bash "$here/scripts/securitytxtcheck"
+  step "scanner catalog current" python3 -I "$here/scanner/tools/gen_swift.py" --check
+  step "scannercheck" bash "$here/scripts/scannercheck"
+  step "memcheck" bash "$here/scripts/memcheck"
+  step "sshcheck" bash "$here/scripts/sshcheck"
+  step "pgcheck" bash "$here/scripts/pgcheck"
+  step "sshcacheck" bash "$here/scripts/sshcacheck"
+  step "sshcertcleanupcheck" python3 "$here/scripts/sshcertcleanupcheck"
+  step "spawncheck" bash "$here/scripts/spawncheck"
+  # handovercheck shows a Touch ID panel: skipped with the other two under HUSHPORTER_CI_NO_PANELS (below).
+  if [ "${HUSHPORTER_CI_NO_PANELS:-}" = 1 ]; then echo "== handovercheck"; echo "skipped (HUSHPORTER_CI_NO_PANELS)"; skipped=1
+  else step "handovercheck" bash "$here/scripts/handovercheck"; fi
+  step "gatelockcheck" bash "$here/scripts/gatelockcheck"
+  step "onegatecheck" bash "$here/scripts/onegatecheck"
+  step "helpcheck" bash "$here/scripts/helpcheck"
+  step "panelguardcheck" bash "$here/scripts/panelguardcheck"
+  step "askpasscheck" python3 -I "$here/scripts/askpasscheck"
+  # HUSHPORTER_CI_NO_PANELS=1: while nobody is at the Mac, skip the three checks that put a panel on screen
+  # (panelcheck, termcheck, handovercheck). Such a run ends LOCAL CI PARTIAL, never PASS, so ship.sh and --post never take it for a full one.
+  if [ "${HUSHPORTER_CI_NO_PANELS:-}" = 1 ]; then echo "== panelcheck"; echo "skipped (HUSHPORTER_CI_NO_PANELS)"; skipped=1
+  else step "panelcheck" bash "$here/scripts/panelcheck"; fi
+  step "a11ycheck" bash "$here/scripts/a11ycheck"
+  if [ "${HUSHPORTER_CI_NO_PANELS:-}" = 1 ]; then echo "== termcheck"; echo "skipped (HUSHPORTER_CI_NO_PANELS)"; skipped=1
+  else step "termcheck" bash "$here/scripts/termcheck"; fi
+  step "fillcheck" env PLAYWRIGHT_DIR="${PLAYWRIGHT_DIR:-$HOME/.cache/hushporter-repo/playwright}" bash "$here/scripts/fillcheck"
+  step "gitleaks full history" gitleaks git --no-banner --redact --log-opts=HEAD "$here"
+  if [ $fail != 0 ]; then echo "LOCAL CI FAIL"; elif [ "${skipped:-0}" = 1 ]; then echo "LOCAL CI PARTIAL"; else echo "LOCAL CI PASS"; fi
+} 2>&1 | grep -vE '^(\[[0-9]+ ?/ ?[0-9]+\]|Building|Compiling|Build complete|◇ |↳ |✔ Test [a-zA-Z0-9_]+\(\)|Test Suite |[[:space:]]+Executed 0 tests)' > "$log"
+grep -E '^(== |exit |LOCAL CI|LEAKCHECK|MCPPARENTCHECK|IMPORTCHECK|IMPORTFORMATCHECK|SBOMCHECK|SUMSCHECK|SECURITYTXTCHECK|MEMCHECK|SSHCHECK|PGCHECK|FILLCHECK|SSHCACHECK|SPAWNCHECK|PANELCHECK|A11YCHECK|SCANNERCHECK|TERMCHECK|FAIL|✘|✔ Test run| *[0-9]+ (pass|fail))' "$log"
+echo "log: $log"
+grep -q '^LOCAL CI PASS' "$log"; rc=$?
+if [ $post = 1 ]; then
+  sha=$(git -C "$here" rev-parse HEAD)
+  if ! git -C "$here" diff --quiet HEAD --; then
+    echo "not posted: uncommitted changes, so the result is not $sha's"
+  else
+    [ $rc = 0 ] && state=success || state=failure
+    post_status "$sha" "$state" "$log"
+  fi
+fi
+exit $rc

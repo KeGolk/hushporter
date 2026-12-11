@@ -1,0 +1,6 @@
+"url","username","password","httpRealm","formActionOrigin","guid","timeCreated","timeLastUsed","timePasswordChanged"
+"https://ff.example.test","cy","fixture-ff-pw-1",,"https://ff.example.test","{g1}","1700000000000","1700000500000","1700000900000"
+"https://ff.example.test","cy","fixture-ff-pw-2",,"https://ff.example.test","{g2}","1700000000000","1700000500000","1700001900000"
+"https://кирилица.example.test","ћирил","fixture-ff-pw-3",,,"{g3}","1700000000000","1700000500000","1700000900000"
+"chrome://FirefoxAccounts","x","fixture-ff-pw-4",,,"{g4}","1","1","1"
+"https://nopass.example.test","u",,,,"{g5}","1","1","1"

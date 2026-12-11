@@ -1,0 +1,10 @@
+# site settings
+NODE_ENV=development
+OPENAI_API_KEY={{e1:shape:api key@sk-proj-}}
+STRIPE_SECRET_KEY={{e2:shape:stripe key@sk_live_}}
+STRIPE_TEST_SECRET_KEY={{e3:shape:stripe key@sk_test_}}
+DATABASE_URL=postgres://fixture-user:{{e4:password:16|pct}}@db.internal.test:5432/app
+SUPABASE_URL=https://fixture.supabase.co
+SESSION_ID={{n2:uuid}}
+GOOGLE_OAUTH_ACCESS={{e5:shape:google oauth token}}
+JWT_SECRET={{e6:random:48}}

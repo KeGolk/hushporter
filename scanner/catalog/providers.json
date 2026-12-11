@@ -1,0 +1,950 @@
+{
+  "about": "Provider facts per Shapes.table kind (the regexes stay in native/Sources/VaultCore/Shapes.swift; check.py fails if a kind is missing or extra). hosts are suggestions shown on the review sheet, never applied without the user's touch. liveCheck: the first host has a KeyProbe.paths row, so `hushporter check NAME` can test the key. generator: how tests make a fake value of this shape at run time; nothing in this repo is a value.",
+  "version": 1,
+  "alphabets": {
+    "alnum": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+    "alnum_": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_",
+    "alnum_-": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",
+    "alnum-": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-",
+    "hex": "0123456789abcdef",
+    "upper_digit": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "b64url": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",
+    "b64": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  },
+  "providers": [
+    {
+      "kind": "private key",
+      "provider": "Private key",
+      "name": "PRIVATE_KEY",
+      "hosts": [],
+      "generator": {
+        "pem": "pkcs8"
+      },
+      "note": "SSH keys: name from the file (SSH_KEY_ID_ED25519). An encrypted key (ENCRYPTED in the header, Proc-Type 4,ENCRYPTED, or an OpenSSH key whose cipher is not none) is status protected.",
+      "liveCheck": false
+    },
+    {
+      "kind": "github token",
+      "provider": "GitHub",
+      "name": "GITHUB_TOKEN",
+      "hosts": [
+        "api.github.com"
+      ],
+      "generator": {
+        "prefix": "ghp_",
+        "alphabet": "alnum",
+        "length": 36
+      },
+      "variants": [
+        {
+          "prefix": "github_pat_",
+          "provider": "GitHub",
+          "name": "GITHUB_TOKEN",
+          "hosts": [
+            "api.github.com"
+          ],
+          "generator": {
+            "prefix": "github_pat_",
+            "alphabet": "alnum_",
+            "length": 82
+          },
+          "liveCheck": true
+        },
+        {
+          "prefix": "gho_",
+          "provider": "GitHub OAuth",
+          "name": "GITHUB_OAUTH_TOKEN",
+          "hosts": [
+            "api.github.com"
+          ],
+          "generator": {
+            "prefix": "gho_",
+            "alphabet": "alnum",
+            "length": 36
+          },
+          "liveCheck": true
+        },
+        {
+          "prefix": "ghs_",
+          "provider": "GitHub App",
+          "name": "GITHUB_APP_TOKEN",
+          "hosts": [
+            "api.github.com"
+          ],
+          "generator": {
+            "prefix": "ghs_",
+            "alphabet": "alnum",
+            "length": 36
+          },
+          "liveCheck": true
+        }
+      ],
+      "liveCheck": true
+    },
+    {
+      "kind": "gitlab token",
+      "provider": "GitLab",
+      "name": "GITLAB_TOKEN",
+      "hosts": [
+        "gitlab.com"
+      ],
+      "generator": {
+        "prefix": "glpat-",
+        "alphabet": "alnum_-",
+        "length": 20
+      },
+      "hostNote": "self-managed GitLab uses its own host",
+      "liveCheck": false
+    },
+    {
+      "kind": "slack token",
+      "provider": "Slack",
+      "name": "SLACK_TOKEN",
+      "hosts": [
+        "slack.com"
+      ],
+      "generator": {
+        "prefix": "xoxb-",
+        "alphabet": "alnum-",
+        "length": 48
+      },
+      "variants": [
+        {
+          "prefix": "xoxb-",
+          "provider": "Slack",
+          "name": "SLACK_BOT_TOKEN",
+          "hosts": [
+            "slack.com"
+          ],
+          "generator": {
+            "prefix": "xoxb-",
+            "alphabet": "alnum-",
+            "length": 48
+          },
+          "liveCheck": false
+        },
+        {
+          "prefix": "xoxp-",
+          "provider": "Slack",
+          "name": "SLACK_USER_TOKEN",
+          "hosts": [
+            "slack.com"
+          ],
+          "generator": {
+            "prefix": "xoxp-",
+            "alphabet": "alnum-",
+            "length": 48
+          },
+          "liveCheck": false
+        }
+      ],
+      "liveCheck": false
+    },
+    {
+      "kind": "api key",
+      "provider": "OpenAI",
+      "name": "OPENAI_API_KEY",
+      "hosts": [
+        "api.openai.com"
+      ],
+      "generator": {
+        "prefix": "sk-proj-",
+        "alphabet": "alnum_-",
+        "length": 80
+      },
+      "variants": [
+        {
+          "prefix": "sk-ant-",
+          "provider": "Anthropic",
+          "name": "ANTHROPIC_API_KEY",
+          "hosts": [
+            "api.anthropic.com"
+          ],
+          "generator": {
+            "prefix": "sk-ant-api03-",
+            "alphabet": "alnum_-",
+            "length": 80
+          },
+          "liveCheck": true
+        },
+        {
+          "prefix": "sk-proj-",
+          "provider": "OpenAI",
+          "name": "OPENAI_API_KEY",
+          "hosts": [
+            "api.openai.com"
+          ],
+          "generator": {
+            "prefix": "sk-proj-",
+            "alphabet": "alnum_-",
+            "length": 80
+          },
+          "liveCheck": true
+        },
+        {
+          "prefix": "sk-svcacct-",
+          "provider": "OpenAI",
+          "name": "OPENAI_API_KEY",
+          "hosts": [
+            "api.openai.com"
+          ],
+          "generator": {
+            "prefix": "sk-svcacct-",
+            "alphabet": "alnum_-",
+            "length": 60
+          },
+          "liveCheck": true
+        },
+        {
+          "prefix": "sk-admin-",
+          "provider": "OpenAI",
+          "name": "OPENAI_ADMIN_KEY",
+          "hosts": [
+            "api.openai.com"
+          ],
+          "generator": {
+            "prefix": "sk-admin-",
+            "alphabet": "alnum_-",
+            "length": 60
+          },
+          "liveCheck": true
+        }
+      ],
+      "note": "the shape is shared: the provider comes from the longest matching variant prefix; plain sk- plus 48 is OpenAI",
+      "liveCheck": true
+    },
+    {
+      "kind": "stripe key",
+      "provider": "Stripe",
+      "name": "STRIPE_SECRET_KEY",
+      "hosts": [
+        "api.stripe.com"
+      ],
+      "generator": {
+        "prefix": "sk_live_",
+        "alphabet": "alnum",
+        "length": 24
+      },
+      "variants": [
+        {
+          "prefix": "sk_live_",
+          "provider": "Stripe",
+          "name": "STRIPE_SECRET_KEY",
+          "hosts": [
+            "api.stripe.com"
+          ],
+          "generator": {
+            "prefix": "sk_live_",
+            "alphabet": "alnum",
+            "length": 24
+          },
+          "liveCheck": true
+        },
+        {
+          "prefix": "rk_live_",
+          "provider": "Stripe",
+          "name": "STRIPE_RESTRICTED_KEY",
+          "hosts": [
+            "api.stripe.com"
+          ],
+          "generator": {
+            "prefix": "rk_live_",
+            "alphabet": "alnum",
+            "length": 24
+          },
+          "liveCheck": true
+        },
+        {
+          "prefix": "sk_test_",
+          "provider": "Stripe",
+          "name": "STRIPE_TEST_KEY",
+          "hosts": [
+            "api.stripe.com"
+          ],
+          "generator": {
+            "prefix": "sk_test_",
+            "alphabet": "alnum",
+            "length": 24
+          },
+          "status": "testKey",
+          "liveCheck": true
+        },
+        {
+          "prefix": "rk_test_",
+          "provider": "Stripe",
+          "name": "STRIPE_TEST_KEY",
+          "hosts": [
+            "api.stripe.com"
+          ],
+          "generator": {
+            "prefix": "rk_test_",
+            "alphabet": "alnum",
+            "length": 24
+          },
+          "status": "testKey",
+          "liveCheck": true
+        }
+      ],
+      "liveCheck": true
+    },
+    {
+      "kind": "webhook secret",
+      "provider": "Stripe webhook",
+      "name": "STRIPE_WEBHOOK_SECRET",
+      "hosts": [],
+      "generator": {
+        "prefix": "whsec_",
+        "alphabet": "alnum",
+        "length": 32
+      },
+      "hostNote": "checks signatures locally; no host to call",
+      "liveCheck": false
+    },
+    {
+      "kind": "google api key",
+      "provider": "Google",
+      "name": "GOOGLE_API_KEY",
+      "hosts": [
+        "generativelanguage.googleapis.com"
+      ],
+      "generator": {
+        "prefix": "AIza",
+        "alphabet": "alnum_-",
+        "length": 35
+      },
+      "hostNote": "Google API keys work for many Google APIs; the review line says so",
+      "liveCheck": true
+    },
+    {
+      "kind": "google oauth token",
+      "provider": "Google OAuth",
+      "name": "GOOGLE_OAUTH_TOKEN",
+      "hosts": [],
+      "generator": {
+        "prefix": "ya29.",
+        "alphabet": "alnum_-",
+        "length": 64
+      },
+      "lifetime": "short",
+      "liveCheck": false
+    },
+    {
+      "kind": "npm token",
+      "provider": "npm",
+      "name": "NPM_TOKEN",
+      "hosts": [
+        "registry.npmjs.org"
+      ],
+      "generator": {
+        "prefix": "npm_",
+        "alphabet": "alnum",
+        "length": 36
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "hugging face token",
+      "provider": "Hugging Face",
+      "name": "HF_TOKEN",
+      "hosts": [
+        "huggingface.co"
+      ],
+      "generator": {
+        "prefix": "hf_",
+        "alphabet": "alnum",
+        "length": 34
+      },
+      "liveCheck": true
+    },
+    {
+      "kind": "digitalocean token",
+      "provider": "DigitalOcean",
+      "name": "DIGITALOCEAN_TOKEN",
+      "hosts": [
+        "api.digitalocean.com"
+      ],
+      "generator": {
+        "prefix": "dop_v1_",
+        "alphabet": "hex",
+        "length": 64
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "openrouter key",
+      "provider": "OpenRouter",
+      "name": "OPENROUTER_API_KEY",
+      "hosts": [
+        "openrouter.ai"
+      ],
+      "generator": {
+        "prefix": "sk-or-v1-",
+        "alphabet": "hex",
+        "length": 64
+      },
+      "liveCheck": true
+    },
+    {
+      "kind": "groq key",
+      "provider": "Groq",
+      "name": "GROQ_API_KEY",
+      "hosts": [
+        "api.groq.com"
+      ],
+      "generator": {
+        "prefix": "gsk_",
+        "alphabet": "alnum",
+        "length": 52
+      },
+      "liveCheck": true
+    },
+    {
+      "kind": "slack app token",
+      "provider": "Slack",
+      "name": "SLACK_APP_TOKEN",
+      "hosts": [
+        "slack.com"
+      ],
+      "generator": {
+        "prefix": "xapp-",
+        "alphabet": "alnum-",
+        "length": 48
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "shopify token",
+      "provider": "Shopify",
+      "name": "SHOPIFY_ACCESS_TOKEN",
+      "hosts": [],
+      "generator": {
+        "prefix": "shpat_",
+        "alphabet": "hex",
+        "length": 32
+      },
+      "hostNote": "each shop has its own host (NAME.myshopify.com)",
+      "liveCheck": false
+    },
+    {
+      "kind": "sendgrid key",
+      "provider": "SendGrid",
+      "name": "SENDGRID_API_KEY",
+      "hosts": [
+        "api.sendgrid.com"
+      ],
+      "generator": {
+        "prefix": "SG.",
+        "parts": [
+          [
+            "alnum_-",
+            22
+          ],
+          ".",
+          [
+            "alnum_-",
+            43
+          ]
+        ]
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "linear key",
+      "provider": "Linear",
+      "name": "LINEAR_API_KEY",
+      "hosts": [
+        "api.linear.app"
+      ],
+      "generator": {
+        "prefix": "lin_api_",
+        "alphabet": "alnum",
+        "length": 40
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "linear oauth token",
+      "provider": "Linear",
+      "name": "LINEAR_OAUTH_TOKEN",
+      "hosts": [
+        "api.linear.app"
+      ],
+      "generator": {
+        "prefix": "lin_oauth_",
+        "alphabet": "hex",
+        "length": 64
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "gitlab service token",
+      "provider": "GitLab",
+      "name": "GITLAB_TOKEN",
+      "hosts": [
+        "gitlab.com"
+      ],
+      "generator": {
+        "prefix": "glptt-",
+        "alphabet": "alnum_-",
+        "length": 40
+      },
+      "hostNote": "self-managed GitLab uses its own host",
+      "liveCheck": false
+    },
+    {
+      "kind": "grafana token",
+      "provider": "Grafana",
+      "name": "GRAFANA_TOKEN",
+      "hosts": [],
+      "generator": {
+        "prefix": "glsa_",
+        "alphabet": "alnum_",
+        "length": 41
+      },
+      "hostNote": "each Grafana has its own host",
+      "liveCheck": false
+    },
+    {
+      "kind": "docker hub token",
+      "provider": "Docker Hub",
+      "name": "DOCKER_HUB_TOKEN",
+      "hosts": [
+        "hub.docker.com",
+        "registry-1.docker.io",
+        "auth.docker.io"
+      ],
+      "generator": {
+        "prefix": "dckr_pat_",
+        "alphabet": "alnum_-",
+        "length": 27
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "pypi token",
+      "provider": "PyPI",
+      "name": "PYPI_TOKEN",
+      "hosts": [
+        "upload.pypi.org"
+      ],
+      "generator": {
+        "prefix": "pypi-AgEIcHlwaS5vcmc",
+        "alphabet": "alnum_-",
+        "length": 70
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "figma token",
+      "provider": "Figma",
+      "name": "FIGMA_TOKEN",
+      "hosts": [
+        "api.figma.com"
+      ],
+      "generator": {
+        "prefix": "figd_",
+        "alphabet": "alnum_-",
+        "length": 40
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "replicate token",
+      "provider": "Replicate",
+      "name": "REPLICATE_API_TOKEN",
+      "hosts": [
+        "api.replicate.com"
+      ],
+      "generator": {
+        "prefix": "r8_",
+        "alphabet": "alnum",
+        "length": 37
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "xai key",
+      "provider": "xAI",
+      "name": "XAI_API_KEY",
+      "hosts": [
+        "api.x.ai"
+      ],
+      "generator": {
+        "prefix": "xai-",
+        "alphabet": "alnum",
+        "length": 80
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "perplexity key",
+      "provider": "Perplexity",
+      "name": "PERPLEXITY_API_KEY",
+      "hosts": [
+        "api.perplexity.ai"
+      ],
+      "generator": {
+        "prefix": "pplx-",
+        "alphabet": "alnum",
+        "length": 48
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "atlassian token",
+      "provider": "Atlassian",
+      "name": "ATLASSIAN_API_TOKEN",
+      "hosts": [],
+      "generator": {
+        "prefix": "ATATT3",
+        "alphabet": "alnum_-",
+        "length": 180
+      },
+      "hostNote": "each site has its own host (NAME.atlassian.net)",
+      "liveCheck": false
+    },
+    {
+      "kind": "postman key",
+      "provider": "Postman",
+      "name": "POSTMAN_API_KEY",
+      "hosts": [
+        "api.getpostman.com"
+      ],
+      "generator": {
+        "prefix": "PMAK-",
+        "parts": [
+          [
+            "hex",
+            24
+          ],
+          "-",
+          [
+            "hex",
+            34
+          ]
+        ]
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "doppler token",
+      "provider": "Doppler",
+      "name": "DOPPLER_TOKEN",
+      "hosts": [
+        "api.doppler.com"
+      ],
+      "generator": {
+        "prefix": "dp.pt.",
+        "alphabet": "alnum",
+        "length": 43
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "pulumi token",
+      "provider": "Pulumi",
+      "name": "PULUMI_ACCESS_TOKEN",
+      "hosts": [
+        "api.pulumi.com"
+      ],
+      "generator": {
+        "prefix": "pul-",
+        "alphabet": "hex",
+        "length": 40
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "sentry token",
+      "provider": "Sentry",
+      "name": "SENTRY_AUTH_TOKEN",
+      "hosts": [
+        "sentry.io"
+      ],
+      "generator": {
+        "prefix": "sntryu_",
+        "alphabet": "hex",
+        "length": 64
+      },
+      "hostNote": "self-hosted Sentry uses its own host",
+      "liveCheck": false
+    },
+    {
+      "kind": "databricks token",
+      "provider": "Databricks",
+      "name": "DATABRICKS_TOKEN",
+      "hosts": [],
+      "generator": {
+        "prefix": "dapi",
+        "alphabet": "hex",
+        "length": 32
+      },
+      "hostNote": "each workspace has its own host",
+      "liveCheck": false
+    },
+    {
+      "kind": "digitalocean oauth token",
+      "provider": "DigitalOcean",
+      "name": "DIGITALOCEAN_TOKEN",
+      "hosts": [
+        "api.digitalocean.com"
+      ],
+      "generator": {
+        "prefix": "doo_v1_",
+        "alphabet": "hex",
+        "length": 64
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "netlify token",
+      "provider": "Netlify",
+      "name": "NETLIFY_AUTH_TOKEN",
+      "hosts": [
+        "api.netlify.com"
+      ],
+      "generator": {
+        "prefix": "nfp_",
+        "alphabet": "alnum",
+        "length": 36
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "supabase token",
+      "provider": "Supabase",
+      "name": "SUPABASE_ACCESS_TOKEN",
+      "hosts": [
+        "api.supabase.com"
+      ],
+      "generator": {
+        "prefix": "sbp_",
+        "alphabet": "hex",
+        "length": 40
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "mapbox secret token",
+      "provider": "Mapbox",
+      "name": "MAPBOX_SECRET_TOKEN",
+      "hosts": [
+        "api.mapbox.com"
+      ],
+      "generator": {
+        "prefix": "sk.eyJ",
+        "parts": [
+          [
+            "b64url",
+            40
+          ],
+          ".",
+          [
+            "b64url",
+            22
+          ]
+        ]
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "square token",
+      "provider": "Square",
+      "name": "SQUARE_ACCESS_TOKEN",
+      "hosts": [
+        "connect.squareup.com"
+      ],
+      "generator": {
+        "prefix": "sq0atp-",
+        "alphabet": "alnum_-",
+        "length": 22
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "vault token",
+      "provider": "HashiCorp Vault",
+      "name": "VAULT_TOKEN",
+      "hosts": [],
+      "generator": {
+        "prefix": "hvs.",
+        "alphabet": "alnum_-",
+        "length": 90
+      },
+      "hostNote": "each Vault has its own host",
+      "liveCheck": false
+    },
+    {
+      "kind": "tailscale key",
+      "provider": "Tailscale",
+      "name": "TAILSCALE_KEY",
+      "hosts": [
+        "api.tailscale.com"
+      ],
+      "generator": {
+        "prefix": "tskey-auth-",
+        "alphabet": "alnum-",
+        "length": 40
+      },
+      "liveCheck": false
+    },
+    {
+      "kind": "jwt",
+      "provider": "JWT",
+      "name": "JWT",
+      "hosts": [],
+      "generator": {
+        "jwt": true
+      },
+      "note": "a JWT may be a session that expires; the review line shows its exp claim when it has one",
+      "liveCheck": false
+    },
+    {
+      "kind": "aws access key id",
+      "provider": "AWS",
+      "name": "AWS_ACCESS_KEY_ID",
+      "hosts": [],
+      "generator": {
+        "prefix": "AKIA",
+        "alphabet": "upper_digit",
+        "length": 16
+      },
+      "note": "paired with the secret on the next aws_secret_access_key; both go to one AWS SigV4 site (0.4.60)",
+      "hostNote": "AWS uses a SigV4 site, not a host list",
+      "liveCheck": false
+    }
+  ],
+  "nameHints": [
+    {
+      "word": "CLOUDFLARE",
+      "provider": "Cloudflare",
+      "hosts": [
+        "api.cloudflare.com"
+      ],
+      "liveCheck": true
+    },
+    {
+      "word": "MISTRAL",
+      "provider": "Mistral",
+      "hosts": [
+        "api.mistral.ai"
+      ],
+      "liveCheck": true
+    },
+    {
+      "word": "ANTHROPIC",
+      "provider": "Anthropic",
+      "hosts": [
+        "api.anthropic.com"
+      ],
+      "liveCheck": true
+    },
+    {
+      "word": "OPENAI",
+      "provider": "OpenAI",
+      "hosts": [
+        "api.openai.com"
+      ],
+      "liveCheck": true
+    },
+    {
+      "word": "GITHUB",
+      "provider": "GitHub",
+      "hosts": [
+        "api.github.com"
+      ],
+      "liveCheck": true
+    },
+    {
+      "word": "STRIPE",
+      "provider": "Stripe",
+      "hosts": [
+        "api.stripe.com"
+      ],
+      "liveCheck": true
+    },
+    {
+      "word": "GEMINI",
+      "provider": "Google",
+      "hosts": [
+        "generativelanguage.googleapis.com"
+      ],
+      "liveCheck": true
+    },
+    {
+      "word": "HUGGINGFACE",
+      "provider": "Hugging Face",
+      "hosts": [
+        "huggingface.co"
+      ],
+      "liveCheck": true
+    },
+    {
+      "word": "OPENROUTER",
+      "provider": "OpenRouter",
+      "hosts": [
+        "openrouter.ai"
+      ],
+      "liveCheck": true
+    },
+    {
+      "word": "GROQ",
+      "provider": "Groq",
+      "hosts": [
+        "api.groq.com"
+      ],
+      "liveCheck": true
+    },
+    {
+      "word": "RESEND",
+      "provider": "Resend",
+      "hosts": [
+        "api.resend.com"
+      ],
+      "liveCheck": false
+    },
+    {
+      "word": "ELEVENLABS",
+      "provider": "ElevenLabs",
+      "hosts": [
+        "api.elevenlabs.io"
+      ],
+      "liveCheck": false
+    },
+    {
+      "word": "DEEPSEEK",
+      "provider": "DeepSeek",
+      "hosts": [
+        "api.deepseek.com"
+      ],
+      "liveCheck": false
+    }
+  ],
+  "fieldKinds": [
+    {
+      "kind": "aws secret access key",
+      "provider": "AWS",
+      "name": "AWS_SECRET_ACCESS_KEY",
+      "generator": {
+        "prefix": "",
+        "alphabet": "b64",
+        "length": 40
+      }
+    },
+    {
+      "kind": "password",
+      "provider": null,
+      "name": null
+    },
+    {
+      "kind": "password in URL",
+      "provider": null,
+      "name": null
+    },
+    {
+      "kind": "secret by name",
+      "provider": null,
+      "name": null
+    }
+  ]
+}

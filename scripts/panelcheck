@@ -1,0 +1,93 @@
+#!/bin/bash
+# An answered panel leaves the screen even when the caller blocks the main thread next (hushporter gate waits in
+# waitpid for the gate's whole life; 2026-10-29 its approved panel stayed on screen, frozen, for minutes). Runs the
+# debug build's panel-selftest (a real panel, answered after 0.5 s, then a 3 s block) and lists the windows its pid
+# owns 1 s after the answer: names and layers only, never an image. Control: with the wait switched off the panel is
+# still there. Needs no vault item and no Touch ID; it shows a small panel for about a second, then two Touch ID
+# panels for about 2 s each (never touch them).
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$here/native" && swift build -q) || exit 1
+B="$here/native/.build/debug/hushporter"
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+export HUSHPORTER_TEST_PANELS_OK=1   # shows real panels on purpose (above); PanelGuard refuses them in any other test run
+cat > "$t/windows.swift" <<'SWIFT'
+import CoreGraphics
+let pid = Int(CommandLine.arguments[1])!
+let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+print(list.filter { ($0[kCGWindowOwnerPID as String] as? Int) == pid && ($0[kCGWindowAlpha as String] as? Double ?? 0) > 0.01 }.count)
+SWIFT
+swiftc -O "$t/windows.swift" -o "$t/windows" || exit 1
+windows_after() {  # ENV... : the on-screen windows of the selftest 1 s after its answer
+  env "$@" HUSHPORTER_TEST_STATE="$t/state" "$B" panel-selftest > "$t/out" 2>&1 &
+  local job=$! pid=""
+  for _ in $(seq 50); do pid=$(awk '/^answered pid/{print $3}' "$t/out"); [ -n "$pid" ] && break; sleep 0.1; done
+  [ -n "$pid" ] || { echo "-1"; wait $job; return; }
+  sleep 1
+  "$t/windows" "$pid"
+  wait $job
+}
+fail=0
+n=$(windows_after HUSHPORTER_TEST_PANEL_NO_WAIT=0)
+if [ "$n" = 0 ]; then echo "ok   the answered panel is off screen while the caller blocks"; else echo "FAIL $n window(s) still on screen 1 s after the answer"; fail=1; fi
+c=$(windows_after HUSHPORTER_TEST_PANEL_NO_WAIT=1)
+if [ "$c" -ge 1 ] 2>/dev/null; then echo "ok   control: without the wait the panel stays on screen ($c)"; else echo "FAIL control saw no window ($c): the check cannot see the bug"; fail=1; fi
+# Two Touch ID panels in one process (unlock, then an approval), never touched, 2 s each: one evaluation at a time, none
+# left after a panel closes, and none started between a panel's end and the next panel. An answered panel that stayed
+# alive re-armed on the next panel's focus, and macOS cancelled both evaluations (2026-10-29, the missing fingerprint).
+HUSHPORTER_TEST_STATE="$t/state" HUSHPORTER_TEST_TOUCH_SECONDS=2 HUSHPORTER_TEST_TOUCH_PANELS=2 HUSHPORTER_TEST_TOUCH_GAP=1 \
+  "$B" touch-selftest > "$t/touch" 2>&1
+most=$(grep -o 'evaluate start .* live=[0-9]*' "$t/touch" | grep -o '[0-9]*$' | sort -n | tail -1)
+after=$(grep -c 'after panel [12]: live=0' "$t/touch")
+between=$(awk '/ end (touched|timed out)/{gap=1} /show panel/{gap=0} gap && /evaluate start/{n++} END{print n+0}' "$t/touch")
+if [ "${most:-9}" = 1 ] && [ "$after" = 2 ] && [ "$between" = 0 ]; then echo "ok   two Touch ID panels: one evaluation at a time, none left or started after each closes"
+else echo "FAIL two Touch ID panels (most live ${most:-none}, clean ends $after, started after an end $between): $(grep -E 'evaluate (start|end)|after panel|show panel' "$t/touch" | tr '\n' ';')"; fail=1; fi
+# The gate's order: a Touch ID panel answered before the run loop starts (the key approval), then the run loop, then an
+# approval card with Touch ID, answered. Every answered panel stays off screen. Touch ID refocused the first panel the
+# process had made, so the key approval came back empty after a card (2026-11-11). Never touch these panels.
+serve_after() { env "$@" HUSHPORTER_TEST_STATE="$t/state" HUSHPORTER_TEST_SERVE_TOUCH=1 "$B" serve-selftest 2>&1 | awk '/^after card/{print $3}'; }
+s0=$(date +%s)
+s=$(serve_after HUSHPORTER_TEST_FOCUS_FIRST=0)
+if [ "$s" = "windows=[]" ]; then echo "ok   gate order: no answered panel comes back after a card"; else echo "FAIL gate order: on screen after the card: ${s:-no output}"; fail=1; fi
+# The card answers itself 1.5 s after it shows. Shown from inside a main-queue block (0.5.0-rc.3), nothing queued in it
+# ran and it waited for its 290 s timeout; this check passed anyway because it read only the windows (2026-12-08).
+s1=$(( $(date +%s) - s0 ))
+if [ "$s1" -le 20 ]; then echo "ok   the card in the gate order answers itself in time (${s1} s, not its timeout)"
+else echo "FAIL the card in the gate order took ${s1} s: it waited for its timeout, so nothing queued on the main thread ran in it"; fail=1; fi
+sc=$(serve_after HUSHPORTER_TEST_FOCUS_FIRST=1)
+case "$sc" in "windows=["[0-9]*) echo "ok   control: refocusing the first panel brings it back ($sc)";; *) echo "FAIL control did not bring the panel back (${sc:-no output}): the check cannot see the bug"; fail=1;; esac
+# Item 5: an approval card's Touch ID arms a moment after it shows, so a finger already on the sensor does not approve
+# it. A panel with a 1 s arm delay: its first evaluation starts no sooner than 1 s after it shows. Never touch it.
+HUSHPORTER_TEST_STATE="$t/state" HUSHPORTER_TEST_TOUCH_SECONDS=2.5 HUSHPORTER_TEST_TOUCH_ARM=1 "$B" touch-selftest > "$t/arm" 2>&1
+first=$(awk '/evaluate start/{print $1; exit}' "$t/arm")
+if [ -n "$first" ] && awk -v f="$first" 'BEGIN{exit !(f >= 1.0)}'; then echo "ok   a card's Touch ID arms after its delay (first evaluation at ${first} s)"
+else echo "FAIL the first evaluation started at ${first:-never} s, before the 1 s arm delay"; fail=1; fi
+# The gate's approval card itself: the real listener and presenter, a card POSTed to it over loopback, the card view
+# with its arm delay. Touch ID must start after the 1 s arm and well before the card ends; the unanswered card must
+# write an audit line and nothing may start after it closes. 2026-12-08: in 0.5.0-rc.3 the card's Touch ID never started.
+# Control: the old scheduling (a main-queue block) must show no evaluation, and the card must say Touch ID did not start.
+# Never touch these panels.
+HUSHPORTER_TEST_STATE="$t/card" "$B" card-selftest > "$t/card.out" 2>&1
+first=$(awk '/evaluate start/{print $1; exit}' "$t/card.out")
+after=$(awk '/closing the card/{c=1} c && /evaluate start/{n++} END{print n+0}' "$t/card.out")
+audited=$(grep -c '"approval card timed out, nobody answered: POST https:\\/\\/example.com"' "$t/card/audit.jsonl" 2>/dev/null)
+if [ -n "$first" ] && awk -v f="$first" 'BEGIN{exit !(f >= 1.0 && f <= 4)}' && [ "$after" = 0 ] && grep -q '^[0-9.]* answer 408' "$t/card.out" && [ "${audited:-0}" = 1 ]; then
+  echo "ok   the gate's approval card starts Touch ID after its arm delay (at ${first} s), audits the timeout, starts nothing after"
+else echo "FAIL the approval card: first evaluation ${first:-never}, after close $after, audit lines ${audited:-0}: $(tr '\n' ';' < "$t/card.out")"; fail=1; fi
+HUSHPORTER_TEST_MAIN_QUEUE=1 HUSHPORTER_TEST_CARD_SECONDS=6 HUSHPORTER_TEST_STATE="$t/card0" "$B" card-selftest > "$t/card0.out" 2>&1
+if ! grep -q 'evaluate start' "$t/card0.out" && grep -Eq 'touch id (did not start|waits for a click)' "$t/card0.out"; then
+  echo "ok   control: shown from a main-queue block the card never starts Touch ID, and it says so"
+else echo "FAIL control: the check cannot see the dead card: $(tr '\n' ';' < "$t/card0.out")"; fail=1; fi
+# The card's watch line: set while no evaluation has started (here 0.3 s in, before the 1 s arm), gone once one does.
+HUSHPORTER_TEST_TOUCH_WATCH_AFTER=0.3 HUSHPORTER_TEST_STATE="$t/cardw" "$B" card-selftest > "$t/cardw.out" 2>&1
+order=$(awk '/touch id did not start/{s=s "set "} /evaluate start/{s=s "eval "} /the line is gone/{s=s "gone "} END{print s}' "$t/cardw.out")
+case "$order" in "set eval gone "*) echo "ok   the card's warning line shows while Touch ID has not started and goes once it does";;
+  *) echo "FAIL the card's warning line (order: ${order:-nothing}): $(tr '\n' ';' < "$t/cardw.out")"; fail=1;; esac
+# A card closed before its arm (a quick Deny) must start nothing when the arm comes: with no panel, macOS would show its
+# own Touch ID sheet.
+HUSHPORTER_TEST_CARD_CLOSE_AT=0.3 HUSHPORTER_TEST_STATE="$t/cardx" "$B" card-selftest > "$t/cardx.out" 2>&1
+if ! grep -q 'evaluate start' "$t/cardx.out" && grep -q 'arm after close: nothing started' "$t/cardx.out"; then
+  echo "ok   a card closed before its arm starts nothing when the arm comes"
+else echo "FAIL a card closed before its arm: $(tr '\n' ';' < "$t/cardx.out")"; fail=1; fi
+[ $fail = 0 ] && echo "PANELCHECK PASS" || echo "PANELCHECK FAIL"
+exit $fail

@@ -1,0 +1,122 @@
+#!/bin/bash
+# Benchmarks for the hardening work (2026-10-28). Needs no vault item, no Touch ID and no install: the gate runs from
+# this checkout with a dummy grant (a made-up value bound to example.com), the scrubber with random values. The hook
+# timings call the INSTALLED helper with --if-unlocked on generated text, so a locked vault is measured as locked.
+# Writes ~/.cache/hushporter-repo/bench-YYYYMMDD-HHMM.txt and prints it. Run it before and after a change.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+R=$PWD
+W=$(mktemp -d "${TMPDIR:-/tmp}/hp-bench.XXXXXX")
+# Stop every process this script started, on exit, interrupt or error: its children, and anything naming this
+# run's folder (a background pipeline's gate is a grandchild, not a child) (one $GATE variable
+# reassigned per section left earlier gates running for days; 2026-10-29).
+trap 'pkill -P $$ 2>/dev/null; pkill -f -- "$W/" 2>/dev/null; wait 2>/dev/null; rm -rf "$W"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+GATE=; UP=
+mkdir -p "$HOME/.cache/hushporter-repo"
+out="$HOME/.cache/hushporter-repo/bench-$(date +%Y%m%d-%H%M).txt"
+BIN=/usr/local/libexec/hushporter/hushporter
+N=${BENCH_N:-30}
+
+# Milliseconds for each of N runs of a command; prints median and p95.
+stats() { sort -n | awk '{a[NR]=$1} END {if (NR==0) {print "n/a"; exit} m=a[int((NR+1)/2)]; p=a[int(NR*0.95+0.999)]; printf "median %7.1f ms  p95 %7.1f ms  (n=%d)\n", m, p, NR}'; }
+ms() { /usr/bin/python3 -I -c 'import time,subprocess,sys
+n=int(sys.argv[1]); inp=open(sys.argv[2],"rb").read() if sys.argv[2]!="-" else None
+for _ in range(n):
+    t=time.perf_counter(); subprocess.run(sys.argv[3:],input=inp,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); print((time.perf_counter()-t)*1000)' "$@"; }
+
+{
+echo "hushporter bench, $(date)"
+echo "HEAD $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- || echo ' (with uncommitted changes)'), installed $($BIN --version 2>/dev/null || echo none)"
+echo "machine $(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion)"
+echo
+
+echo "== 1. scrubber (VaultCore, swiftc -O)"
+# top-level code compiles only from a file named main.swift when swiftc gets more than one file
+cp scripts/bench/scrub.swift "$W/main.swift"
+swiftc -O -o "$W/scrub-bench" native/Sources/VaultCore/Scrub.swift native/Sources/VaultCore/Shapes.swift "$W/main.swift" 2>&1 | grep -v warning
+"$W/scrub-bench" 24 4
+echo
+
+echo "== 2. mod hook cost per tool call (installed helper)"
+/usr/bin/python3 -I -c 'import json; print(json.dumps({"stdout": "total 8\n" + "drwxr-xr-x  5 user staff 160 Oct 28 file.txt\n"*40, "stderr": "", "interrupted": False}))' > "$W/small.json"
+/usr/bin/python3 -I -c 'import json; print(json.dumps({"type":"text","file":{"filePath":"/x","content":"line of source code here\n"*8000}}))' > "$W/large.json"
+echo "inputs: $(wc -c < "$W/small.json" | tr -d ' ') B and $(wc -c < "$W/large.json" | tr -d ' ') B of JSON; vault $($BIN status --json 2>/dev/null | /usr/bin/python3 -I -c 'import json,sys; s=json.load(sys.stdin); print("unlocked" if s.get("unlockedUntil") else "LOCKED (scrub and scan exit early; unlock and rerun for the real cost)")' 2>/dev/null || echo unknown)"
+printf '%-40s ' "--version";                  ms "$N" - "$BIN" --version | stats
+printf '%-40s ' "scrub, 3 KB result";         ms "$N" "$W/small.json" "$BIN" scrub --stdin --if-unlocked | stats
+printf '%-40s ' "scrub, 200 KB result";       ms "$N" "$W/large.json" "$BIN" scrub --stdin --if-unlocked | stats
+printf '%-40s ' "scan --stdin (file edits)";  ms "$N" "$W/small.json" "$BIN" scan --if-unlocked --stdin | stats
+printf '%-40s ' "honeytoken count";           ms "$N" - "$BIN" honeytoken count | stats
+printf '%-40s ' "honeytoken check (when planted)"; ms "$N" "$W/small.json" "$BIN" honeytoken check --stdin --where bench | stats
+echo
+
+echo "== 3. gate to a real HTTPS API (release build of this checkout, dummy grant for example.com)"
+(cd egress && swift build -c release -q --product hushporter-gate) || echo "build failed"
+GPORT=$((30000 + RANDOM % 20000))
+printf '{"name":"BENCH","value":"benchdummy-not-a-secret","hosts":["example.com"]}\n' |
+  egress/.build/release/hushporter-gate serve --port "$GPORT" --state "$W/state" > "$W/gate.out" 2>&1 & GATE=$!
+for _ in $(seq 50); do [ -s "$W/state/env" ] && break; /bin/sleep 0.1; done
+. "$W/state/env" 2>/dev/null || echo "gate did not start: $(cat "$W/gate.out")"
+curl -s -o /dev/null https://example.com/   # warm DNS
+printf '%-40s ' "direct curl, new connection each";  ms "$N" - curl -s -o /dev/null https://example.com/ | stats
+printf '%-40s ' "through the gate, with placeholder"; ms "$N" - curl -s -o /dev/null -H "Authorization: Bearer ${BENCH:-x}" "http://127.0.0.1:$GPORT/example.com/" | stats
+kill $GATE 2>/dev/null; wait $GATE 2>/dev/null; GATE=
+echo
+
+echo "== 4. gate throughput, local upstream (debug build, test upstream, 50 MB body)"
+(cd egress && swift build -q --product hushporter-gate) || echo "build failed"
+mkdir -p "$W/www"; /usr/bin/python3 -I -c 'import os,sys; open(sys.argv[1],"wb").write((b"{\"line\":\"plain response text with no keys in it\"}\n")*1100000)' "$W/www/big.json"
+UPORT=$((GPORT + 1)); G2=$((GPORT + 2))
+(cd "$W/www" && exec /usr/bin/python3 -I -m http.server "$UPORT" --bind 127.0.0.1 >/dev/null 2>&1) & UP=$!
+printf '{"name":"BENCH","value":"benchdummy-not-a-secret","hosts":["api.example.test"]}\n' |
+  HUSHPORTER_GATE_TEST_UPSTREAM="http://127.0.0.1:$UPORT" egress/.build/debug/hushporter-gate serve --port "$G2" --state "$W/state2" > "$W/gate2.out" 2>&1 & GATE=$!
+for _ in $(seq 50); do [ -s "$W/state2/env" ] && curl -s -o /dev/null "http://127.0.0.1:$UPORT/big.json" && break; /bin/sleep 0.1; done
+printf '%-40s ' "direct, 50 MB";       ms 3 - curl -s -o /dev/null "http://127.0.0.1:$UPORT/big.json" | stats
+printf '%-40s ' "through the gate, 50 MB"; ms 3 - curl -s -o /dev/null "http://127.0.0.1:$G2/api.example.test/big.json" | stats
+echo "(debug build: compare before and after on the same build type, not with release)"
+echo
+
+echo "== 5. MCP: 4 http_request calls sent at once (same gate)"
+(cd mcp && swift build -c release -q --product hushporter-mcp) || echo "build failed"
+/usr/bin/python3 -I - "$R/mcp/.build/release/hushporter-mcp" "$W/state2" <<'PY'
+import json, subprocess, sys, time, os
+p = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={**os.environ, "HUSHPORTER_GATE_STATE": sys.argv[2]})
+def send(m): p.stdin.write((json.dumps(m) + "\n").encode()); p.stdin.flush()
+send({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}); p.stdout.readline()
+# the debug gate's test upstream is plain HTTP; the MCP tool asks for https and the gate forwards to the test upstream
+call = lambda i: {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "http_request", "arguments": {"key": "BENCH", "url": "https://api.example.test/big.json"}}}
+t = time.perf_counter(); send(call(1)); p.stdout.readline(); one = time.perf_counter() - t
+t = time.perf_counter()
+for i in range(2, 6): send(call(i))
+for _ in range(4): p.stdout.readline()
+four = time.perf_counter() - t
+print(f"one call {one*1000:.0f} ms, four at once {four*1000:.0f} ms ({four/one:.1f}x one call; 1.0x would be fully parallel)")
+p.terminate()
+PY
+
+echo "== 6. run start-up, 275 MB signed binary (debug build's spawn path: fingerprint, slices, suspended start)"
+(cd native && swift build -q) || echo "build failed"
+BIG=$(ls -t "$HOME"/.local/share/claude/versions/* 2>/dev/null | head -1)
+if [ -n "$BIG" ]; then
+  mkdir -p "$W/spawn-state"
+  printf '%-40s ' "direct: BIG --version";         ms 10 - "$BIG" --version | stats
+  printf '%-40s ' "through spawn: BIG --version";  HUSHPORTER_TEST_STATE="$W/spawn-state" ms 10 - native/.build/debug/hushporter check --test-spawn "$BIG" --version | stats
+else
+  echo "no large binary found (Claude Code versions folder)"
+fi
+echo
+
+echo "== 7. gate request latency, 24-key vault, small body (debug build, local upstream)"
+G3=$((GPORT + 3))
+/usr/bin/python3 -I -c 'import json,secrets
+for i in range(24): print(json.dumps({"name": "BENCH%d" % i, "value": "benchdummy-%d-%s" % (i, secrets.token_hex(12 + i)), "hosts": ["api.example.test"]}))' |
+  HUSHPORTER_GATE_TEST_UPSTREAM="http://127.0.0.1:$UPORT" egress/.build/debug/hushporter-gate serve --port "$G3" --state "$W/state3" > "$W/gate3.out" 2>&1 & GATE=$!
+echo '{"ok":true}' > "$W/www/small.json"
+for _ in $(seq 50); do [ -s "$W/state3/env" ] && break; /bin/sleep 0.1; done
+PH0=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["keys"][0]["placeholder"])' "$W/state3/manifest.json")
+printf '%-40s ' "direct, small";                  ms "$N" - curl -s -o /dev/null "http://127.0.0.1:$UPORT/small.json" | stats
+printf '%-40s ' "through the gate (24 keys), small"; ms "$N" - curl -s -o /dev/null -H "Authorization: Bearer $PH0" "http://127.0.0.1:$G3/api.example.test/small.json" | stats
+kill $GATE 2>/dev/null; wait $GATE 2>/dev/null; GATE=
+} 2>&1 | tee "$out"
+echo "saved: $out"

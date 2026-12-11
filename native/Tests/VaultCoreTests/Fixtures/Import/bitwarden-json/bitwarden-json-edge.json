@@ -1,0 +1,99 @@
+{
+ "encrypted": false,
+ "folders": [
+  {
+   "id": "f1",
+   "name": "Радно"
+  }
+ ],
+ "items": [
+  {
+   "id": "i1",
+   "type": 1,
+   "name": "Пример",
+   "folderId": "f1",
+   "favorite": true,
+   "notes": "fixture-bwjson-note-1",
+   "creationDate": "2024-01-01T00:00:00.000Z",
+   "revisionDate": "2024-02-01T00:00:00.000Z",
+   "fields": [
+    {
+     "name": "PIN hint",
+     "value": "fixture-bwjson-hint-1",
+     "type": 1
+    },
+    {
+     "name": "api token",
+     "value": "ghp_fixtureFIXTURE0123456789fixtureFIXTU",
+     "type": 1
+    }
+   ],
+   "passwordHistory": [
+    {
+     "password": "fixture-bwjson-old-1",
+     "lastUsedDate": "2023-01-01T00:00:00.000Z"
+    }
+   ],
+   "login": {
+    "uris": [
+     {
+      "uri": "https://bw.example.test"
+     }
+    ],
+    "username": "eve",
+    "password": "fixture-bwjson-pw-1",
+    "totp": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+   }
+  },
+  {
+   "id": "i2",
+   "type": 2,
+   "name": "Note, with \"quotes\"",
+   "notes": "fixture-bwjson-note-2\nline two"
+  },
+  {
+   "id": "i3",
+   "type": 1,
+   "name": "Gone",
+   "deletedDate": "2024-03-01T00:00:00.000Z",
+   "login": {
+    "username": "x",
+    "password": "fixture-bwjson-pw-2"
+   }
+  },
+  {
+   "id": "i4",
+   "type": 1,
+   "name": "Dup",
+   "login": {
+    "username": "d",
+    "password": "fixture-bwjson-pw-3",
+    "uris": [
+     {
+      "uri": "https://dup.example.test"
+     }
+    ]
+   }
+  },
+  {
+   "id": "i5",
+   "type": 1,
+   "name": "Dup",
+   "login": {
+    "username": "d",
+    "password": "fixture-bwjson-pw-3",
+    "uris": [
+     {
+      "uri": "https://dup.example.test"
+     }
+    ]
+   }
+  },
+  {
+   "id": "i6",
+   "type": 1,
+   "name": "Empty fields",
+   "login": {}
+  }
+ ]
+}

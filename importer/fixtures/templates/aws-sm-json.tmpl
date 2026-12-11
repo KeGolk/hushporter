@@ -1,0 +1,9 @@
+#! fixture aws-sm-json (made-up values are filled in at run time)
+{
+    "ARN": "arn:aws:secretsmanager:eu-central-1:000000000000:secret:fixture/app-AbCdEf",
+    "Name": "fixture/app",
+    "VersionId": "{{v1:uuid}}",
+    "SecretString": "{\"DB_PASSWORD\":\"{{p1:random:24}}\",\"SENDGRID_API_KEY\":\"{{k1:shape:sendgrid key}}\"}",
+    "VersionStages": ["AWSCURRENT"],
+    "CreatedDate": "2026-01-01T00:00:00.000000+00:00"
+}

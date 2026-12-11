@@ -1,0 +1,50 @@
+#!/bin/bash
+# M20: checks .well-known/security.txt against RFC 9116. Fails when Contact or Expires is missing, when Expires is
+# unreadable, already past or less than 30 days away (renew it before it lapses), or when the file holds an email
+# address or mailto: link (this project lists none). Our own promises also have to be there: Policy and
+# Preferred-Languages. Usage: scripts/securitytxtcheck [FILE]. TODAY=YYYY-MM-DD overrides the date (for tests).
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+f=${1:-$here/.well-known/security.txt}
+[ -f "$f" ] || { echo "FAIL: $f not found"; exit 1; }
+python3 - "$f" "${TODAY:-}" <<'PY'
+import sys, re, datetime
+path, today = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8").read()
+fields = {}
+for line in text.splitlines():
+    if not line.strip() or line.lstrip().startswith("#"):
+        continue
+    m = re.match(r"^([A-Za-z-]+):\s*(.+?)\s*$", line)
+    if not m:
+        print(f"FAIL: line is not 'Field: value': {line!r}"); sys.exit(1)
+    fields.setdefault(m.group(1).lower(), []).append(m.group(2))
+bad = 0
+for name in ("contact", "expires", "policy", "preferred-languages"):
+    if name not in fields:
+        print(f"FAIL: missing field {name}"); bad = 1
+if len(fields.get("expires", [])) > 1:
+    print("FAIL: Expires appears more than once"); bad = 1
+for v in fields.get("contact", []):
+    if not v.startswith("https://"):
+        print(f"FAIL: Contact must be an https URI here: {v}"); bad = 1
+if re.search(r"mailto:|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[a-z]{2,}", text):
+    print("FAIL: the file holds an email address or mailto: link"); bad = 1
+if "expires" in fields and len(fields["expires"]) == 1:
+    try:
+        exp = datetime.datetime.strptime(fields["expires"][0].replace("Z", "+0000"), "%Y-%m-%dT%H:%M:%S.%f%z") \
+            if "." in fields["expires"][0] else datetime.datetime.strptime(fields["expires"][0].replace("Z", "+0000"), "%Y-%m-%dT%H:%M:%S%z")
+    except ValueError:
+        print(f"FAIL: Expires is not an ISO 8601 UTC time: {fields['expires'][0]}"); sys.exit(1)
+    now = (datetime.datetime.strptime(today, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc)
+           if today else datetime.datetime.now(datetime.timezone.utc))
+    days = (exp - now).days
+    if days < 30:
+        print(f"FAIL: Expires {fields['expires'][0]} is {days} days away; renew it (limit: 30)"); bad = 1
+    else:
+        print(f"ok: Expires is {days} days away")
+if bad:
+    print("SECURITYTXTCHECK FAIL"); sys.exit(1)
+print("ok: Contact, Expires, Policy, Preferred-Languages present; no email address")
+print("SECURITYTXTCHECK PASS")
+PY

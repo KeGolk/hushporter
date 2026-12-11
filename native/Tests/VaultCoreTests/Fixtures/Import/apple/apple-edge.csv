@@ -1,0 +1,8 @@
+﻿Title,URL,Username,Password,Notes,OTPAuth
+Пример банка,https://www.banka.example.test/login,korisnik@example.test,fixture-apple-pw-1,"beleška, sa zarezom
+u drugom redu",
+Duplicate,https://dup.example.test,dup-user,fixture-apple-pw-2,,
+Duplicate,https://dup.example.test,dup-user,fixture-apple-pw-3,,
+With code,https://totp.example.test,tom,fixture-apple-pw-4,"say ""hi"" to fixture-apple-note-1",otpauth://totp/Ex:tom?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Ex
+Empty row,,,,,
+,https://only-url.example.test,,fixture-apple-pw-5,,

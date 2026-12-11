@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Writes the CycloneDX 1.6 SBOM (docs/sbom.cdx.json) for what install.sh installs.
+
+Usage: scripts/sbom [--out FILE]      (default: docs/sbom.cdx.json; use --out - for stdout)
+
+The output is deterministic: no timestamp, sorted keys, a serial number derived from the product version.
+It reads this checkout only and needs no network, no vault item and no build.
+
+What is listed, from install.sh's `put` function:
+  first party   hushporter, hushporter-gate, hushporter-mcp, hushporter-import-helper (built at install time, so no
+                hash here: the hashes of the installed files go in SHA256SUMS), the mod, the Chrome login-fill extension
+  third party   BLAKE3 portable C (linked into VaultCore, so into the helper, the import helper and the gate),
+                zxcvbn.js and its licence (copied as is)
+Not listed on purpose: Apple frameworks and the Swift runtime (they come with macOS, not with this install),
+`claude-code` (the host API the mod runs inside, not bundled), plugins/executor and protocol/ (not installed),
+and the datasets and fonts THIRD_PARTY_NOTICES.md says are downloaded or not bundled.
+"""
+import hashlib, json, os, re, sys, uuid
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The files install.sh copies as they are (no build step), so their hashes belong in the SBOM.
+MOD_FILES = [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "hooks/hooks.json",
+             "hooks/register.tsx", "types/index.d.ts"]
+EXT_FILES = ["browser/chrome/manifest.json", "browser/chrome/background.js"]
+BLAKE3_FILES = ["native/Sources/CBLAKE3/blake3.c", "native/Sources/CBLAKE3/blake3_dispatch.c",
+                "native/Sources/CBLAKE3/blake3_impl.h", "native/Sources/CBLAKE3/blake3_portable.c",
+                "native/Sources/CBLAKE3/include/blake3.h"]
+ZXCVBN_FILES = ["native/Resources/zxcvbn.js", "native/Resources/zxcvbn-LICENSE.txt"]
+BLAKE3_COMMIT = "df610ddc3b93841ffc59a87e3da659a15910eb46"  # THIRD_PARTY_NOTICES.md
+ZXCVBN_VERSION = "4.4.2"  # pinned by hash in install.sh; the file carries no version string
+
+
+def sha256(rel):
+    with open(os.path.join(HERE, rel), "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def read(rel):
+    with open(os.path.join(HERE, rel), encoding="utf-8") as f:
+        return f.read()
+
+
+def file_components(prefix, rels):
+    return [{"type": "file", "bom-ref": f"{prefix}:{r}", "name": r,
+             "hashes": [{"alg": "SHA-256", "content": sha256(r)}]} for r in sorted(rels)]
+
+
+def main():
+    out = os.path.join(HERE, "docs", "sbom.cdx.json")
+    if "--out" in sys.argv:
+        out = sys.argv[sys.argv.index("--out") + 1]
+
+    manifest = json.loads(read(".claude-plugin/plugin.json"))
+    version = manifest["version"]
+    license_name = manifest.get("license")
+    if not isinstance(license_name, str) or not license_name.strip():
+        sys.exit("scripts/sbom: plugin.json needs a non-empty license string")
+    # CycloneDX 1.6 accepts only the SPDX IDs in its own schema. Other declarations use a name.
+    # The enum is an unmodified OWASP Foundation file, licensed under scripts/schemas/CycloneDX-LICENSE.txt.
+    # https://github.com/CycloneDX/specification/blob/55343ba19dee1785acf1ce9191540d5fd7b590db/schema/spdx.schema.json
+    # SHA-256: baa9d3bd1ed57b6751b0887edead6b5063ff53ff7429cf85d476c6c94af0166e
+    spdx_ids = json.loads(read("scripts/schemas/cyclonedx-1.6-spdx.json"))["enum"]
+    field = "id" if license_name in spdx_ids else "name"
+    product_licenses = [{"license": {field: license_name}}]
+    m = re.search(r'BLAKE3_VERSION_STRING "([^"]+)"', read("native/Sources/CBLAKE3/include/blake3.h"))
+    if not m:
+        sys.exit("scripts/sbom: no BLAKE3_VERSION_STRING in blake3.h")
+    blake3_version = m.group(1)
+
+    def first_party(name, desc, files=None):
+        c = {"type": "application", "bom-ref": f"hushporter:{name}", "name": name, "version": version,
+             "description": desc, "licenses": product_licenses,
+             "supplier": {"name": "KeGolk"},
+             "properties": [{"name": "hushporter:installed-to", "value": "/usr/local/libexec/hushporter"}]}
+        if files:
+            c["components"] = file_components(name, files)
+        return c
+
+    blake3 = {"type": "library", "bom-ref": "third-party:blake3", "name": "BLAKE3 (portable C)",
+              "version": blake3_version, "description": "Content hashing for Cloudflare Pages asset keys. "
+              "Upstream source copied without local changes.",
+              "licenses": [{"license": {"id": "CC0-1.0"}}],
+              "supplier": {"name": "BLAKE3 team"},
+              "purl": f"pkg:generic/blake3@{blake3_version}?vcs_url=git%2Bhttps://github.com/BLAKE3-team/BLAKE3%40{BLAKE3_COMMIT}",
+              "externalReferences": [{"type": "vcs", "url": f"https://github.com/BLAKE3-team/BLAKE3/tree/{BLAKE3_COMMIT}/c"}],
+              "properties": [{"name": "hushporter:vendored-at", "value": "native/Sources/CBLAKE3"},
+                             {"name": "hushporter:upstream-commit", "value": BLAKE3_COMMIT}],
+              "components": file_components("blake3", BLAKE3_FILES)}
+    zxcvbn = {"type": "library", "bom-ref": "third-party:zxcvbn", "name": "zxcvbn", "version": ZXCVBN_VERSION,
+              "description": "Password strength scores. Copied as is and installed next to the helper.",
+              "licenses": [{"license": {"id": "MIT"}}],
+              "supplier": {"name": "Dan Wheeler and Dropbox, Inc."},
+              "purl": f"pkg:npm/zxcvbn@{ZXCVBN_VERSION}",
+              "externalReferences": [{"type": "vcs", "url": "https://github.com/dropbox/zxcvbn"}],
+              "properties": [{"name": "hushporter:vendored-at", "value": "native/Resources"}],
+              "components": file_components("zxcvbn", ZXCVBN_FILES)}
+
+    top = {"type": "application", "bom-ref": "hushporter", "name": "hushporter", "version": version,
+           "description": "Lets AI agents use secrets without seeing them (macOS).",
+           "licenses": product_licenses, "supplier": {"name": "KeGolk"},
+           "externalReferences": [{"type": "vcs", "url": "https://github.com/KeGolk/hushporter"}]}
+    parts = [
+        first_party("hushporter", "Helper, menu bar app, vault and broker (Swift)."),
+        first_party("hushporter-gate", "Placeholder swap proxy that `hushporter gate` starts (Swift)."),
+        first_party("hushporter-mcp", "MCP server agents launch (Swift)."),
+        first_party("hushporter-import-helper", "Sandboxed password-export parser (Swift)."),
+        first_party("hushporter-mod", "Claude Code mod, copied as is.", MOD_FILES),
+        first_party("hushporter-chrome-extension", "Chrome login-fill extension, copied as is.", EXT_FILES),
+        blake3, zxcvbn,
+    ]
+    parts.sort(key=lambda c: c["bom-ref"])
+    dependencies = [
+        {"ref": "hushporter", "dependsOn": sorted(p["bom-ref"] for p in parts if p["bom-ref"].startswith("hushporter:"))},
+        {"ref": "hushporter:hushporter", "dependsOn": ["third-party:blake3", "third-party:zxcvbn"]},
+        {"ref": "hushporter:hushporter-gate", "dependsOn": ["third-party:blake3"]},
+        {"ref": "hushporter:hushporter-import-helper", "dependsOn": ["third-party:blake3"]},
+        {"ref": "third-party:blake3", "dependsOn": []},
+        {"ref": "third-party:zxcvbn", "dependsOn": []},
+    ]
+    bom = {"bomFormat": "CycloneDX", "specVersion": "1.6",
+           "serialNumber": "urn:uuid:" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"https://github.com/KeGolk/hushporter/sbom/{version}")),
+           "version": 1,
+           "metadata": {"component": top,
+                        "properties": [{"name": "hushporter:note",
+                                        "value": "Installed files are hashed at install time into SHA256SUMS; binaries are not listed with hashes here because each build is signed with a local identity."}]},
+           "components": parts, "dependencies": sorted(dependencies, key=lambda d: d["ref"])}
+    text = json.dumps(bom, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+    if out == "-":
+        sys.stdout.write(text)
+    else:
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(f"wrote {out}")
+
+
+main()

@@ -1,0 +1,25 @@
+#!/bin/bash
+# hushporter-mcp ends with its client. Builds the debug server, then: (1) stdin EOF with the parent alive ends it;
+# (2) the parent exits while another process still holds the server's stdin (a FIFO writer that outlives it): it must
+# end within 2 s, not stay as an orphan of launchd. Control: the same shape with `sleep` in place of the server stays,
+# so the check can tell the difference. No vault, no keys, no Touch ID; nothing is sent to the server.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$here/mcp" && swift build -q --product hushporter-mcp) || exit 1
+M="$here/mcp/.build/debug/hushporter-mcp"
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+fail=0
+# 1: stdin EOF
+( "$M" < /dev/null > /dev/null 2>&1 & echo $! > "$t/a"; wait ) & sleep 2
+if kill -0 "$(cat "$t/a")" 2>/dev/null; then echo "FAIL stdin EOF: still running"; kill "$(cat "$t/a")"; fail=1; else echo "ok   stdin EOF ends it"; fi
+# 2 and the control: the parent goes, the FIFO writer stays
+run_case() {  # PROGRAM LABEL
+  mkfifo "$t/f$2"; (sleep 30 > "$t/f$2") & W=$!
+  bash -c "$1 < '$t/f$2' > /dev/null 2>&1 & echo \$! > '$t/p$2'"
+  sleep 2; local p; p=$(cat "$t/p$2")
+  if kill -0 "$p" 2>/dev/null; then echo running; kill "$p" 2>/dev/null; else echo gone; fi
+  kill $W 2>/dev/null
+}
+r=$(run_case "'$M'" s); [ "$r" = gone ] && echo "ok   the parent exiting ends it, though its stdin is still open" || { echo "FAIL parent gone: $r"; fail=1; }
+c=$(run_case "sleep 30" c); [ "$c" = running ] && echo "ok   control: a program that does not watch its parent stays" || { echo "FAIL control: $c"; fail=1; }
+[ $fail = 0 ] && echo "MCPPARENTCHECK PASS" || { echo "MCPPARENTCHECK FAIL"; exit 1; }

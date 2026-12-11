@@ -1,0 +1,29 @@
+#!/bin/bash
+# M19: help, per-command help, and an unknown command word that errors with help instead of falling into askpass.
+# Runs the debug build from this checkout; needs no vault item and no Touch ID.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$here/native" && swift build -q) || exit 1
+B="$here/native/.build/debug/hushporter"
+fail=0
+check() {  # check NAME WANT_RC WANT_TEXT -- ARGS...
+  local name=$1 want=$2 text=$3; shift 4
+  local out rc
+  out=$("$B" "$@" 2>&1); rc=$?
+  if [ "$rc" = "$want" ] && printf '%s' "$out" | grep -qF -- "$text"; then echo "ok   $name"
+  else echo "FAIL $name (exit $rc, wanted $want with \"$text\")"; fail=1; fi
+}
+check "help lists the commands" 0 "hushporter help COMMAND" -- help
+check "--help is help" 0 "hushporter help COMMAND" -- --help
+check "help COMMAND gives its usage" 0 "usage: hushporter gate" -- help gate
+check "COMMAND --help gives its usage" 0 "usage: hushporter backup FILE" -- backup --help
+check "an unknown word is an error with help" 64 "unknown command frobnicate" -- frobnicate
+check "the error lists the commands" 64 "hushporter help COMMAND" -- frobnicate
+check "a known command without its arguments shows its usage" 64 "usage: hushporter restore FILE" -- restore
+check "help for an unknown command says so" 64 "unknown command nope" -- help nope
+# After `--` the flag belongs to the program: run refuses an unknown key, it does not print run's help.
+out=$("$B" run NO_SUCH_KEY_HELPCHECK -- /bin/echo --help 2>&1)
+if printf '%s' "$out" | grep -qF "usage: hushporter run"; then echo "FAIL --help after -- was taken as run's"; fail=1; else echo "ok   --help after -- goes to the program"; fi
+# A real prompt from a program that is not sudo, ssh or git is still refused as askpass, not shown as help.
+check "a prompt is still askpass" 1 "is not sudo, ssh or git" -- "Password:"
+if [ $fail = 0 ]; then echo "HELPCHECK PASS"; else echo "HELPCHECK FAIL"; exit 1; fi

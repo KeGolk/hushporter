@@ -1,0 +1,5 @@
+#! fixture heroku-config-json (made-up values are filled in at run time)
+{
+  "DATABASE_URL": "postgres://u:{{p1:random:24}}@ec2.{{h1:host}}:5432/d",
+  "REDIS_URL": "rediss://:{{p2:random:24}}@ec2.{{h2:host}}:6380"
+}

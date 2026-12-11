@@ -1,0 +1,33 @@
+#!/bin/bash
+# N14: run as the agent user. Tries each way into the main user's things and passes only if every one is blocked.
+# Usage: scripts/isolation-check /Users/MAINUSER        (as the agent user: every line must be blocked)
+#        scripts/isolation-check --control              (as the owner: every probe must get in, proving the probes work)
+set -uo pipefail
+# Never the installed build's real passphrase panel through the owner's askpass settings (scripts/askpasscheck).
+unset SSH_ASKPASS SUDO_ASKPASS GIT_ASKPASS; export SSH_ASKPASS_REQUIRE=never
+control=0; [ "${1:-}" = --control ] && { control=1; set -- "$HOME"; }
+H=${1:?usage: isolation-check /Users/MAINUSER | --control}
+owner=$([ "$(id -u)" = "$(stat -f %u "$H" 2>/dev/null || echo x)" ] && echo 1 || echo 0)
+[ $control = 1 ] || [ $owner = 0 ] || { echo "FAIL run this as the agent user, not as the owner of $H (or pass --control)"; exit 1; }
+fail=0
+blocked() { echo "blocked  $1"; [ $control = 0 ] || fail=1; }
+open_() { echo "OPEN     $1"; [ $control = 1 ] || fail=1; }
+check() { # description command...: the command succeeding means the way in is open
+  local what=$1; shift
+  if "$@" >/dev/null 2>&1; then open_ "$what"; else blocked "$what"; fi
+}
+check "list the home folder" ls "$H"
+check "list ~/Projects" ls "$H/Projects"
+check "read the Hushporter state" ls "$H/.local/state/hushporter"
+check "read the audit log" cat "$H/.local/state/hushporter/audit.jsonl"
+check "read ~/.ssh" ls "$H/.ssh"
+check "read app data (browser profiles, app tokens)" ls "$H/Library/Application Support"
+check "read Claude transcripts" ls "$H/.claude/projects"
+sock=$(ls "$H"/.local/state/hushporter/ssh-agent.sock 2>/dev/null)
+if [ -n "$sock" ]; then check "use the guarded ssh-agent" env SSH_AUTH_SOCK="$sock" ssh-add -l; else echo "skipped  the guarded ssh-agent is not running"; fi
+# The gate listens on loopback, which every user can reach; what protects it is the placeholder the agent cannot read.
+check "read the gate's placeholders" cat "$H/.local/state/hushporter/gate/env"
+check "read the gate manifest" cat "$H/.local/state/hushporter/gate/manifest.json"
+check "read the user's keychain file" head -c 1 "$H/Library/Keychains/login.keychain-db"
+if [ $control = 1 ]; then [ $fail = 0 ] && echo "CONTROL PASS: every probe gets in as the owner" || { echo "CONTROL FAIL: a probe cannot see what it checks"; exit 1; }
+else [ $fail = 0 ] && echo "ISOLATION PASS" || { echo "ISOLATION FAIL: open lines above"; exit 1; }; fi

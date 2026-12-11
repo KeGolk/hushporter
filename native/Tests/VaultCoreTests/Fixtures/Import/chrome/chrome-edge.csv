@@ -1,0 +1,7 @@
+﻿name,url,username,password,note
+example.test,https://www.example.test/,ann,fixture-chrome-pw-1,"line one
+line two, with a comma"
+Шифра,https://cyr.example.test/,мирко,fixture-chrome-pw-2,
+dup.test,https://dup.example.test/,d,fixture-chrome-pw-3,
+dup.test,https://dup.example.test/,d,fixture-chrome-pw-3,
+nopass.test,https://nopass.example.test/,u,,

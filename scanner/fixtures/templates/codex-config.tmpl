@@ -1,0 +1,16 @@
+model = "gpt-5"
+
+[shell_environment_policy]
+inherit = "core"
+
+[mcp_servers.sentry]
+command = "npx"
+args = ["-y", "@sentry/mcp-server"]
+
+[mcp_servers.sentry.env]
+SENTRY_AUTH_TOKEN = "{{x1:shape:sentry token}}"
+SENTRY_HOST = "sentry.io"
+
+[mcp_servers.db]
+command = "db-mcp"
+env = { DB_PASSWORD = "{{x2:password-esc:16|toml}}", DB_USER = "fixture-user" }

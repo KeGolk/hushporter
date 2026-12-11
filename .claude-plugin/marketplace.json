@@ -1,0 +1,20 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "hushporter",
+  "description": "Hushporter: passwords and keys for Claude Code that Claude never sees.",
+  "owner": {
+    "name": "KeGolk"
+  },
+  "plugins": [
+    {
+      "name": "hushporter",
+      "description": "Lets Claude run sudo, ssh and git commands that need a password, and use API keys by name, in the desktop app too. A native Mac panel with Touch ID inside it shows the exact command and the verified program; passwords and keys go straight to the program and never reach the model, transcript or logs (printed copies come back as [secret NAME]). Keys live in a keychain vault only this signed build can read, with per-program rules, a menu bar app, a /vault pane and six local password-health reports (exposed, reused, weak, http, 2FA off, breaches). Refuses commands that print stored secrets.",
+      "version": "1.0.0",
+      "author": {
+        "name": "KeGolk"
+      },
+      "source": "./",
+      "category": "security"
+    }
+  ]
+}

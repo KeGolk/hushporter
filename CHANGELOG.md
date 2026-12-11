@@ -1,0 +1,461 @@
+# Changelog
+
+Every security-relevant change, in plain words. Newest first. Versions are the helper's (`hushporter --version`);
+the mod's version in `.claude-plugin/plugin.json` moves with it.
+
+## 1.0.0 (2026-12-11)
+
+Security:
+- Conformance with Stand-in 1.0.0 across both the Swift gate (`hushporter-gate` / `hushporter-mcp` / `hushporter run`) and the cross-platform Go gate (`cross/`), with zero leaked values under positive controls.
+- Cross-platform process and prompt hardening on Linux (`PR_SET_DUMPABLE`, `RLIMIT_CORE=0`, root-owned `pinentry`), Windows (`SetProcessMitigationPolicy`, DACL process hardening, CredUI / `MessageBoxW` / Gpg4win prompts, Administrator-owned binary checks), and macOS (`PT_DENY_ATTACH`, `RLIMIT_CORE=0`).
+- Zero-knowledge encrypted portable vault bundles (`HPVAULT1`, PBKDF2-HMAC-SHA256 600,000 rounds + AES-256-GCM) and encrypted delta sync (`HPSYNC1`), plus `--rules-only` policy export that never includes secret values.
+- Ecosystem secret wiring writes `sti1_` / `hp_` stand-ins and loopback gate URLs only, keeping raw secret values out of agent configs, `.env` files, and shell rc files.
+
+New:
+- Cross-platform CLI and gate (`cross/cmd/hushporter`) for Linux and Windows (amd64 & arm64): Argon2id + AES-256-GCM vault, Stand-in 1.0 swap point, MCP stdio server, `hushporter run`, `install-linux.sh` + systemd user unit, and `install.ps1` + Task Scheduler XML.
+- Open-source ecosystem integrations across 22 tools (SOPS, `dotenvx`, direnv, `git-crypt`/`transcrypt`, OpenBao, Infisical, Bitwarden Secrets Manager `bws`, KeePassXC XML, Kubernetes Secrets, SealedSecrets, External Secrets, Age, 1Password, Doppler, Pass, Aegis, 2FAS, Bruno, Insomnia, gitleaks, TruffleHog, OpenTofu/Terraform) plus drop-in JSON connector manifests (`integrations list|wire|env-standin|import`).
+- Portable cross-platform export/import (`hushporter export|import --bundle FILE [--cxf] [--rules-only]`) with full Swift <-> Go wire interoperability.
+- Cross-device encrypted sync (`hushporter sync init|status|push|pull`) over `file://`, `git://`, `https://`, and `hushporter-cloud://` transports.
+- Offline Ed25519 commercial licensing (`hushporter license status|activate|deactivate`, `HPLIC1`, `$0` Community / Pro / Team) with Core vault/gate/stand-in/ecosystem features free forever under `FSL-1.1-ALv2`.
+
+Licence:
+- Core repository released publicly under the Functional Source License `FSL-1.1-ALv2` (converts each release to `Apache-2.0` after two years). Protocol files under `protocol/` remain `Apache-2.0`.
+
+## 0.5.0-rc.5 (candidate, not installed)
+
+Security:
+- `kill` works on `hushporter run` and `hushporter gate` again. In optimised builds the signal sources were released
+  right after set-up while SIG_IGN stayed, so SIGTERM, SIGHUP and SIGINT were swallowed for the whole run. Every
+  installed release so far was affected (found stopping the installed rc.3 gate). `scripts/termcheck` now runs every
+  case on an optimised build too, with bounded waits, so a wrapper that swallows SIGTERM fails the check.
+- A key name must start with a letter. The vault's own items (`_policy`, `_audit`, `_store_root`, `_pass` and others)
+  share the keychain service with the keys, so `add _policy`, `forget _audit` or `run _store_root` reached them
+  behind at most one panel, and `rule _x ask` behind none.
+- A GitHub App token's `expires_at` is read as RFC 3339 only. macOS 27's `ISO8601DateFormatter` accepted a one-digit
+  hour (Stand-in C40).
+- Always ask, at the gate (Stand-in 4cfb863, SPEC 8.2, C47): a grant marked `always_ask` with no approval is refused
+  when the gate starts. Each approval card for such a key requires a fresh answer and rejects passes. Hushporter sends the mark to
+  the gate only for a key the gate itself asks for, so a key that asks only through `run` keeps starting. In the app,
+  `hushporter rule NAME always-ask on` is refused (exit 64) on a key that never asks, and so is a later change that
+  would leave a marked key never asking.
+
+New:
+- Use pass: one Touch ID covers an agent's reads for 15 minutes, 1 or 4 hours (`hushporter pass`, or Start Pass in
+  the menu), and its writes for the first hour if the box is ticked (it starts unticked). Bound to the first gate
+  session and consumer it covers; a budget of 500 requests and 50 writes; it ends on lock, sleep, expiry, the
+  agent's gate closing or the third refusal. Keys marked always ask are never covered. Receipts carry the pass id.
+- Full pass (`hushporter pass full`, only with "Allow full passes" on): 15 to 60 minutes in which one agent's own
+  process tree may add, forget, change rules and import without a panel, up to 20 changes. Every change is journaled
+  with a sealed copy of what it replaced. Widening an existing key still asks. The end summary offers Undo behind
+  Touch ID to restore vault state. Requests already sent stay in effect.
+- A read card offers "Start a 1 hour pass for AGENT (reads)" under Deny. The click approves nothing: the pass still
+  starts only through its own panel and Touch ID.
+- Notifications: pass started, pass ended with the reason and counts, and a quiet "first write to HOST" once per
+  pass and host. Names, hosts and counts only.
+- An "Always asks" capsule beside a marked key in the Keys list, in English and Serbian.
+- `ProFeatures`: the hook for paid features, empty. Nothing is moved behind it.
+
+Checked:
+- `scripts/bench` and `docs/BENCHMARKS.md`: the rc.4 baseline (gate latency, throughput, a 10 minute soak, start
+  times, wakeups, handover, scrubber) with ceilings that a planted regression trips.
+- Stand-in suite of 4cfb863: HTTP 60/60, MCP 8/8, CLI 10/10.
+
+Not in the Mac build: `cross/`, a Linux gate and vault on the Stand-in Go package (master password, pinentry
+approvals), and Stand-in takes a592406, 72b4f4e and 8d9864e for the Go reference.
+
+## 0.5.0-rc.4 (installed on the Mac, 2026-12-09)
+
+Security:
+- The gate's approval card works again. In 0.5.0-rc.1 to rc.3, Touch ID in the card never started: the card was
+  shown from inside a main-queue block, so nothing queued on the main thread ran while it was up (the arm, the
+  fingerprint glyph, the answer). It failed closed: no request was approved, every card timed out with 403
+  `approval-timeout`. Cards are now shown from the run loop (`PanelHost.onMain`). The SSH sign card had the same
+  fault and the same fix. `scripts/panelcheck` drives the real card listener and presenter with a posted card, with
+  a control that puts the old scheduling back and must show no Touch ID.
+- A card closed before Touch ID arms (a quick Deny) starts nothing afterwards; macOS would otherwise show its own
+  Touch ID sheet with no card.
+- Every approval card answer writes an audit line, the timed-out and denied ones included: the key's name, the
+  agent, the method and the site. Never the path, the body or a value.
+- Stand-in C38 and C40 (SPEC 5.2): an `oauth_jwt_bearer` assertion now carries `sub` (the client unless the policy
+  names one) and a fresh `jti`, and lives five minutes instead of an hour. A minted site may name the assertion's
+  `audience` (an https issuer identifier) and `subject`; both are refused on every other mint kind. The app cannot
+  set them from a rule yet (ROADMAP S73).
+
+Visible:
+- The card says "Touch ID starts in a moment." during its short arm delay. If Touch ID has not started a few
+  seconds in, it says what to do: click the panel, or that Touch ID did not start and the password still works.
+  "Lift your finger, then touch again." stays for a finger that was already on the sensor.
+
+Checked:
+- `scripts/bench`: 1 MB of plain English with shapes on, about 11 ms; a ceiling of 50 ms catches a return to trying
+  every shape at every letter (the Go reference gate's 140 ms case).
+
+## 0.5.0-rc.3 (installed on the Mac, 2026-12-08)
+
+Security:
+- Our own path comes from the kernel, never argv[0]. argv[0] is chosen by whoever starts the binary, so
+  `exec -a /tmp/x/hushporter /usr/local/libexec/hushporter/hushporter ...` made the installed binary start a planted
+  program as the sudo password helper (it would have been handed the Mac password), as the menu bar app's and the Get
+  Started card's children and as the import helper. A release build now accepts only
+  `/usr/local/libexec/hushporter/hushporter` and otherwise refuses with one line. Every sudo we start gets a bare
+  environment (PATH, HOME, USER, SUDO_ASKPASS), not the caller's.
+- One gate per state folder, by a file lock the gate holds for its life, not by port. A second `hushporter gate` is
+  refused before any Touch ID, naming the running gate's port and key names; an unusable lock file is refused too.
+  `scripts/onegatecheck`.
+- Stand-in C32 (SPEC 7.5): a credential shape written with escapes inside it (`ghp_`, `%67hp_`, `%2567`,
+  `&#103;`, `&#x67;`) is withheld like a plain one, at every chunk size. Escaped text with no shape goes out whole,
+  and the decoder is linear (1 MB of escaped text took 548 s before, under 1 s now). Bench ceilings in
+  `scripts/bench`. Tailscale keys (`tskey-`) are the 42nd shape.
+- `restore` refuses another vault's backup. A backup is this vault's only when its sealed header carries this vault's
+  ID and one of its writer keys (up to 8 kept across passphrase changes); `--from-another-vault` lets one in, and then
+  only keys and logins come over unless whole mode is asked for. The card says what a restore writes, rule by rule.
+
+New:
+- Get Started: a six-step card in the menu bar app (check Touch ID, add your keys, connect your agents, watch a
+  protected call, back up your vault, choose when it locks), with a local count of the first call. A first install
+  opens it once.
+- Import: a table of format readers (three password manager exports and a generic CSV whose column mapping is shown
+  before anything is stored), and a catalog of other apps' export formats with a made-up fixture for each.
+- Recovery kit and scheduled backups: `hushporter backup`, `restore`, `incident` and `recovery`; a recovery code, a
+  sealed backup format, a schedule with pruning, a restore drill, and Backups and kit screens. A sealed backup holds no
+  value, passphrase or kit code in any form (tested).
+- Update check: an opt-in signed feed (Ed25519, pinned keys, 90-day cap). It is off by default and inert until a feed
+  key and address are set.
+- Trust pack: an SBOM (`docs/sbom.cdx.json`), SHA256SUMS for the built files, DCO, security.txt and a privacy page;
+  local-ci checks each of them.
+
+## 0.5.0-rc.2 (installed on the Mac, 2026-12-01)
+
+Security:
+- The vault move to a new build: the new build starts suspended and gets the items only if the code the kernel loaded
+  is the code whose hash the Touch ID panel showed, signed with this build's certificate. install.sh stages the build
+  in a folder any program running as you can write, so a file swapped while the panel waited received every vault
+  item; it is now killed before its first instruction and the items stay. install.sh prints the commit and the code
+  hash the panel must show. This guards moves sent by this build onward; the install that brings it still runs the
+  old check, so compare the printed hash with the panel once. `scripts/handovercheck` (in local-ci).
+- Stand-in 16.15 in the gate itself (the suite and the Go reference had them, the gate did not: HTTP 53/59, MCP 6/8,
+  and the suite's leak check found a reflected value in what the agent sees). Header values are read as bytes (C44);
+  Expect, Trailer and the headers Connection names are dropped before the decision (C45); a response in a coding the
+  gate does not decode (br, zstd, a list, two headers, an unknown name) comes back empty with `STI-Notice:
+  body-withheld`, and the gate asks only for gzip and deflate (C46); the decoded view reads every ASCII named entity
+  (C9); a deny path covers a format suffix and a segment with white space around it (C35); a header that rewrites the
+  path upstream is refused (C6). HTTP 59/59, MCP 8/8, leak checks 0 hits.
+- The command rules (#34 to #49): gh and aws refuse an option before the command, git flags after `--`, `--`
+  anywhere and `aws configure` after a global option.
+- Lock reaches a running gate. It held its keys and served through Lock, sleep and the end of the unlock window.
+  `hushporter gate` now tells it the vault's state on a pipe only it can write (a signal, which any program can send,
+  never unlocks it): while locked every key request is refused with the new code `locked` (423); after the unlock the
+  same gate serves again. If its broker goes away, the gate stops. `scripts/gatelockcheck`.
+- A locked screen, or a sleep since the unlock, ends the unlock window for every program, whether or not the menu bar
+  app runs. The menu bar app is restarted if it crashes.
+- Approval cards: Touch ID arms 1 s after a card shows (2.5 s for a write right after an approval for the same
+  agent), and a match within 300 ms of arming asks for a fresh touch, so a finger resting on the sensor no longer
+  approves a card (live check, 2026-11-11).
+- The audit log's store line says how a key came in (cli add, pasted, from a file, window, import, restore,
+  generated) and, for the CLI, which program ran it.
+
+Fixes:
+- The menu bar app no longer reads the whole audit log every 3 s on the main thread (12 ms a read at 1.3 MB): it
+  refreshes when the log is written, when the menu or window opens, and once a minute, reading only the last lines.
+- `hushporter gate`: an approval card no longer brings back the empty key-approval panel from the gate's start. Touch
+  ID refocused the first panel the process had made instead of the one on screen. `scripts/panelcheck`.
+
+## 0.5.0-rc.1 (local candidate, 2026-11-21)
+
+- Local candidate for maintainer release-workflow checks; superseded before the 1.0.0 public release.
+
+## 0.4.62 (2026-11-17)
+
+Security:
+- The mod's command guard treats the rclone config as a plain-text secrets file. It holds cloud tokens (for Google
+  Drive an OAuth refresh token and a client secret). A command that names `rclone.conf` under a folder, or its folder
+  `.config/rclone`, is refused unless it only checks the file's mode or presence (`chmod`, `chown`, `ls`, `stat`,
+  `test`, `mkdir`) or is rclone reading its own config (`--config`, `RCLONE_CONFIG=`); `rclone cat` or `rclone copy` of
+  the file is refused like `cat`. The name counts quoted, in any case, inside `sh -c`, after a `cd` and in a word the
+  hook cannot read. A glob, a `cd` or the session's folder that reaches the file without naming it is refused by the
+  files the command resolves to. Read, Grep, Glob, Edit and Write of the file or its folder are refused.
+- rclone commands that print the config or a token are refused: `rclone config` alone and every `config` subcommand
+  but `redacted`, `file`, `paths`, `providers`, `touch`, `userinfo`, `disconnect`, `delete` and `encryption` (so
+  `show`, `dump`, `edit`, `password` and `string`), `rclone reveal`, `rclone authorize`, `rclone rc` with `config/dump`
+  or `config/get`, and `--dump` with `auth`, `bodies`, `requests`, `responses` or `curl`. `config create`, `update`,
+  `reconnect` and `unset` print the remote they write, so they run only with their own stdout sent to `/dev/null`.
+  `--help` still prints help. A backslash at a line's end now joins the lines before any command rule is judged.
+  `register.test.ts`, with nine mutants in `scripts/mutation`.
+
+Fixes:
+- `hushporter run` and `gate`: a touch (or the Mac password) on the approval panel for a key set to ask every time now
+  approves that one use. The panel has no "Always allow" box for such a key and answered "ok", which the broker read
+  as Cancel, so every ask-every-time key printed "you declined KEYS for PROGRAM" since 0.3 (first reported
+  2026-10-29; Ninewave's crew roll, 2026-11-11). Keys in automatic mode were not affected. `RunAnswerTests`.
+
+## 0.4.61 (2026-11-11)
+
+Security:
+- Approval cards at the gate (Stand-in item 8, suite C10m, C11, C16, C20, C25). A request that its key or any link of
+  its grant marks for approval (`each`, or `writes` for anything but a read; the strictest wins, in any order) is held
+  and charged nothing until a person approves it, so a denied or timed-out request spends no quota. The card names
+  the agent (`grant:SUB:JTI`), the key, the method, the whole target with its query, the body by hash and length, and
+  the agent's reason from `STI-Reason`, cleaned of hidden characters; its digest is what is approved. One card per
+  agent and key waits at a time; a second request meanwhile is refused at once. A write is approved once; a read can
+  be remembered for that exact request, at most 20 uses and an hour. Once the gate has device keys, only a fresh
+  approval signed by a registered device for this gate and digest counts, each one once; a device list from the
+  custodian replaces the keys. Receipts record the approved digest and the signed approval.
+- `hushporter gate` shows each card on the Mac: the gate posts it to a listener in the `hushporter gate` process,
+  loopback only, behind a random token that reaches the gate on stdin only, compared in constant time. The listener
+  rebuilds the digest from the card's fields and shows nothing when they differ; cards come one at a time, each in
+  its own panel with Touch ID, and one not answered in 110 s is denied. With a phone notification command set, that
+  stays the way approvals are asked.
+- `hushporter run`: a value a program writes in a form the scrub has to decode to find (NULs between its characters,
+  HTML entities) now stops that output stream, with "[output withheld: a secret was still readable in it after
+  scrubbing]" on standard error, instead of being marked and passed on (Stand-in 7.8 step 9, suite X1). Plain and
+  fixed forms are still marked.
+- MCP `http_request` with a SigV4 key signs the request with the key's handle, as the gate expects, instead of
+  sending the handle as a Bearer header the gate refused (Stand-in 5.2, suite M7). The gate's manifest names a SigV4
+  key's region and service, never its access key id.
+- `hushporter-mcp` ends when the program that started it exits, even if another process still holds its input, so a
+  crashed client leaves no server running behind it.
+- The card's Touch ID box says what a touch approves ("approve 5 reads"); the agent's words go through the same
+  cleaning as every other label, and the card says how many hidden characters were removed. Banners and the password
+  panel's field label are cleaned the same way.
+- The eye in a key's edit field no longer puts what you typed in the accessibility tree. In 0.4.60 it swapped the
+  secure field for a plain one, whose value any app with Accessibility permission could read (measured with the new
+  `hushporter a11y-dump`, P23). Typing now always goes into a secure field; with the eye on, the text is drawn over it
+  as a label hidden from accessibility. `scripts/a11ycheck` (in local CI) plants a test value in each value field
+  and fails if any attribute shows it, with positive controls.
+
+## 0.4.60 (2026-11-10)
+
+Security:
+- Remote consumers (Stand-in 7.4 step 4): a request with `STI-Grant` is checked for its grant chain, revocation and
+  DPoP proof before any key is looked at, and refused `consumer-proof` otherwise; a remote request with no handle is
+  `out-of-grant`; every link of the chain must allow the key, origin, method and path; a relay answers nothing without a
+  grant. Children spend from their parent's budget, so a self-derived child cannot reset a quota.
+- Receipts (Stand-in 9): the gate keeps `~/.local/state/hushporter/gate/receipts.jsonl`, one line per decision,
+  refusals included, never a value (values a request carried are scrubbed out of it). Each line is numbered and
+  chained to the one before by HMAC-SHA-256 under a receipt key held in the vault. The forward line is written before
+  the key leaves; if it cannot be written, nothing is sent (503 `audit-failed`). A relay waits for each line to reach
+  the disk (F_FULLFSYNC). The head (line count and last link) is kept in the keychain, outside the log, and the gate
+  does not start on a log that was edited, reordered or cut below it. After a response the scrub had to deal with, a
+  notice line says what it found (`value-reflected`, `credential-withheld`, `body-withheld`). The manifest carries
+  `receipt_jwk`, which checks signed exports of receipt lines.
+
+- Credentials an upstream hands out (Stand-in 7.5): the gate now cuts the 41 shapes Stand-in lists (GitLab, Google
+  OAuth, Slack, Shopify, SendGrid, Sentry, Vault and others) wherever they stand, each as `[credential]`. A private key
+  header in a response withholds the body or cuts the stream. Response headers that would hand the agent a credential
+  of its own (Set-Cookie, Authorization, any name with token, secret, session, passw or api key) are dropped, with
+  `STI-Notice: credential-withheld`. Command output keeps its named marks.
+
+- A request that asks to upgrade the connection (WebSocket, h2c) is refused with 400 `bad-request` and never goes
+  out; before, the upgrade headers were dropped and the request went out as plain HTTP.
+- A key's `deny_paths` (paths it is never used on, in any spelling an upstream reads the same way) and
+  `withhold_fields` (JSON string values its responses never show, cut as `[credential]`, streamed or not).
+- SigV4 sites (Stand-in 5.2): the agent signs with its handle as the access key id, and the gate drops that signature
+  and signs again with the real key. A SigV4 key's handle in any other header is refused, so its secret access key
+  can never be sent as a bearer token.
+- Basic sites for git: git logs in with the handle as its password, and the gate sends the value instead. A handle
+  inside a Basic login is found in any header; Proxy-Authorization is never sent on.
+- Minted sites: one mint at a time, a mint receipt line before each token request, strict token answers (2xx, at
+  most 64 KiB, valid UTF-8 JSON, a printable token), a 15 s limit, and a policy checked at start.
+
+Changed:
+- The body checks (encoding, charset, method override) now run on every request that carries a key, not only for
+  keys with a method scope, operations or approval. A compressed body is refused, except one clean gzip member on a
+  Basic site (git).
+
+Added:
+- `hushporter receipts reset`: after Touch ID, starts a new receipt log, keeping the old one under a dated name. The
+  gate names it when its log no longer verifies; it is also how quotas are renewed.
+
+Fixed:
+- Touch ID panels showed no fingerprint until you switched apps and back: after a touch that was not recognised the
+  panel restarted Touch ID before its fingerprint view existed, so macOS's own sheet took the focus; and an answered
+  panel kept listening and started a second check on the next panel, which macOS cancelled with the first. Each
+  check now waits for its view, an answered panel stops, and the panel asks for focus again when macOS turns the
+  first request down. Checked live on 2026-10-29: the fingerprint showed without a click, and coming back to a panel
+  takes one click.
+
+Changed:
+- A key's quota counts across gate restarts: it is rebuilt from the forward lines of the receipt log, so stopping and
+  starting the gate no longer gives a quota back. Rate windows and grant budgets still start fresh.
+- A refused request spends no limit: per_minute and quota are counted only for a request that passes them all (a
+  request refused by its quota used to count toward per_minute).
+
+## 0.4.59 (2026-10-29)
+
+Security:
+- The gate refuses a request body over 16 MiB (`max_body`) from its Content-Length, before reading any of it, with
+  413 `too-large`; a body of exactly 16 MiB is taken (the limit counted the request head too).
+- A response body the scrub cuts before any of it went out is withheld: the status and scrubbed headers arrive with
+  `STI-Notice: body-withheld` and an empty body, so the agent knows it got nothing rather than an empty answer.
+- A 401 or 403 to a request that carried a key says which key: `STI-Notice: key-rejected NAME` (both notices share
+  one header, in Stand-in's order).
+- A key's hosts entry with a port (api.example.com:8443) is refused with "ports are not supported; the gate sends
+  only to 443" wherever hosts are read: `hushporter rule NAME hosts`, a run, `hushporter gate` and the gate itself.
+  Before, the port was dropped and the key went to the bare host on 443, another origin than the one named. install.sh
+  warns about any such key; it never fails the install over one.
+- MCP: a gate refusal is now a tool error (isError) carrying its problem object; a URL with a fragment is refused.
+- A body over max_body gets its 413 even while the client is still sending it: the gate reads and drops the rest for
+  up to 2 s before closing, instead of closing at once and resetting the connection before the answer is read.
+- Agent CLIs never get a key: Claude Code (its file is named only by its version, 2.1.309, which passed the check),
+  codex, gemini, aider, cursor-agent, opencode, goose, amp, crush and qwen are code runners, and so is any program named
+  only by a version. A new binding to Claude Code is refused with the way to give it its Anthropic key through the gate
+  (`hushporter claude`). For this release only, a key already bound to Claude Code keeps running, with a warning on
+  every run, so an unattended caller can move first; the next release refuses it.
+- Every program that gets a key has its environment built (SPEC 7.8), not only the six listed ones: HOME, USER,
+  LOGNAME, LANG, LC_*, TERM, TMPDIR, TZ, PATH set by Hushporter, and what the key's `env-allow` names. EDITOR, PAGER,
+  BROWSER and the rest no longer reach a bound program; a tool that needs a variable of its own gets it through
+  `hushporter rule NAME env-allow VAR`. Keyed git also gets `http.sslVerify=true`.
+- Listed programs, from the protocol review's real-program tests: every MySQL and MariaDB client name is listed
+  (`mariadb` gets mysql's rules; `mysqldump`, `mariadb-dump`, `mysqladmin` and the rest get no key); mysql -e SQL is
+  refused when it holds a line break, a backslash or a client command word anywhere (a client command could follow a
+  comment line: `/* x */system`); psql `\c`/`\connect` (it logs in elsewhere with the same password); aws long
+  options by any prefix the CLI accepts (`--prof` is `--profile`).
+
+Added:
+- `hushporter claude [ARGS...]`: Claude Code with its Anthropic key behind the gate. It starts only the Claude Code
+  Anthropic signed, with the gate's placeholder and base URL; the value goes in x-api-key at the gate. The gate's
+  peers may name a program by its signature (`signed:TEAMID:IDENTIFIER`), which survives updates.
+- A key may let request bodies quote handles (`hushporter rule NAME body-handles pass`, Stand-in C41): for an agent
+  whose request body is its transcript, a handle there is forwarded as it is, never swapped, and counted in the gate's
+  log. Off by default; headers and the URL are judged as before.
+- `hushporter list --hosts`: each key's name and hosts, never a value.
+- Query sites (Stand-in 5.2): `hushporter rule NAME query PARAM` sends a key as one query parameter (Google's `key=`).
+  The agent's handle must be that parameter's whole value, once; the gate puts the percent-encoded value there and
+  changes no other byte. The handle anywhere else in the URL, a second parameter of that name, or a query key's handle
+  in a header is refused. MCP's http_request adds the parameter itself.
+- MCP results carry structuredContent next to the same text (Stand-in 7.3): list_keys gives the key objects,
+  http_request status, headers and body.
+- The gate serves its Stand-in manifest at `/.well-known/stand-in` to local agents: each key's name, handle, hosts,
+  header shape, rules and base URL, and `max_body`. Never a value. A relay does not give its manifest away.
+
+## 0.4.58 (2026-10-29)
+
+Security:
+- Listed programs (psql, mysql, sqlite3, git, gh, aws) could still run a program of the agent's choice with the key
+  in its environment (found by the protocol review, 2026-10-29; 18 reproduced on this Mac, all stopped now):
+  - Their environment is built from a short list (HOME, USER, LANG, LC_*, TERM, TMPDIR, PATH set by us, a few
+    harmless names per program, and what the key's rule allows), not the caller's minus a denylist. GIT_EDITOR,
+    GIT_EXTERNAL_DIFF, GIT_PROXY_COMMAND and BROWSER each ran a program with the key.
+  - Arguments are read the way each program reads them: psql's `-c'\! cmd'`, `--command=`, abbreviated long options,
+    clustered short options, `-o|cmd`, `-fFILE`, `--file=`, and the same for mysql's `-e` and `--execute=`. psql
+    also refuses `\e`, `\getenv` and backquotes in a meta-command; mysql refuses `--plugin-dir`, `--default-auth`,
+    `--login-path`, `--init-command`, edit, tee and connect.
+  - sqlite3 runs with `-safe`; abbreviated dot commands (`.sh`, `.sys`, `.outp`, `.imp`), `edit()`,
+    `load_extension()`, `-nonce` and any option not on its list are refused.
+  - git gets a key only for push, fetch, ls-remote and clone: every other command can run a filter, textconv or
+    merge driver from the repository's config, and `.git/info/attributes` names one whatever `GIT_ATTR_SOURCE` says.
+    git:// is never used (core.gitProxy ran a command), a clone gets no template and no attributes from the cloned
+    tree, and gpg.ssh/x509 programs are off. A keyed git carries an HTTPS token, so it never starts ssh (which reads
+    ~/.ssh/config, whose ProxyCommand runs a program): ssh://, git@host: and ext:: remotes are refused, and
+    protocol.ssh.allow is never for a remote name that points at ssh.
+  - gh reads no config.yml the agent wrote (`GH_CONFIG_DIR=/var/empty`), its browser and editor are `/usr/bin/false`,
+    its own git runs get git's settings, and `--hostname`, a `--jq` that reads the environment, `auth` and
+    `codespace` are refused. aws reads no config, credentials or alias file, and refuses `--profile`,
+    `--endpoint-url`, `--ca-bundle` and `--no-verify-ssl`.
+  - While this was checked, one probe ran `gh browse -R cli/cli` before gh's browser was forced off, so it may have
+    opened github.com/cli/cli in the default browser of the Mac it ran on. Nothing else left the Mac.
+
+## 0.4.57 (2026-10-29)
+
+Security:
+- A keychain read refused to this build no longer reads as an empty vault: the window and `hushporter status` say
+  "this build cannot read the vault; run ./install.sh again", and no save can write an empty set of rules over the
+  real ones while that is so.
+- `kill` (SIGTERM or SIGHUP) stops a wrapped program for sure: a program that ignores it is killed 5 s later and the
+  wrapper exits 143; one that arrives while an approval panel waits cancels it, is written down, and starts nothing.
+  The gate stops accepting on SIGTERM and exits 143.
+
+Fixes:
+- An approval panel leaves the screen as soon as it is answered. `hushporter gate` kept the answered panel on screen,
+  frozen, for as long as the gate ran.
+
+## 0.4.56 (2026-10-29)
+
+Security:
+- The gate's peer check (S28) no longer refuses an allowed client at random when a child that inherited its
+  connection exits during the check, and it scans again whole when a holder fails, so a holder that hands the
+  connection to another process and closes it cannot let that process through.
+
+Changed:
+- Gate handles are Stand-in handles, `sti1_NAME_` plus 24 random characters and a 6-character check; a key name a
+  handle cannot hold (lowercase, a leading `_`) keeps the `hp_NAME_` form. Secret scanners can skip `sti1_` matches
+  whose check holds. Handles can expire (`handle_exp`) and be rotated; both stop the old handle at once.
+
+## 0.4.55 (2026-10-29)
+
+Security:
+- The mod's export guard reads relative paths: `cat ./x.csv`, `head x.csv`, `cat blob.dat | xxd`, a `cd` before the
+  read, a redirect, `$HOME`, `~user` and globs. In 0.4.54 only paths starting with `/` or `~/` had their first 4 KB
+  checked, so an export under a neutral name could be printed by a relative path.
+- Every TLS connection Hushporter makes (the gate's upstream, token minting, connect, the status check) trusts only
+  the roots macOS ships. A root that a trust setting added (in the login keychain, for example) could have read a
+  key on its way upstream. A local mkcert-style root no longer works through the gate.
+- The HIBP key is sent with no proxy, no cookies and no redirect: a redirect used to carry `hibp-api-key` to whatever
+  host it named.
+- install.sh installs zxcvbn's licence next to zxcvbn.js.
+
+## 0.4.54 (2026-10-29)
+
+Security:
+- The gate refuses with Stand-in codes and problem bodies (`STI-Refusal`, RFC 9457, Retry-After on 429). Closing the
+  gaps the codes exposed: double-encoded and percent-encoded dot segments, a fragment or empty query, a host with a
+  port, TRACE, CONNECT, a body on GET or HEAD, two handles anywhere in a request, `X-Method`, an override in a body
+  that is not UTF-8 or is UTF-16 ASCII, and multipart field names that decode to `_method` (RFC 2231 forms). Hours
+  are two digits each and may name an IANA zone; a bad one stops the gate.
+- psql, mysql, sqlite3, git, gh and aws get a key only for the subcommands its rule lists, and never with an
+  option, a meta-command or a config file that runs another program (git hooks, `-c`, psql `\!`, sqlite3 `.shell`...).
+
+Added:
+- `hushporter uninstall [--dry-run] [--delete-vault]`: removes what Hushporter installed and, only when asked with
+  Touch ID, the vault.
+- Import from password managers in four panels (`hushporter import`).
+
+## 0.4.53 (2026-10-29)
+
+Security:
+- Keys can live in Hushporter's own encrypted item store (P1): a key per item, item and field names bound into the
+  encryption, a signed manifest with a counter so a deleted or rolled-back item shows. `hushporter store status`.
+- The scrubber reads text the way a reader would before it decides a value is not there: HTML entities padded with
+  any number of zeros, `\u`, `\x` and percent escapes, plain backslash escapes, a second round of any of them, and
+  characters spread apart by NUL bytes. Each of these let a value through before. An entity padded with 32 or more
+  zeros, or eight characters of a value released after a 1 MiB hold, now cuts the stream.
+- The gate drops `Range` and `If-Range` from requests that carry a key, so a reflecting upstream cannot return the key
+  a few bytes per response.
+- The gate refuses a method override it cannot read (a compressed body, a non-UTF-8 charset, a field name PHP turns
+  into `_method`) on a key with method or approval rules.
+- A key's policy is closed world: an unknown field (a typo such as `aproval`) or a zero quota or rate stops the gate
+  instead of being ignored.
+- `STI-*` request headers never reach the upstream, and a second `Authorization` (or the key's own header) next to
+  the placeholder is refused rather than forwarded.
+- A response header whose name holds a key, in any letter case, is dropped.
+- The gate's allowed-program check judges every process holding a connection: one that is not allowed refuses it
+  (a connection passed to another process was judged by whichever one the scan found first).
+- The mod refuses a helper below the minimum safe version (0.4.52) and says to update, instead of using an old one.
+- The mod refuses screen capture from Bash, and commands that touch a password manager export.
+
+Fixes:
+- `hushporter help`, `hushporter help COMMAND` and `COMMAND --help`. An unknown command word now gets an error and the
+  list of commands; it used to fall through to the password prompt. `backup --help` took `--help` for a file name.
+- The login fill extension starts one native host and answers on the connection the request came from (two hosts
+  started, and an answer could go to the one no request came from).
+
+## 0.4.52
+
+Security (hardening review, 2026-10-28):
+- H1: moving the vault to a new build asks with Touch ID before any item is read or deleted.
+- H2: login fill talks only to the native host Chrome started, and the page checks its own address before filling.
+- H3: the approval link goes to the notify command on stdin, never in its arguments (any process can read those).
+- H4: curl gets a key automatically only when every URL is on a bound host and no option reroutes the request.
+- H5: Bitwarden's `bw` runs with a minimal environment and only as the files you approved the first time.
+- M1: the scrubber never splits a key-shaped token at a chunk cut.
+- M2: interception's inner TLS port serves only the gate's own splice.
+- M3: a longer unlock window needs Touch ID; a shorter one does not.
+- M4: more programs that run whatever they are given never receive a key.
+- M5: a program starts suspended and runs only if the kernel loaded the bytes that were checked.
+- M6: while the vault is locked, key shapes are still removed from tool results.
+- G1 to G6: gate scope and approval hardening; HTML entity, `\u` JSON and UTF-16 forms of every key are scrubbed.
+- L1 to L9: DPoP binds the path and the relay token; a relay needs a key; placeholders are uniform; MCP requests go
+  only to port 443; decoy hashes live in the keychain; private IPv4 addresses inside IPv6 forms are refused; a short
+  or guessable value gets a warning; a backup's key-derivation rounds are checked before use.
+
+Speed: one-scan scrubber, shared gate connections, cached program fingerprints, one helper call per tool result.

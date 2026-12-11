@@ -1,0 +1,7 @@
+#!/bin/sh
+# Import format catalog and fixture corpus (importer/README.md): catalog sanity, parity with the Swift importer, every
+# fixture filled three times and sniffed and parsed by the reference, no key shapes in the repo. Values are fakes made
+# at run time; nothing is printed but names and counts. Needs only python3 (no keychain, no Swift), so it runs in the cloud.
+set -eu
+cd "$(dirname "$0")/.."
+python3 -I importer/tools/check.py

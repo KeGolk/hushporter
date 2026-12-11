@@ -1,0 +1,630 @@
+// The reference swap point (Stand-in section 7). Holds values in memory only, decides every request fail closed, and
+// writes a receipt before anything leaves. Mirrors Hushporter's GateCore decisions; the codes are Stand-in's.
+import { createHash } from 'node:crypto'
+import { inflateRawSync, crc32 } from 'node:zlib'
+import { find, mint } from './handle.mjs'
+import { verifyChain, allowing, under, denied, detail, zone } from './grant.mjs'
+import { ProofChecker, fieldText } from './dpop.mjs'
+import { verifyJWS, newKey, thumbprint } from './jose.mjs'
+import { Scrubber, FIELD_NAME } from './scrub.mjs'
+import { signV4, canonicalTarget, amzDate, AGENT_AUTH } from './sigv4.mjs'
+import { Minter, mintPolicy } from './mint.mjs'
+
+export const REFUSALS = {
+  'bad-host': 400, 'host-not-bound': 403, 'handle-outside-site': 403, 'unknown-handle': 403, 'site-shape': 403,
+  'one-handle': 403, 'not-bound-here': 403, 'expired': 403, 'out-of-scope': 403, 'path-not-plain': 403,
+  'method-override': 403, 'outside-hours': 403, 'rate-limited': 429, 'quota': 429, 'consumer-proof': 401,
+  'out-of-grant': 403, 'approval-denied': 403, 'approval-timeout': 403, 'audit-failed': 503, 'encoded-body': 415,
+  'upstream': 502, 'too-large': 413, 'bad-request': 400,
+  // 7.4: a swap point whose values sit behind the device's lock; the reference has no such lock and never sends it.
+  'locked': 423,
+}
+const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
+const sha = b => createHash('sha256').update(b).digest('hex')
+
+export function refusal(code, detail) {
+  return { refuse: { status: REFUSALS[code], code, problem: { type: `tag:ivanm.dev,2026:stand-in:refusal:${code}`, title: code.replaceAll('-', ' '), status: REFUSALS[code], detail } } }
+}
+
+// Lowercase, no trailing dots, ASCII letters, digits, dots and dashes only, optional port. null = refuse.
+// ASCII is checked before lowercasing: JavaScript lowercases the Kelvin sign U+212A to "k".
+export function normalizeHost(raw) {
+  if (/[^\x21-\x7e]/.test(String(raw))) return null
+  let h = String(raw).toLowerCase()
+  if (/[@/\\%]/.test(h)) return null
+  const m = h.match(/^(.*?)(:\d+)?$/)
+  h = m[1].replace(/\.+$/, '')
+  if (!h || !/^[a-z0-9.-]+$/.test(h) || h.startsWith('.') || h.includes('..')) return null
+  return h + (m[2] ?? '')
+}
+
+// The request target the gate forwards byte for byte: it starts with "/", holds printable ASCII only (no space, tab,
+// CR, LF, "#" or "\\"), and the URL parser gives it back unchanged, so what was checked is what goes out.
+export function exactTarget(origin, target) {
+  if (typeof target !== 'string' || !target.startsWith('/') || /[^\x21-\x7e]|[#\\]/.test(target)) return false
+  try {
+    // The parser drops a default port from the origin: a port is the host's business (another origin), not the
+    // target's. An empty query ("/x?") is not exact: fetch and most HTTP clients send it as "/x".
+    const u = new URL(origin + target)
+    return u.origin === new URL(origin).origin && u.pathname + u.search === target
+  } catch { return false }
+}
+
+// No dot segments in any spelling (including `..;`, which Tomcat and Spring read as `..`), no encoded dot, slash or
+// backslash, no empty segment.
+export function plainPath(p) {
+  const l = p.toLowerCase()
+  if (l.includes('//') || /%2e|%2f|%5c|%25/.test(l)) return false
+  return !p.split('/').some(s => { const seg = s.split(';')[0]; return seg === '.' || seg === '..' })
+}
+
+// Any way a server might take another method than the request line says. Checked on every request that carries a
+// handle: header names with "method" in them (CORS preflight aside), and a `_method` field in the query, a form
+// body, a multipart part or a JSON body at any depth. Field names are read the way PHP reads them (leading spaces
+// dropped, space, dot and an unclosed `[` turned into `_`, `name[...]` taken as `name`), so `.method` counts. The body
+// is read as UTF-8 and again with NUL bytes dropped, which is how UTF-16 text with ASCII names reads.
+const fieldName = k => {
+  let n = String(k).replace(/^\s+/, '')
+  const b = n.indexOf('[')
+  if (b > 0 && n.indexOf(']', b) > b) n = n.slice(0, b)
+  return n.replace(/[ .[]/g, '_').trim().toLowerCase()
+}
+const isOverride = k => fieldName(k) === '_method'
+// Deeper than 64 levels counts as an override: too deep to search is too deep to trust.
+function jsonKeys(v, depth = 0) {
+  if (!v || typeof v !== 'object') return false
+  if (depth > 64) return true
+  return Object.entries(v).some(([k, x]) => isOverride(k) || jsonKeys(x, depth + 1))
+}
+// A header that rewrites the path upstream, on every request that carries a handle: a name that is `url`, `uri` or
+// `path`, or ends in one after `-` or `_`, in any case. Symfony and Zend Framework routed on X-Original-URL and
+// X-Rewrite-URL (CVE-2018-14773; PHP reads `_` as `-`), and proxies set X-Original-URI, X-Forwarded-Uri and
+// X-Envoy-Original-Path: the path the rules checked would not be the one the upstream acts on.
+export const rewritesPath = headers => headers.some(([k]) => /(?:^|[-_])(?:url|uri|path)$/i.test(k))
+export function overridesMethod(headers, path, body) {
+  if (headers.some(([k]) => /method/i.test(k) && k.toLowerCase() !== 'access-control-request-method')) return true
+  const fieldNames = q => { try { return [...new URLSearchParams(q).keys()] } catch { return [] } }
+  if (fieldNames(path.split('?')[1] ?? '').some(isOverride)) return true
+  const utf8 = body.toString('utf8'), bare = utf8.replace(/\0/g, '')
+  // Every spelling of `_method` that a form, multipart or JSON reader would take holds "method" in some case, or an
+  // escape (`%5F`, `\u005f`) that could make it, or is an RFC 2231 name (`name*0=`, which splits the word): a body
+  // with none of these cannot override, and most bodies skip the parsing (and the exception JSON.parse throws).
+  if (!/method|%|\\|name\s*\*/i.test(bare)) return false
+  for (const text of new Set([utf8, bare])) {
+    if (fieldNames(text).some(isOverride)) return true
+    for (const m of text.matchAll(/name\s*=\s*(?:"([^"]*)"|([^;\s]+))/gi)) if (isOverride(m[1] ?? m[2])) return true
+    // RFC 2231 parameter names, which Go's mime package decodes: `name*=utf-8''%5Fmethod` is a field named _method.
+    // Continuations (`name*0=`, `name*1*=`) are refused outright: no form needs them, and reassembling them is a
+    // second parser to get right.
+    for (const m of text.matchAll(/name\s*\*\s*(\d*)\s*\*?\s*=\s*(?:"([^"]*)"|([^;\s]+))/gi)) {
+      if (m[1] !== '') return true
+      let v = (m[2] ?? m[3]).replace(/^[^']*'[^']*'/, '')
+      try { v = decodeURIComponent(v) } catch { return true }
+      if (isOverride(v)) return true
+    }
+    if (/"_method"\s*:/i.test(text)) return true
+    try { if (jsonKeys(JSON.parse(text))) return true } catch { /* not JSON */ }
+  }
+  return false
+}
+
+// The checks read the body as UTF-8. A body the upstream would read another way (compressed, or in another charset)
+// could hide an override or a handle from them, so a request that carries a handle may not have one.
+function encodedBody(headers) {
+  // Every member of every Content-Encoding, and every charset parameter of every Content-Type: an upstream may read
+  // any one of them.
+  const get = n => headers.filter(([h]) => h.toLowerCase() === n).map(([, v]) => String(v))
+  if (get('content-encoding').some(v => v.split(',').map(fieldText).some(c => c !== '' && c !== 'identity'))) return true
+  const cs = get('content-type').flatMap(v => v.split(';').slice(1).map(p => p.split(/=(.*)/s)).filter(([k]) => fieldText(k) === 'charset'))
+  return cs.some(([, c = '']) => !['utf-8', 'utf8', 'us-ascii'].includes(fieldText(c).replace(/^"+|"+$/g, '')))
+}
+
+// A Basic credential is searched as what it decodes to (section 7.4 step 3): git and curl send a handle that way.
+// Read byte for byte, and only standard base64 that encodes back the same, so every implementation reads one string.
+const BASIC = /^[ \t]*basic[ \t]+([A-Za-z0-9+/]+={0,2})[ \t]*$/i
+export function basicCredential(v) {
+  const m = BASIC.exec(v)
+  if (!m || m[1].length % 4) return null
+  const b = Buffer.from(m[1], 'base64')
+  return b.toString('base64') === m[1] ? b.toString('latin1') : null
+}
+const basicOf = (user, secret) => 'Basic ' + Buffer.from(`${user}:${secret}`, 'utf8').toString('base64')
+// A body sent with Content-Encoding gzip, the only coding, as it decompresses; else null. Only one gzip member with no
+// optional header field (as git writes it), its CRC and size right, nothing after it, and at most `max` bytes: what
+// comes after a member, or a second one, some upstreams read and others drop, so the checks could not read it as all do.
+export function gunzipped(headers, body, max) {
+  const ce = headers.filter(([h]) => h.toLowerCase() === 'content-encoding').map(([, v]) => fieldText(v))
+  if (ce.length !== 1 || ce[0] !== 'gzip') return null
+  if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b || body[2] !== 8 || body[3] !== 0) return null
+  try {
+    const { buffer, engine } = inflateRawSync(body.subarray(10), { maxOutputLength: Math.max(1, max), info: true })
+    const end = 10 + engine.bytesWritten
+    if (buffer.length > max || end + 8 !== body.length || body.readUInt32LE(end) !== crc32(buffer) || body.readUInt32LE(end + 4) !== buffer.length) return null
+    return buffer
+  } catch { return null }
+}
+
+// Key policies are closed world like grant details (section 5.3): a member, a limit or a value the swap point does
+// not know stops it from starting, so a typo can never turn an approval or a limit off.
+const KEY_MEMBERS = new Set(['name', 'value', 'locations', 'site', 'actions', 'paths', 'deny_paths', 'withhold_fields', 'body_handles', 'limits', 'approval', 'always_ask', 'exp', 'note'])
+// SigV4 query signing parameters. A request with any of them is refused: AWS takes one way of signing per request,
+// and the swap point's signature would sit in a URL an upstream may echo back (section 5.2).
+const QUERY_AUTH = /^x-amz-(?:algorithm|credential|date|expires|signedheaders|signature|security-token)$/i
+const SITE_MEMBERS = new Set(['header', 'template', 'prefix', 'query', 'sigv4', 'mint', 'basic'])
+const SIGV4_MEMBERS = ['access_key_id', 'region', 'service']
+function keyPolicy(k) {
+  const bad = Object.keys(k).filter(m => !KEY_MEMBERS.has(m))
+  if (bad.length) throw new Error(`${k.name}: unknown member ${bad[0]}`)
+  if (k.site !== undefined && (typeof k.site !== 'object' || Object.keys(k.site).some(m => !SITE_MEMBERS.has(m)) || (k.site.query !== undefined && (k.site.header !== undefined || k.site.template !== undefined || k.site.mint !== undefined)))) throw new Error(`${k.name}: bad site`)
+  // A SigV4 site is the whole site: the access key id (not secret), the region and the service it signs for.
+  const v4 = k.site?.sigv4
+  if (v4 !== undefined && (Object.keys(k.site).length !== 1 || typeof v4 !== 'object' || Object.keys(v4).length !== 3 || !SIGV4_MEMBERS.every(m => typeof v4[m] === 'string') ||
+    !/^[A-Z0-9]{16,128}$/.test(v4.access_key_id) || !/^[a-z0-9-]{1,32}$/.test(v4.region) || !/^[a-z0-9-]{1,32}$/.test(v4.service))) throw new Error(`${k.name}: bad sigv4 site`)
+  // A Basic site is the whole site: the username (not secret) the value is sent with.
+  const basic = k.site?.basic
+  if (basic !== undefined && (Object.keys(k.site).length !== 1 || typeof basic !== 'object' || basic === null || Object.keys(basic).length !== 1 || typeof basic.username !== 'string' ||
+    !/^[\x20-\x39\x3b-\x7e]{1,256}$/.test(basic.username))) throw new Error(`${k.name}: bad basic site`)
+  if (k.exp !== undefined && !Number.isInteger(k.exp)) throw new Error(`${k.name}: exp is an integer`)
+  if (k.note !== undefined && typeof k.note !== 'string') throw new Error(`${k.name}: note is text`)
+  // `always_ask` (section 8.2): the user marked the key so that no pass answer approves it.
+  if (k.always_ask !== undefined && typeof k.always_ask !== 'boolean') throw new Error(`${k.name}: always_ask is true or false`)
+  // With no card to show (approval none) the mark would promise what it cannot keep.
+  if (k.always_ask === true && (k.approval ?? 'none') === 'none') throw new Error(`${k.name}: always_ask needs approval writes or each`)
+  // `withhold_fields` (section 7.5) is the key's own: names of JSON fields whose values its responses never show.
+  if (k.withhold_fields !== undefined && !(Array.isArray(k.withhold_fields) && k.withhold_fields.length >= 1 && k.withhold_fields.length <= 64 && k.withhold_fields.every(f => typeof f === 'string' && FIELD_NAME.test(f)))) throw new Error(`${k.name}: withhold_fields is 1 to 64 field names`)
+  // `body_handles` (section 7.4) is the key's own too: whether a request using it may carry handles in its body.
+  if (k.body_handles !== undefined && k.body_handles !== 'refuse' && k.body_handles !== 'pass') throw new Error(`${k.name}: body_handles is "refuse" or "pass"`)
+  // The rest is exactly a secret_use detail's rules.
+  detail({ identifier: k.name, locations: k.locations, actions: k.actions, paths: k.paths, deny_paths: k.deny_paths, limits: k.limits, approval: k.approval })
+}
+
+// What the approval card shows the user as the agent's words: no control, zero-width or bidi characters, 500 at most.
+const plainWords = s => [...String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, ' ')].slice(0, 500).join('')
+
+// The hour is the wall-clock hour at `at` in `tz` (section 5.3), or in the swap point's local time without one. Across
+// a DST change that is simply the hour the clock shows: a skipped hour never matches, a repeated one matches twice.
+function withinHours(hours, at, tz) {
+  const p = String(hours).split('-').map(Number)
+  if (p.length !== 2 || p.some(n => !Number.isInteger(n) || n < 0 || n > 24) || p[0] === p[1]) return false
+  const h = tz ? Number(zone(tz)?.formatToParts(at).find(x => x.type === 'hour')?.value ?? NaN) : at.getHours()
+  return p[0] < p[1] ? h >= p[0] && h < p[1] : h >= p[0] || h < p[1]
+}
+
+export class Gate {
+  #keys = new Map()      // by name, each with its value
+  #handles = new Map()   // { name, exp } by handle
+  #recent = new Map()    // per-minute windows: request times by counter id, oldest first, never more than the limit
+  #sent = new Map()      // quotas: { n: requests sent, until: when the counter can go (its grant link's expiry, ms) }
+  #decisions = 0
+  #pending = new Set()   // consumer and key of each card waiting for the user
+  #remembered = new Map()
+  #revoked = new Set()   // grant jti values
+  #approvals = new Map() // approval jti values seen, with when
+  #chains = new Map()    // verified grant chains by SHA-256, so a busy agent's chain is checked once, not per request
+  #seq = {}              // highest statement seq accepted, by type
+
+  // `approverKeys`: public P-256 keys of the user's devices (0.2). When set, an approval counts only as a signed
+  // `sti-approval+jwt` from one of them. `handleTTL`: seconds a handle lives before `rotate` must mint a new one.
+  // `publicURL`: where remote consumers reach this swap point; DPoP proofs must name it. Defaults to the audience.
+  // `maxBody`: the largest request body taken, in bytes (section 7.1); a larger one gets 413 `too-large`.
+  // `post(url, { headers, body })`: how minted sites (section 5.2) reach a token endpoint; returns { status, text }.
+  constructor({ audience, publicURL = audience, keys, anchor = null, approver = null, approverKeys = [], handleTTL = 0, receipts, clock = () => new Date(), maxBody = 16 << 20, post = null }) {
+    if (!Number.isInteger(maxBody) || maxBody < 1 << 20 || maxBody > 64 << 20) throw new Error('maxBody is 1 MiB to 64 MiB')
+    Object.assign(this, { audience, publicURL, anchor, approver, approverKeys, handleTTL, receipts, clock, maxBody, proofs: new ProofChecker() })
+    // Once device keys are in use, only signed approvals count, even if a later device list is empty: removing the
+    // last device must never fall back to unsigned answers.
+    this.signedOnly = approverKeys.length > 0
+    for (const k of keys) {
+      keyPolicy(k)
+      if (typeof k.value !== 'string' || k.value.length < 8) throw new Error(`${k.name}: value missing or shorter than 8 characters`)
+      if (!k.locations?.length) throw new Error(`${k.name}: a key with no locations is refused`)
+      const locations = k.locations.map(l => {
+        const u = new URL(l)
+        const h = normalizeHost(u.host)
+        if (u.protocol !== 'https:' || !h || u.pathname !== '/' || u.search || u.username) throw new Error(`${k.name}: bad location ${l}`)
+        return `https://${h}`
+      })
+      // Two kinds of site (section 5.2): a header with a template, or one query parameter (Google's `key=`).
+      // A minted site (section 5.2) is a header site whose secret is a token minted with the value; the manifest shows
+      // only its kind.
+      const site = k.site?.basic ? { basic: { username: k.site.basic.username } } : k.site?.sigv4 ? { sigv4: { region: k.site.sigv4.region, service: k.site.sigv4.service } }
+        : k.site?.query ? { query: k.site.query, prefix: k.site.prefix ?? '' } : { header: 'Authorization', template: 'Bearer {secret}', prefix: '', ...k.site, ...(k.site?.mint ? { mint: { kind: k.site.mint?.kind } } : {}) }
+      if (k.site?.mint !== undefined) mintPolicy(k.name, k.site.mint, k.value)
+      if ((site.sigv4 || site.basic) && /[\x00-\x1f\x7f]/.test(k.value)) throw new Error(`${k.name}: a value holds a control character`)
+      if (site.query !== undefined && !/^[A-Za-z0-9_.-]{1,64}$/.test(site.query)) throw new Error(`${k.name}: a query site names one plain parameter`)
+      if (site.query === undefined && !site.sigv4 && !site.basic && !site.template.includes('{secret}')) throw new Error(`${k.name}: the site template needs {secret}`)
+      // A header carries no control character: CR or LF would start another header, and HTTP stacks that refuse them
+      // would fail the request only after its receipt was written. A query site percent-encodes the value instead.
+      if (site.query === undefined && !site.sigv4 && !site.basic && /[\x00-\x1f\x7f]/.test((site.mint ? '' : k.value) + site.template + site.prefix)) throw new Error(`${k.name}: a header-site value holds a control character`)
+      if (!site.sigv4 && !site.basic && !/^[A-Za-z0-9-]{0,15}[_-]?$/.test(site.prefix)) throw new Error(`${k.name}: a prefix is up to 16 letters, digits, - or _`)
+      const key = { accessKeyId: k.site?.sigv4?.access_key_id, mint: k.site?.mint, retired: [], approval: 'none', actions: [], paths: [], deny_paths: [], withhold_fields: [], limits: {}, ...k, locations, site, actions: (k.actions ?? []).map(a => a.toUpperCase()), deny_paths: k.deny_paths ?? [], withhold_fields: k.withhold_fields ?? [] }
+      this.#keys.set(k.name, key)
+      if (key.mint) {
+        if (!post) throw new Error(`${k.name}: a minted site needs a way to reach its token endpoint`)
+        // A minted token, and a refresh token the endpoint rotated in, are scrubbed like the value from then on; the
+        // last eight of each are kept for that (section 7.5).
+        key.minter = new Minter(key, { post, clock: this.clock, log: e => this.#log(e), onToken: ({ token, refresh }) => {
+          key.retired = [...key.retired, token].slice(-8)
+          if (refresh) { key.retired = [...key.retired, key.value].slice(-16); key.value = refresh }
+          this.scrubber = new Scrubber(this.secrets())
+        } })
+      }
+      this.rotate(k.name)
+    }
+    // A key's quota counts what was sent before a restart (section 9): one for each `forward` receipt with its name in
+    // the log, which the receipts checked against their chain (and head) when they opened it.
+    for (const e of receipts?.entries?.() ?? []) {
+      const k = e.decision === 'forward' && this.#keys.get(e.name)
+      if (k?.limits?.quota > 0) this.#sent.set(e.name, { n: (this.#sent.get(e.name)?.n ?? 0) + 1, until: Infinity })
+    }
+    this.scrubber = new Scrubber(this.secrets())
+    // Signs receipt exports (section 9.1). On a Mac this key would live in the keychain next to the values.
+    this.receiptSigner = newKey()
+  }
+
+  // Custodian statements (section 5.5): signed by the trust anchor, for this swap point, fresh, each type's `seq`
+  // higher than the last one taken. A revocation list adds to the revoked set; a device list replaces the approver
+  // keys. Returns the type taken; throws the reason otherwise.
+  statement(jws) {
+    if (!this.anchor) throw new Error('this swap point has no custodian')
+    const { header, claims } = verifyJWS(jws, this.anchor.jwk)
+    const now = this.clock().getTime() / 1000
+    if (!['sti-revocation+jwt', 'sti-devices+jwt'].includes(header.typ)) throw new Error('not a custodian statement')
+    if (claims.iss !== this.anchor.id || claims.aud !== this.audience) throw new Error('statement is for another swap point')
+    if (!(Math.abs(now - claims.iat) <= 300)) throw new Error('statement is stale')
+    if (!Number.isInteger(claims.seq) || claims.seq <= (this.#seq[header.typ] ?? -1)) throw new Error('statement is older than one already taken')
+    if (header.typ === 'sti-revocation+jwt') {
+      if (!Array.isArray(claims.revoked) || claims.revoked.some(j => typeof j !== 'string')) throw new Error('revoked is a list of jti')
+      for (const j of claims.revoked) this.#revoked.add(j)
+    } else {
+      if (!Array.isArray(claims.devices)) throw new Error('devices is a list')
+      const keys = claims.devices.map(d => { if (!d?.jwk) throw new Error('a device needs a jwk'); return d.jwk })
+      keys.forEach(thumbprint)   // each must be a P-256 public key
+      this.approverKeys = keys
+      this.signedOnly = true
+    }
+    this.#seq[header.typ] = claims.seq
+    return header.typ
+  }
+
+  // A new handle for `name`; the old one stops working at once. Returns the new handle.
+  rotate(name) {
+    const k = this.#keys.get(name)
+    if (!k) throw new Error(`no key ${name}`)
+    if (k.handle) this.#handles.delete(k.handle)
+    k.handle = mint(name)
+    k.handleExp = this.handleTTL > 0 ? Math.floor(this.clock().getTime() / 1000) + this.handleTTL : null
+    this.#handles.set(k.handle, { name, exp: k.handleExp })
+    return k.handle
+  }
+
+  // Revoking a grant link revokes every grant derived from it, at once.
+  revoke(jti) { this.#revoked.add(jti) }
+
+  // What any agent may read (Stand-in section 6): names, handles, where they go and the limits. Never a value.
+  // Reading it mints a new handle for any key whose handle has expired.
+  manifest() {
+    const now = this.clock().getTime() / 1000
+    for (const k of this.#keys.values()) if (k.handleExp && now >= k.handleExp) this.rotate(k.name)
+    return {
+      stand_in: '1.0', audience: this.audience, receipt_jwk: this.receiptSigner.jwk, max_body: this.maxBody,
+      keys: [...this.#keys.values()].map(k => ({
+        name: k.name, handle: k.handle, locations: k.locations, site: k.site, actions: k.actions, paths: k.paths,
+        ...(k.deny_paths.length ? { deny_paths: k.deny_paths } : {}), ...(k.withhold_fields.length ? { withhold_fields: k.withhold_fields } : {}),
+        ...(k.body_handles === 'pass' ? { body_handles: 'pass' } : {}), limits: k.limits, approval: k.approval, exposure: 'E0', ...(k.exp ? { exp: k.exp } : {}), ...(k.handleExp ? { handle_exp: k.handleExp } : {}),
+        ...(k.note ? { note: k.note } : {}),
+        base_url: `${this.audience}/${k.locations[0].slice('https://'.length)}`,
+      })),
+    }
+  }
+
+  // The manifest a relay gives a remote consumer (section 6): only with a grant and a proof for
+  // `GET {publicURL}/.well-known/stand-in`, and only the keys the grant's leaf names. Throws the reason otherwise.
+  manifestFor({ grant, proof }) {
+    const now = this.clock().getTime() / 1000
+    const leaf = this.#verified(grant, now)
+    this.proofs.check(proof, { holder: leaf.cnf.jwk, method: 'GET', url: `${this.publicURL}/.well-known/stand-in`, chain: grant, body: Buffer.alloc(0), now })
+    const named = new Set(leaf.authorization_details.map(d => d.identifier))
+    const m = this.manifest()
+    return { ...m, keys: m.keys.filter(k => named.has(k.name)) }
+  }
+
+  secrets() { return [...this.#keys.values()].flatMap(k => [k.value, ...k.retired].map(value => ({ name: k.name, value }))) }
+
+  // What a forward still needs before it goes out: a minted site's token (section 5.2), minted now unless one is
+  // still good for a minute. Throws when the token endpoint gives none; the caller answers 502 upstream.
+  async prepare(forward) {
+    if (!forward.mint) return forward
+    const k = this.#keys.get(forward.name)
+    const token = await k.minter.current(forward.receipt)
+    return { ...forward, headers: [...forward.headers, [k.site.header, k.site.template.replace('{secret}', () => token)]] }
+  }
+
+  #log(entry) { this.receipts.write(entry) }
+
+  // A line after the response (section 9): what the scrub found in the answer to forward receipt `of`. Not a
+  // decision, so it counts against no quota; it is chained like every other line.
+  notice({ of, name, notices }) { this.#log({ decision: 'notice', of, name, notices }) }
+
+  #refuse(code, detail, ctx) {
+    try { this.#log({ ...ctx, decision: 'refuse', code }) } catch { /* the refusal stands either way */ }
+    return refusal(code, detail)
+  }
+
+  // Is there room for one more request this minute? Drops times older than a minute from the front; records nothing.
+  #roomThisMinute(id, limit, now) {
+    if (!(limit > 0)) return true
+    const list = this.#recent.get(id) ?? []
+    let old = 0
+    while (old < list.length && now - list[old] >= 60_000) old++
+    if (old) list.splice(0, old)
+    this.#recent.set(id, list)
+    return list.length < limit
+  }
+
+  // How many timestamps and counters the limits hold, for tests: it must not grow with the number of requests.
+  counterEntries() { return this.#sent.size + [...this.#recent.values()].reduce((n, l) => n + l.length, 0) }
+
+  // 0.2 signed approval: an ES256 JWS from one of the user's device keys over the card digest, for this swap point,
+  // fresh and used once. Its claims decide; unsigned fields next to it count for nothing. Returns the answer or why not.
+  #signedApproval(jws, now) {
+    if (typeof jws !== 'string') return 'the approval is not signed'
+    for (const jwk of this.approverKeys) {
+      let v
+      try { v = verifyJWS(jws, jwk) } catch { continue }
+      const c = v.claims
+      if (v.header.typ !== 'sti-approval+jwt') return 'not an approval'
+      if (c.aud !== this.audience) return 'the approval is for another swap point'
+      if (!(Math.abs(now / 1000 - c.iat) <= 120) || !(c.exp > now / 1000) || c.exp - c.iat > 300) return 'the approval is stale'
+      // Oldest first, by insertion: stop at the first one still fresh instead of walking them all.
+      for (const [j, t] of this.#approvals) { if (now - t <= 600_000) break; this.#approvals.delete(j) }
+      if (typeof c.jti !== 'string' || this.#approvals.has(c.jti)) return 'the approval was already used'
+      this.#approvals.set(c.jti, now)
+      return { decision: c.decision, digest: c.digest, remember: c.remember ?? 0, uses: c.uses, jws }
+    }
+    return 'the approval is not signed by a device of the user'
+  }
+
+  // A chain verified before is reused until its earliest link expires. Revocation is still checked on every request,
+  // against every link, so a cached chain stops the moment any of its links is revoked.
+  #verified(chain, now) {
+    const id = typeof chain === 'string' && chain.length <= 16384 ? sha(chain) : null
+    let leaf = id && this.#chains.get(id)
+    if (!leaf || !(leaf.until > now)) {
+      leaf = verifyChain(chain, { anchor: this.anchor, audience: this.audience, revoked: this.#revoked, now })
+      leaf.until = Math.min(...leaf.links.map(l => l.exp))
+      if (this.#chains.size >= 1024) this.#chains.delete(this.#chains.keys().next().value)
+      if (id) this.#chains.set(id, leaf)
+    }
+    if (leaf.links.some(l => this.#revoked.has(l.jti))) throw new Error('grant revoked')
+    return leaf
+  }
+
+  // req: { method, host, path, headers: [[name, value]], body: Buffer, reason?, remote?: { grant, proof, url } }
+  // Counters for expired grant links, empty minute windows and lapsed remembered reads are dropped every 1024
+  // decisions, so a long-running relay holds state for live grants only. A key's own quota stays for the process.
+  #sweep(now) {
+    for (const [id, c] of this.#sent) if (c.until <= now) this.#sent.delete(id)
+    for (const [id, l] of this.#recent) if (!l.length || now - l.at(-1) >= 60_000) this.#recent.delete(id)
+    for (const [d, r] of this.#remembered) if (!(r.until > now) || !(r.uses > 0)) this.#remembered.delete(d)
+  }
+
+  // Asks the approver about one card. Returns a refusal, or null when the user approved this digest.
+  async #ask(card, digest, method, now, ctx, alwaysAsk) {
+    let answer = this.approver ? await this.approver({ ...card, digest }) : { decision: 'timeout' }
+    if ((this.signedOnly || this.approverKeys.length) && answer?.decision !== 'timeout') {
+      const signed = this.#signedApproval(answer?.jws, now)
+      if (typeof signed === 'string') return this.#refuse('approval-denied', signed, ctx)
+      answer = signed
+    }
+    if (answer?.decision === 'deny') return this.#refuse('approval-denied', 'the user did not approve this request', ctx)
+    if (answer?.decision !== 'allow') return this.#refuse('approval-timeout', 'no answer from the user', ctx)
+    if (answer.digest !== digest) return this.#refuse('approval-denied', 'the approval was for another request', ctx)
+    // Section 8.2: an unsigned answer may name the pass (16 lowercase hex digits) that gave it. A pass never approves
+    // an "always ask" key, and its answer is never remembered, so a pass revoked at the approver stops the next request.
+    // No answer for an "always ask" key is remembered either.
+    const pass = !answer.jws && typeof answer.pass === 'string' && /^[0-9a-f]{16}$/.test(answer.pass) ? answer.pass : undefined
+    if (pass && alwaysAsk) return this.#refuse('approval-denied', 'a pass cannot approve a key marked always ask', ctx)
+    if (pass) ctx.pass = pass
+    // Writes are approved once. A remembered read is this method and path only, an hour and 20 uses at most.
+    if (answer.jws) ctx.approval = answer.jws
+    if (SAFE.has(method) && answer.remember > 0 && !pass && !alwaysAsk) this.#remembered.set(digest, { until: now + Math.min(answer.remember, 3600) * 1000, uses: Math.min(answer.uses ?? 20, 20) - 1 })
+    return null
+  }
+
+  // Gives back what a request that never went out took from its limits.
+  #refund(budgets, now) {
+    for (const [lim, id] of budgets) {
+      if (lim.per_minute > 0) { const l = this.#recent.get(id), i = l?.lastIndexOf(now) ?? -1; if (i >= 0) l.splice(i, 1) }
+      if (lim.quota > 0) { const c = this.#sent.get(id); if (c) c.n-- }
+    }
+  }
+
+  async decide(req) {
+    const at = this.clock(), now = at.getTime()
+    if ((++this.#decisions & 1023) === 0) this.#sweep(now)
+    const method = req.method.toUpperCase(), body = req.body ?? Buffer.alloc(0)
+    const host = normalizeHost(req.host)
+    const ctx = { method, host: host ?? String(req.host).slice(0, 255), path: String(req.path), consumer: req.remote ? 'remote' : 'local' }
+    if (!host) return this.#refuse('bad-host', 'the host is not a plain DNS name', ctx)
+    const origin = `https://${host}`
+    // TRACE echoes the request, value and all; CONNECT opens a tunnel no rule can see into; a body on GET or HEAD has
+    // no meaning (RFC 9110 9.3.1) and is how requests get smuggled past a server that ignores it.
+    if (method === 'TRACE' || method === 'CONNECT') return this.#refuse('bad-request', `${method} is not forwarded`, ctx)
+    // An upgrade (WebSocket, h2c) turns the connection into a stream no rule or scrub sees into.
+    if (req.upgrade) return this.#refuse('bad-request', 'an upgrade is not forwarded', ctx)
+    if ((method === 'GET' || method === 'HEAD') && body.length) return this.#refuse('bad-request', `a ${method} request has no body`, ctx)
+    if (!exactTarget(origin, req.path)) return this.#refuse('path-not-plain', 'the target must start with / and survive URL parsing unchanged', ctx)
+    if (![...this.#keys.values()].some(k => k.locations.includes(origin))) return this.#refuse('host-not-bound', `${host} is not bound to any key`, ctx)
+
+    // A handle belongs in exactly one place, the site of its key. Anywhere else, something is steering the request;
+    // in the body only when the one handle in the headers and target is a key's whose body_handles is "pass" (an
+    // agent's own transcript, sent back each turn), and then those go out as they are.
+    const placed = req.headers.flatMap(([h, v]) => [...find(v), ...find(basicCredential(v) ?? '')].map(f => ({ header: h, value: v, ...f })))
+    const inURL = find(req.path)
+    // A gzip body is read as it decompresses, here and at step 7; it goes upstream as it was sent.
+    const plain = gunzipped(req.headers, body, this.maxBody)
+    const bodyHandles = find((plain ?? body).toString('utf8')).length
+    if (bodyHandles) {
+      const one = placed.length + inURL.length === 1 ? (placed[0] ?? inURL[0]).handle : null
+      if (!one || this.#keys.get(this.#handles.get(one)?.name)?.body_handles !== 'pass') return this.#refuse('handle-outside-site', 'a handle is in the body', ctx)
+    }
+    if (placed.length + inURL.length > 1) return this.#refuse('one-handle', 'one handle per request', ctx)
+    if (inURL.length) {
+      // In the URL only as one whole query parameter, and only for a key whose site is that parameter.
+      const [pathPart, query = ''] = req.path.split(/\?(.*)/s)
+      const params = query.split('&'), at = params.findIndex(x => find(x).length)
+      const qk = this.#keys.get(this.#handles.get(inURL[0].handle)?.name)
+      if (!qk?.site.query || find(pathPart).length || at < 0) return this.#refuse('handle-outside-site', 'a handle is in the URL', ctx)
+      placed.push({ query: true, param: params[at], at, params, pathPart, ...inURL[0] })
+    }
+
+    let leaf = null
+    if (req.remote) {
+      try {
+        leaf = this.#verified(req.remote.grant, now / 1000)
+        // The URL the proof must name is the gate's own, built from what it checked, never one the caller passes.
+        const contentType = req.headers.find(([h]) => h.toLowerCase() === 'content-type')?.[1] ?? ''
+        this.proofs.check(req.remote.proof, { holder: leaf.cnf.jwk, method, url: `${this.publicURL}/${host}${req.path}`, chain: req.remote.grant, body, contentType, now: now / 1000 })
+      } catch (e) { return this.#refuse('consumer-proof', e.message, ctx) }
+      ctx.consumer = `grant:${leaf.sub}:${leaf.jti}`
+    }
+    if (!placed.length) {
+      // Nothing to attach. A remote consumer may not use the swap point as an open proxy even to bound hosts.
+      if (leaf) return this.#refuse('out-of-grant', 'a remote request must use a handle', ctx)
+      this.#log({ ...ctx, decision: 'forward', name: null, exposure: 'none' })
+      return { forward: { url: origin + req.path, headers: req.headers.filter(([h]) => !/^sti-/i.test(h)), name: null, receipt: this.receipts.n - 1 } }
+    }
+
+    const p = placed[0]
+    const h = this.#handles.get(p.handle)
+    const name = h?.name
+    const k = name && this.#keys.get(name)
+    if (!k) return this.#refuse('unknown-handle', 'this swap point did not issue that handle, or it was rotated', ctx)
+    ctx.name = name
+    if (h.exp && now / 1000 >= h.exp) return this.#refuse('expired', `this handle for ${name} expired; read the manifest again`, ctx)
+    if (k.site.query !== undefined) {
+      if (!p.query) return this.#refuse('handle-outside-site', `${name} goes only in the query parameter ${k.site.query}`, ctx)
+      if (p.param !== `${k.site.query}=${k.site.prefix}${k.handle}`) return this.#refuse('site-shape', `the query must hold exactly ${k.site.query}=<handle>`, ctx)
+      // One parameter of that name: with a second one, which the upstream reads is up to the upstream.
+      const named = q => { try { return [...new URLSearchParams(q).keys()][0] } catch { return null } }
+      if (p.params.filter(x => named(x) === k.site.query).length !== 1) return this.#refuse('site-shape', `the query holds ${k.site.query} more than once`, ctx)
+    } else if (k.site.sigv4) {
+      // The handle stands as the access key id in the agent's own SigV4 Authorization; its signature is not checked
+      // (the agent signed with a made-up secret) and is replaced (section 5.2).
+      const { region, service } = k.site.sigv4
+      if (p.query || p.header.toLowerCase() !== 'authorization') return this.#refuse('handle-outside-site', `${name} goes only in Authorization, as the SigV4 access key id`, ctx)
+      const m = p.value.match(AGENT_AUTH)
+      if (!m || m[1] !== k.handle || m[3] !== region || m[4] !== service) return this.#refuse('site-shape', `Authorization must be AWS4-HMAC-SHA256 with the handle as the access key id, for ${region} and ${service}`, ctx)
+      if (req.headers.filter(([x]) => x.toLowerCase() === 'authorization').length !== 1) return this.#refuse('site-shape', 'Authorization is sent more than once', ctx)
+      if (req.headers.some(([x]) => x.toLowerCase() === 'x-amz-security-token')) return this.#refuse('site-shape', 'no session token: the swap point signs with its own key', ctx)
+      if (req.headers.some(([x, v]) => x.toLowerCase() === 'x-amz-content-sha256' && /^streaming-/i.test(fieldText(v)))) return this.#refuse('encoded-body', 'a chunk-signed body cannot be signed again; send the body whole', ctx)
+      // AWS reads a signed header as ASCII (S3 metadata too): a byte past it is trimmed and hashed one way here, another there.
+      if (req.headers.some(([x, v]) => /^(?:x-amz-|content-type$|content-md5$)/i.test(x) && /[^\t\x20-\x7e]/.test(v))) return this.#refuse('site-shape', 'a header the swap point signs holds printable ASCII only', ctx)
+      if (!canonicalTarget(req.path)) return this.#refuse('site-shape', 'a SigV4 target is URI-encoded as AWS reads it: letters, digits and -._~ plain, every other byte %XX in upper case', ctx)
+      if ((req.path.split(/\?(.*)/s)[1] ?? '').split('&').some(x => QUERY_AUTH.test(x.split('=')[0]))) return this.#refuse('site-shape', 'a SigV4 request is signed in Authorization only, never in the query (no presigned URL)', ctx)
+    } else if (k.site.basic) {
+      if (p.query || p.header.toLowerCase() !== 'authorization') return this.#refuse('handle-outside-site', `${name} goes only in Authorization, as a Basic login`, ctx)
+      if (p.value !== basicOf(k.site.basic.username, k.handle)) return this.#refuse('site-shape', `Authorization must be exactly Basic and the base64 of ${k.site.basic.username}:<handle>`, ctx)
+      if (req.headers.filter(([x]) => x.toLowerCase() === 'authorization').length !== 1) return this.#refuse('site-shape', 'Authorization is sent more than once', ctx)
+    } else {
+      if (p.query || p.header.toLowerCase() !== k.site.header.toLowerCase()) return this.#refuse('handle-outside-site', `${name} goes only in ${k.site.header}`, ctx)
+      if (p.value !== k.site.template.replace('{secret}', () => k.site.prefix + k.handle)) return this.#refuse('site-shape', `${k.site.header} must be exactly ${k.site.template}`, ctx)
+      if (req.headers.filter(([x]) => x.toLowerCase() === k.site.header.toLowerCase()).length !== 1) return this.#refuse('site-shape', `${k.site.header} is sent more than once`, ctx)
+    }
+    if (!k.locations.includes(origin)) return this.#refuse('not-bound-here', `${name} is not bound to ${host}`, ctx)
+    if (k.exp && now / 1000 >= k.exp) return this.#refuse('expired', `${name} expired`, ctx)
+    const pathOnly = req.path.split('?')[0]
+    if ((k.paths.length || k.deny_paths.length || k.site.sigv4 || leaf) && !plainPath(pathOnly)) return this.#refuse('path-not-plain', 'dot segment, encoded dot or slash, or //', ctx)
+    if (rewritesPath(req.headers)) return this.#refuse('path-not-plain', 'a header that rewrites the path upstream (X-Original-URL, say)', ctx)
+    if (k.actions.length && !k.actions.includes(method)) return this.#refuse('out-of-scope', `${name} does not allow ${method}`, ctx)
+    // A Basic site takes one gzip coding (git compresses its fetch requests), read as it decompresses.
+    const gz = k.site.basic && plain !== null
+    if (encodedBody(gz ? req.headers.filter(([h]) => h.toLowerCase() !== 'content-encoding') : req.headers)) return this.#refuse('encoded-body', 'a request with a handle sends its body uncompressed, in UTF-8', ctx)
+    if (overridesMethod(req.headers, req.path, gz ? plain : body)) return this.#refuse('method-override', 'method override headers or fields', ctx)
+    if (k.paths.length && !k.paths.some(q => under(pathOnly, q))) return this.#refuse('out-of-scope', `${name} does not allow this path`, ctx)
+    if (denied(pathOnly, k.deny_paths)) return this.#refuse('out-of-scope', `${name} may never be used on this path`, ctx)
+
+    // The grant only narrows what the custodian's own policy for the key already allows.
+    // Every link must allow the request, and every link's limits count it: children share their parents' budget,
+    // so ten sub-agents with a quota of 10 each still spend at most the parent's quota between them.
+    const linked = []
+    if (leaf) {
+      for (const link of leaf.links) {
+        // Every detail of the link that allows the request applies, not the first: its limits count and the strictest
+        // approval wins, so the order of the details never decides anything.
+        const lds = allowing(link, { name, origin, method, path: pathOnly })
+        if (!lds.length) return this.#refuse('out-of-grant', `the grant does not allow ${method} ${host}${pathOnly} with ${name}`, ctx)
+        for (const [ld, i] of lds) linked.push([ld, `${link.link_sha256}:${i}`, link.exp * 1000])
+      }
+    }
+    // All counters are checked first and charged together, so a request refused by one link spends no other budget.
+    const budgets = [[k.limits, name, Infinity], ...linked.map(([ld, jti, until]) => [ld.limits, `${jti}:${name}`, until])]
+    for (const [lim, id] of budgets) {
+      if (lim.hours && !withinHours(lim.hours, at, lim.tz)) return this.#refuse('outside-hours', `${name} only between ${lim.hours} ${lim.tz ?? 'local time'}`, ctx)
+      if (!this.#roomThisMinute(id, lim.per_minute, now)) return this.#refuse('rate-limited', `${name} rate limit`, ctx)
+      if (lim.quota > 0 && (this.#sent.get(id)?.n ?? 0) >= lim.quota) return this.#refuse('quota', `${name} used its quota`, ctx)
+    }
+    for (const [lim, id, until] of budgets) {
+      if (lim.per_minute > 0) this.#recent.get(id).push(now)
+      if (lim.quota > 0) this.#sent.set(id, { n: (this.#sent.get(id)?.n ?? 0) + 1, until })
+    }
+
+    // Approval is bound to this one request: the approver signs off the digest it was shown, nothing wider.
+    const ranks = ['none', 'writes', 'each']
+    const need = ranks[Math.max(ranks.indexOf(k.approval), ...linked.map(([ld]) => ranks.indexOf(ld.approval)))]
+    if (need === 'each' || (need === 'writes' && !SAFE.has(method))) {
+      const card = {
+        // `path` is the whole target, query included: `?amount=999999` is part of what the user approves.
+        name, consumer: ctx.consumer, method, origin, path: req.path, body_sha256: sha(body), body_bytes: body.length,
+        agent_says: req.reason ? plainWords(req.reason) : null, exposure: 'E0',
+      }
+      const digest = sha(JSON.stringify([card.name, card.consumer, card.method, card.origin, card.path, card.body_sha256]))
+      const rem = this.#remembered.get(digest)
+      if (SAFE.has(method) && rem && rem.until > now && rem.uses > 0) rem.uses--
+      else {
+        // One card at a time per consumer and key (section 8): an agent cannot bury the user in cards hoping one is
+        // approved without reading. A request that is not approved gives its place in the limits back.
+        const slot = `${ctx.consumer}\n${name}`
+        if (this.#pending.has(slot)) { this.#refund(budgets, now); return this.#refuse('approval-timeout', `a card for ${name} is already waiting for the user`, ctx) }
+        this.#pending.add(slot)
+        let refused
+        try { refused = await this.#ask(card, digest, method, now, ctx, k.always_ask === true) } finally { this.#pending.delete(slot) }
+        if (refused) { this.#refund(budgets, now); return refused }
+      }
+      ctx.approved = digest
+    }
+
+    try { this.#log({ ...ctx, decision: 'forward', exposure: 'E0', body_sha256: sha(body), ...(bodyHandles ? { body_handles: bodyHandles } : {}) }) } catch { this.#refund(budgets, now); return refusal('audit-failed', 'the receipt could not be written, so nothing was sent') }
+    // A request that carries a value asks for the whole response: with Range, a reflecting upstream could hand the
+    // value back a few bytes at a time, no piece holding a form the scrub knows.
+    const kept = req.headers.filter(([h]) => !/^sti-/i.test(h) && !/^(range|if-range)$/i.test(h))
+    if (p.query) {
+      const params = [...p.params]
+      params[p.at] = `${k.site.query}=${encodeURIComponent(k.value)}`
+      return { forward: { url: `${origin}${p.pathPart}?${params.join('&')}`, headers: kept, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
+    }
+    if (k.site.sigv4) {
+      // Signed again with the real key: the agent's date, payload hash and token go; S3 (and any request that had one)
+      // gets the payload hash header; host, content-type, content-md5 and every x-amz-* header are signed.
+      const { region, service } = k.site.sigv4
+      const drop = new Set(['authorization', 'x-amz-date', 'x-amz-content-sha256', 'x-amz-security-token'])
+      const hs = kept.filter(([h]) => !drop.has(h.toLowerCase()))
+      if (service === 's3' || kept.some(([h]) => h.toLowerCase() === 'x-amz-content-sha256')) hs.push(['X-Amz-Content-SHA256', sha(body)])
+      const when = amzDate(at)
+      hs.push(['X-Amz-Date', when])
+      const sign = hs.map(([h]) => h.toLowerCase()).filter(l => l.startsWith('x-amz-') || l === 'content-type' || l === 'content-md5')
+      hs.push(['Authorization', signV4({ method, host: new URL(origin).host, target: req.path, headers: hs, body, accessKeyId: k.accessKeyId, secret: k.value, region, service, amzDate: when, sign })])
+      return { forward: { url: origin + req.path, headers: hs, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
+    }
+    const headers = kept.filter(([h]) => h.toLowerCase() !== p.header.toLowerCase())
+    if (k.site.basic) {
+      headers.push(['Authorization', basicOf(k.site.basic.username, k.value)])
+      return { forward: { url: origin + req.path, headers, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
+    }
+    if (k.mint) return { forward: { url: origin + req.path, headers, name, fields: k.withhold_fields, receipt: this.receipts.n - 1, mint: true } }
+    // A function, not a string: a value holding `$&` or `` $` `` must not be expanded by String.replace.
+    headers.push([k.site.header, k.site.template.replace('{secret}', () => k.value)])
+    return { forward: { url: origin + req.path, headers, name, fields: k.withhold_fields, receipt: this.receipts.n - 1 } }
+  }
+}

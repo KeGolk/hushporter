@@ -1,0 +1,38 @@
+# Test fixtures and prose flagged before 2026-10-24; replaced in later commits. Each line pins one commit, file, rule
+# and line, so nothing else is exempt. Kept instead of rewriting history shared by three sessions.
+bd4147e54f7ec90dcd6156a7ca9adac0ee4f1d72:egress/Tests/GateCoreTests/MintTests.swift:generic-api-key:73
+bd4147e54f7ec90dcd6156a7ca9adac0ee4f1d72:egress/Tests/GateCoreTests/MintTests.swift:private-key:48
+3d2a94c4bea633ce711d16f37518db4eeda63ce7:egress/Tests/GateCoreTests/GateTests.swift:generic-api-key:5
+cde2af926d9afe0609e24820471d513231810da0:docs/research/B-platforms-proxies.md:generic-api-key:14
+4f77ba22f8cc896f28716c623e887c3b6bd422f4:egress/Tests/GateCoreTests/SigningTests.swift:generic-api-key:36
+4f77ba22f8cc896f28716c623e887c3b6bd422f4:egress/Tests/GateCoreTests/SigningTests.swift:private-key:70
+02cbecad8b2cdf283416a5cb8cd34d790ef28895:browser/chrome/manifest.json:generic-api-key:6
+02cbecad8b2cdf283416a5cb8cd34d790ef28895:native/Sources/hushporter/BrowserCommand.swift:generic-api-key:15
+9d37fe8279939979783fdce834cd211cc6b35408:native/Sources/VaultCore/SSHCA.swift:private-key:30
+# Stand-in spec example (a placeholder handle after key=), on the protocol branch; replaced in a later commit.
+ef03624be4d7f0b53b4b6e632c7ce7a1a1f45931:protocol/SPEC.md:generic-api-key:684
+# Stand-in case C33: the RFC 6455 sample Sec-WebSocket-Key nonce ("the sample nonce" in base64), not a credential.
+68156a72e77043b47c52237857e7b9327673f6a9:protocol/conformance/cases.mjs:generic-api-key:647
+# Mod test decoy AKIAFAKEDECOY0123456: a made-up AWS-shaped string the decoy check must withhold, not a key.
+ffdf1754d26627124630f95116ca45f53a37e018:hooks/register.test.ts:aws-access-token:376
+# Receipts: the declaration of the receipt signing key's type (CryptoKit's P-256 private key type), a type name
+# read as a value; no secret.
+7ccab76bbe56747b86f2a22fbf6dd102f68afa6b:egress/Sources/GateCore/Receipts.swift:generic-api-key:142
+# Grant chain test vectors (item 6a): JWS made by the reference (protocol/poc/grant.mjs, dpop.mjs) under fixed test
+# keys, for https://gate.example at a fixed time; no vault value and no real service.
+a42971a413efb22459a59758429936335621be11:egress/Tests/GateCoreTests/GrantChainTests.swift:jwt:523
+a42971a413efb22459a59758429936335621be11:egress/Tests/GateCoreTests/GrantChainTests.swift:jwt:528
+a42971a413efb22459a59758429936335621be11:egress/Tests/GateCoreTests/GrantChainTests.swift:jwt:531
+a42971a413efb22459a59758429936335621be11:egress/Tests/GateCoreTests/GrantChainTests.swift:jwt:534
+# The first version of the Receipts pin's comment quoted the line it pins (replaced in the next commit).
+44050d78eab24db8ae9f10a3bf996f081828e3bd:.gitleaksignore:generic-api-key:18
+# Import readers 2026-12-08: made-up fixture values (a ghp_fixture... token shape and fixture-proton-pw-N passwords).
+# The Proton fixture has since moved to pp-json/pp-edge.json; the old path stays in history.
+567a6938f1b260294c9a477a8c4484b7660f0717:native/Tests/VaultCoreTests/Fixtures/Import/bitwarden-json/bitwarden-json-edge.json:github-pat:27
+567a6938f1b260294c9a477a8c4484b7660f0717:native/Tests/VaultCoreTests/Fixtures/Import/protonpass-json/proton-pass-edge.json:github-pat:29
+567a6938f1b260294c9a477a8c4484b7660f0717:native/Tests/VaultCoreTests/Fixtures/Import/protonpass-json/proton-pass-edge.json:generic-api-key:44
+567a6938f1b260294c9a477a8c4484b7660f0717:native/Tests/VaultCoreTests/Fixtures/Import/protonpass-json/proton-pass-edge.json:generic-api-key:74
+567a6938f1b260294c9a477a8c4484b7660f0717:native/Tests/VaultCoreTests/Fixtures/Import/protonpass-json/proton-pass-edge.json:generic-api-key:101
+567a6938f1b260294c9a477a8c4484b7660f0717:native/Tests/VaultCoreTests/Fixtures/Import/protonpass-json/proton-pass-edge.json:generic-api-key:130
+# Recovery core 2026-11-10: a Swift type annotation (a stored property's CryptoKit type), no value.
+0e09781f35f1ba0a1b25808dc1975dd5f4a7cddf:native/Sources/VaultCore/Recovery/RecoveryKeys.swift:generic-api-key:83

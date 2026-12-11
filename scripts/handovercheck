@@ -1,0 +1,50 @@
+#!/bin/bash
+# Item 1 of the 2026-11-24 review: the vault move starts the new build by path after the Touch ID panel, and install.sh
+# stages that build in a folder any program running as you can write. Runs the debug build's handover-selftest with
+# two small signed test receivers and a planted random test item (never a vault item, never printed): the selftest
+# shows the hash of the staged file, the check swaps the file for the other receiver, then the selftest delivers.
+# Passes when a swapped receiver is stopped before it runs and gets nothing, an unswapped one gets the item, and a
+# receiver that does not meet the requirement is stopped. Control: the old start by path hands the item to the swap.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$here/native" && swift build -q) || exit 1
+B="$here/native/.build/debug/hushporter"
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+mkrecv() {  # NAME TAG: a receiver that writes TAG and its stdin to $HP_OUT, signed ad hoc as hp-test-receiver
+  cat > "$t/$1.c" <<C
+#include <stdio.h>
+#include <stdlib.h>
+int main(void){ FILE*o=fopen(getenv("HP_OUT"),"w"); if(!o) return 1; fputs("$2 ",o); int c; while((c=getchar())!=EOF) fputc(c,o); fclose(o); return 0; }
+C
+  clang -O1 -o "$t/$1" "$t/$1.c" && codesign -s - -f --identifier hp-test-receiver "$t/$1" 2>/dev/null
+}
+mkrecv legit LEGIT && mkrecv evil EVIL || { echo "HANDOVERCHECK FAIL (could not build the test receivers)"; exit 1; }
+item=$(openssl rand -hex 16)
+b64=$(printf %s "$item" | base64)
+export HUSHPORTER_TEST_HANDOVER_ITEM="$item"   # by environment, never argv
+export HUSHPORTER_TEST_PANELS_OK=1   # shows real panels on purpose (above); PanelGuard refuses them in any other test run
+# run SWAP REQ ENV...: prints the selftest's last line; leaves what the receiver got in $t/out
+run() {
+  local swap=$1 req=$2; shift 2
+  rm -f "$t/out" "$t/go" "$t/staged"; cp "$t/legit" "$t/staged"   # a new file: the kernel caches a signature per file
+  env "$@" HP_OUT="$t/out" HUSHPORTER_TEST_STATE="$t/state" \
+    "$B" handover-selftest "$t/staged" "$t/go" "$req" > "$t/log" 2>&1 &
+  local job=$!
+  for _ in $(seq 100); do grep -q '^shown ' "$t/log" && break; sleep 0.05; done
+  [ "$swap" = 1 ] && cp "$t/evil" "$t/staged.new" && mv -f "$t/staged.new" "$t/staged"
+  touch "$t/go"; wait $job
+  tail -1 "$t/log"
+}
+got() { [ -f "$t/out" ] && grep -qF "$b64" "$t/out" && head -c 5 "$t/out"; }
+fail=0
+r=$(run 0 'identifier "hp-test-receiver"'); g=$(got)
+[ "$g" = "LEGIT" ] && [ "$r" = delivered ] && echo "ok   unswapped: the approved build gets the item" || { echo "FAIL unswapped: $r, receiver got '${g:-nothing}'"; fail=1; }
+r=$(run 1 'identifier "hp-test-receiver"'); g=$(got)
+[ -z "$g" ] && case "$r" in refused:*changed*) true;; *) false;; esac && echo "ok   swapped while the panel waited: stopped before it ran, got nothing" || { echo "FAIL swapped: $r, receiver got '${g:-nothing}'"; fail=1; }
+r=$(run 0 'identifier "hp-other"'); g=$(got)
+[ -z "$g" ] && case "$r" in refused:*certificate*) true;; *) false;; esac && echo "ok   wrong signer: stopped, got nothing" || { echo "FAIL wrong signer: $r, receiver got '${g:-nothing}'"; fail=1; }
+r=$(run 1 - HUSHPORTER_TEST_HANDOVER_UNCHECKED=1); g=$(got)
+[ "$g" = "EVIL " ] && echo "ok   control: the old start by path hands the item to the swapped file" || { echo "FAIL control: the swap got '${g:-nothing}' ($r): the check cannot see the bug"; fail=1; }
+grep -rqF "$item" "$t/log" "$t/state" 2>/dev/null && { echo "FAIL the planted item shows in the log or audit"; fail=1; }
+[ $fail = 0 ] && echo "HANDOVERCHECK PASS" || echo "HANDOVERCHECK FAIL"
+exit $fail

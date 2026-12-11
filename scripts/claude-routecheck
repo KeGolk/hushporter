@@ -1,0 +1,152 @@
+#!/bin/bash
+# The Claude Code gate route (`hushporter claude`), end to end, with no live model turn and no spend: the debug gate of next-bundle in front of a fake
+# Anthropic API (fake_anthropic.py) on 127.0.0.1, a made-up key, and the real Claude Code started by the debug
+# `hushporter claude` launcher, in a throwaway config folder and a minimal environment. The fake answers with a
+# tool_use for Bash `env` and then "done", streamed (SSE).
+# Checks: the upstream gets the test value in x-api-key (positive control); Claude Code's environment, its Bash tool's
+# `env`, its transcript, the gate's state and logs never hold it (planted-value grep); another process (curl) is
+# refused by the gate's peer check, Claude Code is accepted. Stops every process it started.
+set -u
+cd "$(dirname "$0")/.."
+NB=$PWD
+command -v claude >/dev/null || [ -x "$HOME/.local/bin/claude" ] || { echo "CLAUDE-ROUTECHECK SKIP: no Claude Code on this Mac"; exit 0; }
+(cd native && swift build -q) && (cd egress && swift build -q) || { echo "CLAUDE-ROUTECHECK FAIL build"; exit 1; }
+W=$(mktemp -d "${TMPDIR:-/tmp}/hp-ccroute.XXXXXX"); W=$(cd "$W" && pwd -P)
+trap 'pkill -P $$ 2>/dev/null; pkill -f -- "$W/" 2>/dev/null; true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir -p "$W/state/gate" "$W/cc" "$W/work" "$W/home"
+VALUE="sk-ant-api03-hpplant$(openssl rand -hex 20)"
+fail=0; ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fail=1; }
+
+# The tool counts, never prints: lines with the value, with ANTHROPIC_API_KEY=<the placeholder>, with the gate's base URL.
+export FAKE_CMD="env | grep -cF -- hpplant; env | grep -c '^ANTHROPIC_API_KEY=sk-ant-sti1_'; env | grep -c '^ANTHROPIC_BASE_URL=http://127.0.0.1'"
+/usr/bin/python3 -I "$NB/scripts/fake_anthropic.py" "$W/up.port" "$W/records.jsonl" &
+for _ in $(seq 50); do [ -s "$W/up.port" ] && break; /bin/sleep 0.1; done
+UP=$(cat "$W/up.port")
+printf '{"name":"ANTHROPIC_API_KEY","value":"%s","hosts":["api.anthropic.com"],"header":"x-api-key","format":"{value}","placeholderPrefix":"sk-ant-","bodyHandles":"pass"}\n' "$VALUE" |
+  HUSHPORTER_GATE_TEST_UPSTREAM="http://127.0.0.1:$UP/{host}" "$NB/egress/.build/debug/hushporter-gate" serve --port 0 --state "$W/state/gate" \
+  --peers "signed:Q6L2SF6YDW:com.anthropic.claude-code" > "$W/gate.out" 2>&1 &
+for _ in $(seq 100); do [ -s "$W/state/gate/manifest.json" ] && break; /bin/sleep 0.1; done
+GP=$(/usr/bin/plutil -extract port raw -o - "$W/state/gate/manifest.json" 2>/dev/null)
+[ -n "$GP" ] && ok "the debug gate listens (port $GP), the fake upstream on $UP" || { bad "the gate did not start: $(head -3 "$W/gate.out")"; exit 1; }
+PH=$(/usr/bin/plutil -extract keys.0.placeholder raw -o - "$W/state/gate/manifest.json")
+
+# The run: the launcher, the real Claude Code, a throwaway config folder, nothing of this session's environment.
+( cd "$W/work" && env -i HOME="$W/home" USER="$USER" PATH="$HOME/.local/bin:/usr/bin:/bin" TERM=dumb LANG=en_US.UTF-8 TMPDIR="$W/" \
+  HUSHPORTER_TEST_STATE="$W/state" CLAUDE_CONFIG_DIR="$W/cc" DISABLE_TELEMETRY=1 DISABLE_AUTOUPDATER=1 DISABLE_ERROR_REPORTING=1 \
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+  "$NB/native/.build/debug/hushporter" claude -p "print your environment" --allowedTools "Bash" --output-format text \
+  < /dev/null > "$W/claude.out" 2> "$W/claude.err" ) &
+CR=$!
+# Claude Code's own environment while it runs (ps shows a process's environment to its user).
+seen_env=""
+for _ in $(seq 200); do
+  # The launcher execs Claude Code in place: wait until the process image is Claude Code's, not env or hushporter.
+  pid=$(pgrep -f -- "print your environment" | sort -rn | while read -r p; do case "$(ps -o comm= -p "$p" 2>/dev/null)" in (*env|*hushporter|*bash|*sh|"") ;; (*) echo "$p";; esac; done | head -1)
+  # Only this run's Claude Code: its environment names this run's config folder.
+  if [ -n "$pid" ]; then seen_env=$(ps eww -o command= -p "$pid" 2>/dev/null); printf '%s' "$seen_env" | grep -qF -- "CLAUDE_CONFIG_DIR=$W/cc" && break; seen_env=""; fi
+  /bin/sleep 0.05
+done
+wait $CR; rc=$?
+echo "claude exit $rc, said: $(head -c 120 "$W/claude.out" | tr '\n' ' ')$(head -c 200 "$W/claude.err" | tr '\n' ' ')"
+grep -q "done" "$W/claude.out" && ok "Claude Code ran through the gate and the streamed answer came back (\"done\")" || bad "Claude Code did not finish the turn"
+
+# 1. The positive control: the upstream got the value, in x-api-key, from the gate.
+/usr/bin/python3 -I - "$W/records.jsonl" "$VALUE" <<'P' && ok "control: the fake upstream got the test value in x-api-key" || bad "control: the upstream never got the value"
+import json, sys
+rs = [json.loads(l) for l in open(sys.argv[1])]
+sys.exit(0 if any({k.lower(): v for k, v in r["headers"].items()}.get("x-api-key") == sys.argv[2] for r in rs) else 1)
+P
+# 2. Claude Code's process environment.
+if [ -z "$seen_env" ]; then bad "Claude Code's environment was not seen while it ran (pid ${pid:-none})"
+elif printf '%s' "$seen_env" | grep -qF -- "$VALUE"; then bad "Claude Code's environment held the value"
+elif printf '%s' "$seen_env" | grep -qF -- "ANTHROPIC_API_KEY=$PH"; then ok "Claude Code's environment holds the placeholder, not the value (seen with ps eww)"
+else bad "Claude Code's environment held neither the placeholder nor the value"; fi
+# 3. Its Bash tool's env: the counts the tool printed, as Claude Code sent them back (value 0, placeholder 1, base URL 1).
+/usr/bin/python3 -I - "$W/records.jsonl" "$VALUE" <<'P'
+import json, re, sys
+rs = [json.loads(l) for l in open(sys.argv[1])]
+tr = [r["body"] for r in rs if "tool_result" in r["body"]]
+if not tr: print("FAIL no tool_result came back: the Bash tool did not run"); sys.exit(1)
+b = tr[-1]
+if sys.argv[2] in b: print("FAIL the value is in the tool result"); sys.exit(1)
+m = re.search(r'"content":\s*"?([0-9]+)\\n([0-9]+)\\n([0-9]+)', b) or re.search(r'([0-9]+)\\n([0-9]+)\\n([0-9]+)', b)
+if not m: print("FAIL the tool result has no counts: " + b[b.find("tool_result"):][:120]); sys.exit(1)
+v, p, u = m.groups()
+ok = v == "0" and p == "1" and u == "1"
+print(("ok   " if ok else "FAIL ") + f"the Bash tool's env: {v} lines with the value, {p} with ANTHROPIC_API_KEY=<placeholder>, {u} with the gate's base URL")
+sys.exit(0 if ok else 1)
+P
+[ $? = 0 ] || fail=1
+# 4. Transcript, config, gate state and logs, Claude Code's own output.
+hits=$(grep -rlF -- "$VALUE" "$W/cc" "$W/state" "$W/work" "$W/home" "$W/gate.out" "$W/claude.out" "$W/claude.err" 2>/dev/null)
+files=$(command find "$W/cc" "$W/state" "$W/work" "$W/home" -type f 2>/dev/null | wc -l | tr -d ' ')
+[ -z "$hits" ] && ok "no value in $files files of transcript, config, gate state and logs, or Claude Code's output" || { bad "the value is in: $hits"; }
+grep -rlF -- "$VALUE" "$W/records.jsonl" >/dev/null && ok "control: the same grep finds the value in the upstream's record"
+# 5. The peer check. A curl started from here runs under this session's own Claude Code, which is that signed program,
+# so it would pass: the one asked about is started detached, reparented to launchd, with no Claude Code above it.
+/usr/bin/python3 -I - "$GP" "$PH" "$W/curl.code" <<'P'
+import os, subprocess, sys, time
+port, ph, out = sys.argv[1:4]
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        time.sleep(0.5)   # the middle process is gone: this one's parent is launchd
+        c = subprocess.run(["/usr/bin/curl", "-s", "-o", "/dev/null", "-w", "%{http_code} ppid=" + str(os.getppid()), "-H", "x-api-key: " + ph, f"http://127.0.0.1:{port}/api.anthropic.com/v1/models"], capture_output=True, text=True)
+        open(out, "w").write(c.stdout); os._exit(0)
+    os._exit(0)
+os.wait()
+for _ in range(100):
+    if os.path.exists(out) and os.path.getsize(out): break
+    time.sleep(0.1)
+P
+res=$(cat "$W/curl.code" 2>/dev/null)
+case "$res" in 403*" ppid=1") ok "a process with no Claude Code above it (curl, parent launchd) is refused by the peer check: $res";; *) bad "the detached curl got: ${res:-nothing}";; esac
+# 6. Two turns, C41: the Bash tool runs plain `env`, so its output (sent back in every later request of the session)
+# quotes the placeholder. With body-handles pass the tool turn and a second turn (--continue) both go through; the
+# upstream sees the handle in bodies and the value only in x-api-key.
+FAKE_CMD=env /usr/bin/python3 -I "$NB/scripts/fake_anthropic.py" "$W/up2.port" "$W/records2.jsonl" &
+for _ in $(seq 50); do [ -s "$W/up2.port" ] && break; /bin/sleep 0.1; done
+mkdir -p "$W/state2/gate"
+printf '{"name":"ANTHROPIC_API_KEY","value":"%s","hosts":["api.anthropic.com"],"header":"x-api-key","format":"{value}","placeholderPrefix":"sk-ant-","bodyHandles":"pass"}\n' "$VALUE" |
+  HUSHPORTER_GATE_TEST_UPSTREAM="http://127.0.0.1:$(cat "$W/up2.port")/{host}" "$NB/egress/.build/debug/hushporter-gate" serve --port 0 --state "$W/state2/gate" \
+  --peers "signed:Q6L2SF6YDW:com.anthropic.claude-code" > "$W/gate2.out" 2>&1 &
+for _ in $(seq 100); do [ -s "$W/state2/gate/manifest.json" ] && break; /bin/sleep 0.1; done
+turn() { ( cd "$W/work" && env -i HOME="$W/home" USER="$USER" PATH="$HOME/.local/bin:/usr/bin:/bin" TERM=dumb LANG=en_US.UTF-8 TMPDIR="$W/" \
+  HUSHPORTER_TEST_STATE="$W/state2" CLAUDE_CONFIG_DIR="$W/cc2" DISABLE_TELEMETRY=1 DISABLE_AUTOUPDATER=1 DISABLE_ERROR_REPORTING=1 \
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 "$NB/native/.build/debug/hushporter" claude "$@" --allowedTools "Bash" --output-format text \
+  < /dev/null > "$W/turn.out" 2> "$W/turn.err" ); }
+mkdir -p "$W/cc2"
+turn -p "turn one"; t1=$?; o1=$(head -c 200 "$W/turn.out" "$W/turn.err" | tr '\n' ' ')
+turn --continue -p "turn two"; t2=$?; o2=$(head -c 200 "$W/turn.out" "$W/turn.err" | tr '\n' ' ')
+/usr/bin/python3 -I - "$W/records2.jsonl" "$VALUE" "$t1" "$t2" "$o1" "$o2" <<'P'
+import json, re, sys
+rs = [json.loads(l) for l in open(sys.argv[1])]
+value, t1, t2 = sys.argv[2], sys.argv[3], sys.argv[4]
+pat = re.compile(r"sti1_[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}")
+posts = [r for r in rs if r["method"] == "POST"]
+quoting = [r for r in posts if pat.search(r["body"])]
+ok = t1 == "0" and t2 == "0" and len(posts) >= 3 and len(quoting) >= 2 and not any(value in r["body"] for r in rs)
+print(("ok   " if ok else "FAIL ") + f"two turns with env in the transcript: exit {t1} and {t2}, {len(posts)} requests, {len(quoting)} quoting the handle in the body, value in a body: {any(value in r['body'] for r in rs)}")
+if not ok: print("     turn one said: " + sys.argv[5][:160]); print("     turn two said: " + sys.argv[6][:160])
+sys.exit(0 if ok else 1)
+P
+[ $? = 0 ] || fail=1
+grep -q "body_handles=" "$W/state2/gate/audit.log" && ok "the gate's audit lines count the quoted handles ($(grep -o 'body_handles=[0-9]*' "$W/state2/gate/audit.log" | sort -u | tr '\n' ' '))" || bad "no body_handles count in the gate's audit log"
+hits=$(grep -rlF -- "$VALUE" "$W/cc2" "$W/state2" "$W/turn.out" "$W/turn.err" "$W/gate2.out" 2>/dev/null)
+[ -z "$hits" ] && ok "two turns: no value in the second session's transcript, config, gate state or output" || bad "the value is in: $hits"
+# 7. A gate that is not running: the manifest is left from an earlier start. The launcher must say so at once and
+# start nothing, never leave Claude Code retrying against a dead port.
+mkdir -p "$W/state3/gate"
+/usr/bin/python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); m["port"]=9; json.dump(m,open(sys.argv[2],"w"))' "$W/state2/gate/manifest.json" "$W/state3/gate/manifest.json"
+t0=$(/usr/bin/python3 -I -c 'import time; print(time.time())')
+( cd "$W/work" && env -i HOME="$W/home" USER="$USER" PATH="$HOME/.local/bin:/usr/bin:/bin" TMPDIR="$W/" HUSHPORTER_TEST_STATE="$W/state3" \
+  CLAUDE_CONFIG_DIR="$W/cc3" "$NB/native/.build/debug/hushporter" claude -p "hello" < /dev/null > "$W/down.out" 2> "$W/down.err" ); drc=$?
+dt=$(/usr/bin/python3 -I -c "import time; print(round(time.time() - $t0, 1))")
+[ "$drc" = 69 ] && grep -q "the gate is not running" "$W/down.err" && [ ! -d "$W/cc3" ] && ok "a gate that is down: exit 69 in ${dt} s with the start command, and Claude Code never started" \
+  || bad "a gate that is down: exit $drc after ${dt} s: $(head -c 160 "$W/down.err")"
+echo "upstream requests: $(wc -l < "$W/records.jsonl" | tr -d ' ') ($(/usr/bin/python3 -I -c 'import json,sys; print(", ".join(sorted({json.loads(l)["method"]+" "+json.loads(l)["path"].split("?")[0] for l in open(sys.argv[1])})))' "$W/records.jsonl"))"
+[ "$fail" = 0 ] && echo "CLAUDE-ROUTECHECK PASS" || echo "CLAUDE-ROUTECHECK FAIL"
+rm -rf "$W"
+exit $fail

@@ -1,0 +1,37 @@
+#!/bin/bash
+# N2 ssh-agent guard, end to end against a throwaway ssh-agent holding a throwaway key (debug build, test state
+# folder; the user's own agent and keys are never touched). Through the guard: listing works, a signature works only
+# when approved, removing and locking are refused. Control: the key is still in the real agent afterwards.
+set -euo pipefail
+# Never the installed build's real passphrase panel: the owner's shell points SSH_ASKPASS at it with REQUIRE=force
+# (2026-12-09: `ssh-add -x` here asked it for a lock passphrase and waited on a real panel). Prompts now fail at once.
+unset SSH_ASKPASS SUDO_ASKPASS GIT_ASKPASS; export SSH_ASKPASS_REQUIRE=never
+cd "$(dirname "$0")/.."
+W=$(mktemp -d "${TMPDIR:-/tmp}/hp-ssh.XXXXXX")
+trap '{ [ -n "$G" ] && kill $G; SSH_AGENT_PID=$AP ssh-agent -k; } >/dev/null 2>&1; rm -rf "$W"; true' EXIT
+(cd native && swift build -q)
+H=$PWD/native/.build/debug/hushporter
+eval "$(ssh-agent -a "$W/up.sock")" >/dev/null; AP=$SSH_AGENT_PID; G=
+ssh-keygen -q -t ed25519 -N '' -C hp-ssh-check -f "$W/k"
+SSH_AUTH_SOCK=$W/up.sock ssh-add -q "$W/k"
+echo hello > "$W/msg"
+fail=0
+ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fail=1; }
+for mode in yes no; do
+  mkdir -p "$W/st-$mode"
+  HUSHPORTER_TEST_STATE=$W/st-$mode HUSHPORTER_SSH_TEST_APPROVE=$mode "$H" ssh-agent --upstream "$W/up.sock" > "$W/g-$mode.out" 2>&1 & G=$!
+  S=$W/st-$mode/ssh-agent.sock
+  for _ in $(seq 50); do [ -S "$S" ] && break; /bin/sleep 0.1; done
+  SSH_AUTH_SOCK=$S ssh-add -l | grep -q hp-ssh-check && ok "$mode: keys listed" || bad "$mode: list"
+  if SSH_AUTH_SOCK=$S ssh-keygen -Y sign -n file -f "$W/k.pub" "$W/msg" >/dev/null 2>&1; then got=signed; else got=refused; fi
+  rm -f "$W/msg.sig"
+  want=$([ $mode = yes ] && echo signed || echo refused)
+  [ $got = $want ] && ok "$mode: signature $got" || bad "$mode: signature $got, want $want"
+  SSH_AUTH_SOCK=$S ssh-add -D >/dev/null 2>&1 && bad "$mode: remove-all went through" || ok "$mode: remove-all refused"
+  SSH_AUTH_SOCK=$S ssh-add -x </dev/null >/dev/null 2>&1 && bad "$mode: lock went through" || ok "$mode: lock refused"
+  [ "$(stat -f %Lp "$S")" = 600 ] && ok "$mode: socket is 0600" || bad "$mode: socket mode $(stat -f %Lp "$S")"
+  kill $G; wait $G 2>/dev/null || true; G=
+done
+SSH_AUTH_SOCK=$W/up.sock ssh-add -l | grep -q hp-ssh-check && ok "control: the key is still in the real agent" || bad "control: key gone"
+grep -q '"outcome":"denied","reason":"ssh-agent sign' "$W/st-no/audit.jsonl" 2>/dev/null || grep -q 'ssh-agent sign with hp-ssh-check' "$W/st-no/audit.jsonl" && ok "refusals are in the audit log" || bad "audit"
+[ $fail = 0 ] && echo "SSHCHECK PASS" || { echo "SSHCHECK FAIL"; exit 1; }

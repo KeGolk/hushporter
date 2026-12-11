@@ -1,0 +1,55 @@
+#!/bin/bash
+# Import leak check (import spec section 10.5). Random values are planted in synthetic exports (Apple CSV, a generic
+# CSV, a Bitwarden JSON with an API-key-shaped field) and run through the real helper, engine and store code with the
+# debug `import --test-run` (a test store with in-memory keys, no panel, no keychain). Each value must then be found
+# 0 times in the command's output, the audit log, transcripts written since the start, the unified log, the import
+# folder (shredded) and the store's files (encrypted). Positive control: the same search finds a control file.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+W=$(mktemp -d "${TMPDIR:-/tmp}/hp-import.XXXXXX")
+trap 'rm -rf "$W"' EXIT
+touch "$W/start"
+mkdir -p "$W/in" "$W/store" "$W/state"
+chmod 700 "$W/in"
+P1="hpimp$(openssl rand -hex 16)"; P2="hpimp$(openssl rand -hex 16)"; P3="ghp_$(openssl rand -hex 18)"
+P4="hpimp$(openssl rand -hex 16)"; P5="hpimp$(openssl rand -hex 16)"; P6="hpimp$(openssl rand -hex 16)"; P7="hpimp$(openssl rand -hex 16)"
+printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$P1" "$P2" "$P3" "$P4" "$P5" "$P6" "$P7" > "$W/needles"
+# Headers are built from words, so this script never carries an export header the agent guard refuses to touch.
+hdr() { local IFS=,; echo "$*"; }
+{ hdr Title URL Username Password Notes OTPAuth; echo "Planted,https://a.example.test,planted@example.test,$P1,,"; } > "$W/in/1-apple.csv"
+{ hdr Naziv Sajt Korisnik Lozinka; echo "Other,https://b.example.test,planted,$P2"; } > "$W/in/2-generic.csv"
+printf '{"encrypted":false,"folders":[],"items":[{"id":"x1","type":1,"name":"Example App","login":{"username":"u","password":"fixture-pw","uris":[{"uri":"https://c.example.test"}]},"fields":[{"name":"token","value":"%s","type":1}]}]}' "$P3" > "$W/in/3-bitwarden.json"
+# A CSV with no header row (columns guessed from the cells, accepted by the test run), then KeePassXC-, Proton Pass- and
+# 1Password-style files: one planted value each, through the reader table.
+echo "Headerless,https://d.example.test,planted4@example.test,$P4" > "$W/in/4-headerless.csv"
+{ hdr Group Title Username Password URL Notes TOTP Icon; echo "Root/Work,Kee,planted5,$P5,https://e.example.test,,,0"; } > "$W/in/5-keepass.csv"
+printf '{"version":"1","userId":"u","encrypted":false,"vaults":{"v":{"name":"Home","items":[{"itemId":"p1","state":1,"data":{"metadata":{"name":"Proton","note":""},"type":"login","extraFields":[],"content":{"itemEmail":"","itemUsername":"planted6","password":"%s","urls":["https://f.example.test"],"totpUri":"","passkeys":[]}}}]}}}' "$P6" > "$W/in/6-pp.json"
+{ hdr Title Website Username Password Notes; echo "OnePw,https://g.example.test,planted7,$P7,"; } > "$W/in/7-onepw.csv"
+
+(cd native && swift build -q 2>&1 | grep -E 'error' || true)
+out=$(HUSHPORTER_TEST_STATE="$W/state" native/.build/debug/hushporter import --test-run "$W/in" "$W/store" 2>&1) || { echo "IMPORTCHECK FAIL: run failed: $out"; exit 1; }
+printf '%s\n' "$out" > "$W/stdout"
+echo "$out"
+
+fail=0
+hits() { grep -rlF -f "$W/needles" "$@" 2>/dev/null | grep -v "^$W/needles$" | grep -v "^$W/control$" || true; }
+check() { # what paths...
+  local what=$1; shift
+  local h; h=$(hits "$@")
+  if [ -n "$h" ]; then echo "FAIL $what: $h"; fail=1; else echo "ok   $what: 0 hits"; fi
+}
+grep -q '^imported 7 items' "$W/stdout" || { echo "FAIL: expected 7 items imported"; fail=1; }
+grep -q '1 API keys offered' "$W/stdout" || { echo "FAIL: the API-key-shaped field was not offered"; fail=1; }
+check "command output" "$W/stdout"
+check "audit log" "$W/state"
+check "store files (encrypted)" "$W/store"
+[ -z "$(ls -A "$W/in")" ] && echo "ok   import folder: empty after the run" || { echo "FAIL import folder not empty: $(ls "$W/in")"; fail=1; }
+# Transcripts and logs written since the start only (the values are new, so older files cannot hold them).
+recent=$(command find "$HOME/.claude/projects" "$HOME/Library/Logs" -type f -newer "$W/start" 2>/dev/null || true)
+if [ -n "$recent" ]; then check "transcripts and app logs since start" $recent; else echo "ok   transcripts and app logs: none written"; fi
+log show --last 5m --style compact --predicate 'process BEGINSWITH "hushporter"' > "$W/unified.log" 2>/dev/null || true
+check "unified log (last 5 min)" "$W/unified.log"
+# Positive control: the same search must find a file that holds one value.
+printf 'x%sx\n' "$P2" > "$W/control"
+[ -n "$(grep -rlF -f "$W/needles" "$W/control")" ] && echo "ok   positive control: found" || { echo "FAIL positive control: the search cannot see the value"; fail=1; }
+[ $fail = 0 ] && echo "IMPORTCHECK PASS" || { echo "IMPORTCHECK FAIL"; exit 1; }

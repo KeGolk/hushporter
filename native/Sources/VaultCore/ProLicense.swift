@@ -1,0 +1,90 @@
+import CryptoKit
+import Foundation
+
+/// Offline Ed25519 license token (`HPLIC1.<base64url-payload>.<base64url-sig>`) shared byte-compatibly with Go `cross/license`.
+public enum ProLicense {
+    public static let rootPublicKeyHex = "5757d410fe4cf7f1c57145a156255b6229e52a30e68b26529bea82ea6bfeefbc"
+    public static let tokenPrefix = "HPLIC1."
+
+    public struct Claims: Codable, Equatable, Sendable {
+        public var v: Int
+        public var id: String
+        public var tier: String
+        public var holder: String
+        public var seats: Int
+        public var issuedAt: String
+        public var expiresAt: String
+        public var features: [String]
+
+        public init(v: Int = 1, id: String, tier: String, holder: String, seats: Int, issuedAt: String, expiresAt: String, features: [String]) {
+            self.v = v; self.id = id; self.tier = tier; self.holder = holder
+            self.seats = seats; self.issuedAt = issuedAt; self.expiresAt = expiresAt; self.features = features
+        }
+
+        public func allows(feature id: String) -> Bool {
+            if tier == "team" { return true }
+            return features.contains(id)
+        }
+    }
+
+    public enum Failure: Error, Equatable, CustomStringConvertible {
+        case badFormat
+        case badSignature
+        case expired(String)
+        public var description: String {
+            switch self {
+            case .badFormat: "malformed HPLIC1 license token"
+            case .badSignature: "invalid HPLIC1 license signature"
+            case .expired(let d): "license expired on \(d)"
+            }
+        }
+    }
+
+    public static func decodeBase64URL(_ s: String) -> Data? {
+        var b64 = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem > 0 { b64 += String(repeating: "=", count: 4 - rem) }
+        return Data(base64Encoded: b64)
+    }
+
+    static func dataFromHex(_ hex: String) -> Data? {
+        guard hex.count % 2 == 0 else { return nil }
+        var out = Data(capacity: hex.count / 2)
+        var idx = hex.startIndex
+        while idx < hex.endIndex {
+            let next = hex.index(idx, offsetBy: 2)
+            guard let byte = UInt8(hex[idx..<next], radix: 16) else { return nil }
+            out.append(byte)
+            idx = next
+        }
+        return out
+    }
+
+    public static func verify(_ token: String, now: Date = Date()) throws -> Claims {
+        guard let pubData = dataFromHex(rootPublicKeyHex),
+              let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: pubData) else {
+            throw Failure.badSignature
+        }
+        return try verify(token, publicKey: pub, now: now)
+    }
+
+    public static func verify(_ token: String, publicKey: Curve25519.Signing.PublicKey, now: Date = Date()) throws -> Claims {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(tokenPrefix) else { throw Failure.badFormat }
+        let body = String(trimmed.dropFirst(tokenPrefix.count))
+        let parts = body.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2,
+              let payloadRaw = decodeBase64URL(parts[0]),
+              let sig = decodeBase64URL(parts[1]),
+              sig.count == 64 else { throw Failure.badFormat }
+
+        guard publicKey.isValidSignature(sig, for: payloadRaw) else { throw Failure.badSignature }
+        guard let claims = try? JSONDecoder().decode(Claims.self, from: payloadRaw),
+              claims.v == 1, !claims.id.isEmpty,
+              let exp = ISO8601DateFormatter().date(from: claims.expiresAt) else {
+            throw Failure.badFormat
+        }
+        if now > exp { throw Failure.expired(claims.expiresAt) }
+        return claims
+    }
+}

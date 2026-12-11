@@ -1,0 +1,2562 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "first restore on this device" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "прво враћање на овом уређају"
+          }
+        }
+      }
+    },
+    "Items" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ставке"
+          }
+        }
+      }
+    },
+    "%lld hidden characters removed" : {
+      "comment" : "Line under the agent's words.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld hidden character removed"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld hidden characters removed"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld скривена знака уклоњена"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld скривени знак уклоњен"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld скривених знакова уклоњено"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld reads" : {
+      "comment" : "Menu items for how many reads a remembered approval covers.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld read"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld reads"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld читања"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld читање"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld читања"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "A request from a remote agent." : {
+      "comment" : "Card subtitle, first sentence.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Захтев од удаљеног агента."
+          }
+        }
+      }
+    },
+    "A request from an agent on this device." : {
+      "comment" : "Card subtitle, first sentence.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Захтев од агента на овом уређају."
+          }
+        }
+      }
+    },
+    "Agent" : {
+      "comment" : "Row label on the approval card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Агент"
+          }
+        }
+      }
+    },
+    "Agent says, not checked" : {
+      "comment" : "Heading over the agent's own reason. Drawn in capitals.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Агент каже, није проверено"
+          }
+        }
+      }
+    },
+    "Allow %1$@ to %2$@ with %3$@?" : {
+      "comment" : "Card title. 1 agent name, 2 HTTP method (POST, GET), 3 key name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дозволити агенту %1$@ %2$@ захтев са кључем %3$@?"
+          }
+        }
+      }
+    },
+    "Allow a %1$@ with %2$@?" : {
+      "comment" : "Card title for a local request. 1 HTTP method, 2 key name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дозволити %1$@ захтев са кључем %2$@?"
+          }
+        }
+      }
+    },
+    "Allow an %1$@ with %2$@?" : {
+      "comment" : "Card title for a local request whose method starts with a vowel (OPTIONS). 1 HTTP method, 2 key name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дозволити %1$@ захтев са кључем %2$@?"
+          }
+        }
+      }
+    },
+    "An agent on this device" : {
+      "comment" : "Name shown for a request from a program on this computer, not a remote agent.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Агент на овом уређају"
+          }
+        }
+      }
+    },
+    "Approve" : {
+      "comment" : "Button under the password field.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Одобри"
+          }
+        }
+      }
+    },
+    "Body" : {
+      "comment" : "Row label: the data sent with the request.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Садржај"
+          }
+        }
+      }
+    },
+    "Click this panel, then touch" : {
+      "comment" : "Touch ID box when the app is not in front.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кликните на овај панел, па додирните сензор"
+          }
+        }
+      }
+    },
+    "Deny" : {
+      "comment" : "Button that refuses the request.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Одбиј"
+          }
+        }
+      }
+    },
+    "Key" : {
+      "comment" : "Row label on the approval card. A key is a stored secret such as an API token.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кључ"
+          }
+        }
+      }
+    },
+    "Language" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Језик"
+          }
+        }
+      }
+    },
+    "Lift your finger, then touch again." : {
+      "comment" : "Shown when Touch ID matched a finger that was already resting on the sensor as the card opened.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подигните прст, па додирните поново."
+          }
+        }
+      }
+    },
+    "Touch ID starts in a moment." : {
+      "comment" : "Shown on an approval card during the short wait before Touch ID arms; a touch then is not counted.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID креће за тренутак."
+          }
+        }
+      }
+    },
+    "Mac password" : {
+      "comment" : "Placeholder of the password field.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Лозинка за Mac"
+          }
+        }
+      }
+    },
+    "No answer in %1$@ s denies it." : {
+      "comment" : "Countdown line. 1 seconds left; s means seconds.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ако не одговорите за %1$@ с, захтев ће бити одбијен."
+          }
+        }
+      }
+    },
+    "None" : {
+      "comment" : "Body row when the request sends no data.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нема"
+          }
+        }
+      }
+    },
+    "Not recognised. Try again, or use your password." : {
+      "comment" : "Shown after a finger that did not match.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Није препознато. Покушајте поново или користите лозинку."
+          }
+        }
+      }
+    },
+    "Path" : {
+      "comment" : "Row label: the part of the web address after the host.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Путања"
+          }
+        }
+      }
+    },
+    "Remember for" : {
+      "comment" : "Checkbox; a menu with a number of reads follows it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запамти за"
+          }
+        }
+      }
+    },
+    "Request ID" : {
+      "comment" : "Row label: the short code that also shows in the receipt.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ID захтева"
+          }
+        }
+      }
+    },
+    "Rest your finger on the sensor" : {
+      "comment" : "Under the Touch ID box text.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ставите прст на сензор"
+          }
+        }
+      }
+    },
+    "Stays at the gate (E0)" : {
+      "comment" : "Under the key name: its value never leaves the gate.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Остаје на капији (E0)"
+          }
+        }
+      }
+    },
+    "That is not the password." : {
+      "comment" : "Shown after a wrong password.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Лозинка није тачна."
+          }
+        }
+      }
+    },
+    "The key is added at the gate and never reaches the agent." : {
+      "comment" : "Card subtitle, second sentence. The gate is the Hushporter checkpoint the request passes through.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кључ се додаје на капији и никада не стиже до агента."
+          }
+        }
+      }
+    },
+    "To" : {
+      "comment" : "Row label: the method and host the request goes to.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Одредиште"
+          }
+        }
+      }
+    },
+    "Touch ID did not start. Use your password instead." : {
+      "comment" : "Shown on a Touch ID panel when, seconds after it armed, no Touch ID check has started.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID се није покренуо. Користите лозинку."
+          }
+        }
+      }
+    },
+    "Touch ID only works in the app you are in" : {
+      "comment" : "Second line when the app is not in front.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID ради само у апликацији у којој сте"
+          }
+        }
+      }
+    },
+    "Touch ID to approve" : {
+      "comment" : "Default text in the Touch ID box.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID за одобрење"
+          }
+        }
+      }
+    },
+    "Touch ID to approve %lld reads" : {
+      "comment" : "Text in the Touch ID box when Remember is ticked.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Touch ID to approve %lld read"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Touch ID to approve %lld reads"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Touch ID за одобрење %lld читања"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Touch ID за одобрење %lld читања"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Touch ID за одобрење %lld читања"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Touch ID to approve once" : {
+      "comment" : "Text in the Touch ID box.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID за једнократно одобрење"
+          }
+        }
+      }
+    },
+    "Use Touch ID instead" : {
+      "comment" : "Link under the password field.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Уместо тога користите Touch ID"
+          }
+        }
+      }
+    },
+    "Use password instead" : {
+      "comment" : "Link under the Touch ID box.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Уместо тога користите лозинку"
+          }
+        }
+      }
+    },
+    "Writes are approved one at a time." : {
+      "comment" : "Card subtitle, third sentence, only for requests that change data (POST, PUT, DELETE).",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Захтеви за писање одобравају се појединачно."
+          }
+        }
+      }
+    },
+    "approve %lld reads of %1$@ %2$@ with %3$@" : {
+      "comment" : "Reason Touch ID gives to macOS. 1 method, 2 host, 3 key name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "approve %lld read of %1$@ %2$@ with %3$@"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "approve %lld reads of %1$@ %2$@ with %3$@"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "одобрење %lld читања за %1$@ %2$@ са кључем %3$@"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "одобрење %lld читања за %1$@ %2$@ са кључем %3$@"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "одобрење %lld читања за %1$@ %2$@ са кључем %3$@"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "approve once of %1$@ %2$@ with %3$@" : {
+      "comment" : "Reason Touch ID gives to macOS. 1 method, 2 host, 3 key name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "једнократно одобрење за %1$@ %2$@ са кључем %3$@"
+          }
+        }
+      }
+    },
+    "of this exact request, up to an hour" : {
+      "comment" : "Continues the line after the number of reads.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "овог истог захтева, до сат времена"
+          }
+        }
+      }
+    },
+    "“%1$@”" : {
+      "comment" : "Quotation marks around the agent's words. 1 the words.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%1$@“"
+          }
+        }
+      }
+    },
+    "Set up Hushporter" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подесите Hushporter"
+          }
+        }
+      }
+    },
+    "About five minutes. Ends with an agent making a call you can watch." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Око пет минута. Завршава се позивом агента који можете да погледате."
+          }
+        }
+      }
+    },
+    "Check Touch ID" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверите Touch ID"
+          }
+        }
+      }
+    },
+    "Add your keys" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Додајте своје кључеве"
+          }
+        }
+      }
+    },
+    "Connect your agents" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повежите своје агенте"
+          }
+        }
+      }
+    },
+    "Watch a protected call" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Погледајте заштићен позив"
+          }
+        }
+      }
+    },
+    "Back up your vault" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Направите резервну копију сефа"
+          }
+        }
+      }
+    },
+    "Choose when it locks" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изаберите када се закључава"
+          }
+        }
+      }
+    },
+    "Touch ID approves every key an agent asks for. Check that it works on this device." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID одобрава сваки кључ који агент затражи. Проверите да ради на овом уређају."
+          }
+        }
+      }
+    },
+    "Move keys out of plain files, or add one by hand. Values go straight to your keychain." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Преместите кључеве из обичних датотека или додајте један ручно. Вредности иду право у ваш привезак кључева."
+          }
+        }
+      }
+    },
+    "Hushporter adds itself to each agent's settings. A backup of every file is kept." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hushporter се додаје у подешавања сваког агента. Чува се резервна копија сваке датотеке."
+          }
+        }
+      }
+    },
+    "Ask your agent to use a key. You will see the call here; the agent only ever sees the key's name." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Затражите од агента да употреби кључ. Позив ћете видети овде; агент увек види само назив кључа."
+          }
+        }
+      }
+    },
+    "Encrypted with a passphrase you choose. Keep it on another disk." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Шифровано лозинком коју изаберете. Копију чувајте на другом диску."
+          }
+        }
+      }
+    },
+    "Also locks when your device locks or sleeps." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закључава се и када се уређај закључа или пређе у стање мировања."
+          }
+        }
+      }
+    },
+    "Hide for now" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сакриј за сада"
+          }
+        }
+      }
+    },
+    "Don't show again" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не приказуј поново"
+          }
+        }
+      }
+    },
+    "Setup options" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Опције подешавања"
+          }
+        }
+      }
+    },
+    "Find keys in files…" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пронађи кључеве у датотекама…"
+          }
+        }
+      }
+    },
+    "Add a key" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Додај кључ"
+          }
+        }
+      }
+    },
+    "Look in another folder…" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Потражи у другом фолдеру…"
+          }
+        }
+      }
+    },
+    "Looking…" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Тражим…"
+          }
+        }
+      }
+    },
+    "Skip for now" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прескочи за сада"
+          }
+        }
+      }
+    },
+    "Skipped" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прескочено"
+          }
+        }
+      }
+    },
+    "Done" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Готово"
+          }
+        }
+      }
+    },
+    "You're set." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Све је спремно."
+          }
+        }
+      }
+    },
+    "Also:" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Још:"
+          }
+        }
+      }
+    },
+    "Import passwords from another app" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Увези лозинке из друге апликације"
+          }
+        }
+      }
+    },
+    "Check your logins' health" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Провери стање ваших налога"
+          }
+        }
+      }
+    },
+    "Touch ID works" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch ID ради"
+          }
+        }
+      }
+    },
+    "Not approved. Try again when ready." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Није одобрено. Покушајте поново када будете спремни."
+          }
+        }
+      }
+    },
+    "This Mac approves with your Mac password" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Овај Mac одобрава вашом лозинком за Mac"
+          }
+        }
+      }
+    },
+    "%1$@ connected" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повезано: %1$@"
+          }
+        }
+      }
+    },
+    "%1$@ and %2$@ connected" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повезано: %1$@ и %2$@"
+          }
+        }
+      }
+    },
+    "Turn on the Claude Code mod" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Укључи Claude Code модификацију"
+          }
+        }
+      }
+    },
+    "No agents found on this device. Install one, then come back here." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На овом уређају нема агената. Инсталирајте једног, па се вратите овде."
+          }
+        }
+      }
+    },
+    "Add this to %1$@'s settings:" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Додајте ово у подешавања агента %1$@:"
+          }
+        }
+      }
+    },
+    "Copy" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Копирај"
+          }
+        }
+      }
+    },
+    "%1$@, add by hand" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, додајте ручно"
+          }
+        }
+      }
+    },
+    "%1$@, mod off" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, модификација је искључена"
+          }
+        }
+      }
+    },
+    "%1$@, connected" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, повезан"
+          }
+        }
+      }
+    },
+    "%1$@, will be connected" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, биће повезан"
+          }
+        }
+      }
+    },
+    "Copy a prompt to try" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Копирај упит за пробу"
+          }
+        }
+      }
+    },
+    "Copy again" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Копирај поново"
+          }
+        }
+      }
+    },
+    "Copied" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Копирано"
+          }
+        }
+      }
+    },
+    "Test from here" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Тестирај одавде"
+          }
+        }
+      }
+    },
+    "Waiting for your agent. Paste the prompt in Claude Code." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чекам вашег агента. Налепите упит у Claude Code."
+          }
+        }
+      }
+    },
+    "Waiting" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чекање"
+          }
+        }
+      }
+    },
+    "Prompt copied: %1$@" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Упит је копиран: %1$@"
+          }
+        }
+      }
+    },
+    "%1$@ used" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ је користио"
+          }
+        }
+      }
+    },
+    "with" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "са"
+          }
+        }
+      }
+    },
+    "The value stayed in your keychain." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вредност је остала у вашем привеску кључева."
+          }
+        }
+      }
+    },
+    "Same as system" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Исто као на систему"
+          }
+        }
+      }
+    },
+    "See it in Activity" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Погледај у Активности"
+          }
+        }
+      }
+    },
+    "An agent" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Агент"
+          }
+        }
+      }
+    },
+    "%1$@ used %2$@ %3$@ min after install" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ је користио %2$@ %3$@ мин после инсталације"
+          }
+        }
+      }
+    },
+    "%1$@ used %2$@" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ је користио %2$@"
+          }
+        }
+      }
+    },
+    "%1$@ accepted %2$@ (%3$@)" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ је прихватио %2$@ (%3$@)"
+          }
+        }
+      }
+    },
+    "%1$@ turned %2$@ away (%3$@)" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ је одбио %2$@ (%3$@)"
+          }
+        }
+      }
+    },
+    "No answer from %1$@ for %2$@" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нема одговора од %1$@ за %2$@"
+          }
+        }
+      }
+    },
+    "Back up…" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Направи копију…"
+          }
+        }
+      }
+    },
+    "Backed up today" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Копија је направљена данас"
+          }
+        }
+      }
+    },
+    "Backed up yesterday" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Копија је направљена јуче"
+          }
+        }
+      }
+    },
+    "Keep %1$@ h" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Задржи %1$@ ч"
+          }
+        }
+      }
+    },
+    "Locks after %1$@ h" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закључава се после %1$@ ч"
+          }
+        }
+      }
+    },
+    "%1$@ h" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ч"
+          }
+        }
+      }
+    },
+    "Stay unlocked for" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Остаје откључано"
+          }
+        }
+      }
+    },
+    "Couldn’t save the language. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Језик није сачуван. Покушајте поново."
+          }
+        }
+      }
+    },
+    "Delete the files…" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обриши датотеке…"
+          }
+        }
+      }
+    },
+    "The files were moved to the Trash." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Датотеке су премештене у смеће."
+          }
+        }
+      }
+    },
+    "Move the files to the Trash?" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Преместити датотеке у смеће?"
+          }
+        }
+      }
+    },
+    "The keys are in your vault. You can take the files back out of the Trash." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кључеви су у вашем сефу. Датотеке можете вратити из смећа."
+          }
+        }
+      }
+    },
+    "Move to Trash" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Премести у смеће"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Откажи"
+          }
+        }
+      }
+    },
+    "Your first protected call came %1$@ min after install." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ваш први заштићени позив стигао је %1$@ мин после инсталације."
+          }
+        }
+      }
+    },
+    "Your first protected call came under a minute after install." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ваш први заштићени позив стигао је мање од минута после инсталације."
+          }
+        }
+      }
+    },
+    "Setup done. Try a protected call any time from Keys." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подешавање је готово. Заштићени позив можете да пробате било када из Кључева."
+          }
+        }
+      }
+    },
+    "%1$@ in %2$@" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ у %2$@"
+          }
+        }
+      }
+    },
+    "Step %1$@ of 6, %2$@, %3$@" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Корак %1$@ од 6, %2$@, %3$@"
+          }
+        }
+      }
+    },
+    "done" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "готово"
+          }
+        }
+      }
+    },
+    "done, %1$@" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "готово, %1$@"
+          }
+        }
+      }
+    },
+    "skipped" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "прескочено"
+          }
+        }
+      }
+    },
+    "current" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "тренутни"
+          }
+        }
+      }
+    },
+    "to do" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "предстоји"
+          }
+        }
+      }
+    },
+    "Setup guide" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Водич за подешавање"
+          }
+        }
+      }
+    },
+    "Walk through the first steps again." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прођите поново кроз прве кораке."
+          }
+        }
+      }
+    },
+    "Show again" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прикажи поново"
+          }
+        }
+      }
+    },
+    "No keys found in plain files. Pick a folder to look in." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Није пронађен ниједан кључ у обичним датотекама. Изаберите фолдер за претрагу."
+          }
+        }
+      }
+    },
+    "Could not look in those files." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Претрага тих датотека није успела."
+          }
+        }
+      }
+    },
+    "Not moved. Nothing was changed." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Није премештено. Ништа није промењено."
+          }
+        }
+      }
+    },
+    "The agents could not be connected. Nothing was changed." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Агенти нису повезани. Ништа није промењено."
+          }
+        }
+      }
+    },
+    "Could not turn the mod on." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Модификација није укључена."
+          }
+        }
+      }
+    },
+    "Not backed up." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Копија није направљена."
+          }
+        }
+      }
+    },
+    "Pick a key with a host to test it." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изаберите кључ са одредиштем да бисте га тестирали."
+          }
+        }
+      }
+    },
+    "Add a key first." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прво додајте кључ."
+          }
+        }
+      }
+    },
+    "selected" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "изабрано"
+          }
+        }
+      }
+    },
+    "not selected" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "није изабрано"
+          }
+        }
+      }
+    },
+    "%lld keys in your vault" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld key in your vault"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld keys in your vault"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld кључа у вашем сефу"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld кључ у вашем сефу"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld кључева у вашем сефу"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld keys" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld key"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld keys"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld кључа"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld кључ"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld кључева"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld files" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld file"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld files"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld датотеке"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld датотека"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld датотека"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Move %lld keys into the vault" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Move %lld key into the vault"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Move %lld keys into the vault"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Премести %lld кључа у сеф"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Премести %lld кључ у сеф"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Премести %lld кључева у сеф"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Connect %lld agents" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Connect %lld agent"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Connect %lld agents"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Повежи %lld агента"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Повежи %lld агента"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Повежи %lld агената"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%1$@, %2$@ and %lld more connected" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@, %2$@ and %lld more connected"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@, %2$@ and %lld more connected"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Повезано: %1$@, %2$@ и још %lld"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Повезано: %1$@, %2$@ и још %lld"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Повезано: %1$@, %2$@ и још %lld"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld of 6" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld of 6"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld of 6"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld од 6"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld од 6"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld од 6"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld of 6 steps done" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld of 6 steps done"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld of 6 steps done"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld од 6 корака готово"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld од 6 корака готово"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld од 6 корака готово"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Moved %lld keys. The files are unchanged." : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Moved %lld key. The file is unchanged."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Moved %lld keys. The files are unchanged."
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Премештена %lld кључа. Датотеке су непромењене."
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Премештен %lld кључ. Датотеке су непромењене."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Премештено %lld кључева. Датотеке су непромењене."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Backed up %lld days ago" : {
+      "comment" : "M14 Get Started card.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Backed up %lld day ago"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Backed up %lld days ago"
+                }
+              }
+            }
+          }
+        },
+        "sr-Cyrl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Копија је направљена пре %lld дана"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Копија је направљена пре %lld дан"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Копија је направљена пре %lld дана"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Always asks" : {
+      "comment" : "Mark beside a key's name in the Keys list: this key always shows its panel.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Увек пита"
+          }
+        }
+      }
+    },
+    "Always asks, even in a pass" : {
+      "comment" : "Spoken label of the Always asks mark.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Увек пита, чак и током пропуснице"
+          }
+        }
+      }
+    },
+    "Start a 1 hour pass for %1$@ (reads)" : {
+      "comment" : "Link on a read approval card: opens the pass start panel. %1$@ is the agent.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Покрени пропусницу од 1 сата за %1$@ (читања)"
+          }
+        }
+      }
+    },
+    "this agent" : {
+      "comment" : "Stands in for the agent's name when the card does not know it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "овај агент"
+          }
+        }
+      }
+    },
+    "Activity" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Активност"
+          }
+        }
+      }
+    },
+    "Easy to guess (zxcvbn score below 3, as Bitwarden scores)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Лако се погађају (оцена zxcvbn мања од 3, као у Bitwarden-у)."
+          }
+        }
+      }
+    },
+    "Edit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Измени"
+          }
+        }
+      }
+    },
+    "Every use, approval and refusal. Names only, never values." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сва коришћења, одобрења и одбијања. Виде се само називи кључева."
+          }
+        }
+      }
+    },
+    "Health" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Безбедност"
+          }
+        }
+      }
+    },
+    "Keys" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кључеви"
+          }
+        }
+      }
+    },
+    "Lock" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закључај"
+          }
+        }
+      }
+    },
+    "Locked" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закључано"
+          }
+        }
+      }
+    },
+    "Nothing yet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Још нема активности."
+          }
+        }
+      }
+    },
+    "Overview" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Преглед"
+          }
+        }
+      }
+    },
+    "Preferences" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подешавања"
+          }
+        }
+      }
+    },
+    "Remove" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Уклони"
+          }
+        }
+      }
+    },
+    "Show" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прикажи"
+          }
+        }
+      }
+    },
+    "Show and Copy ask for Touch ID. Shown here only, never in Claude, the terminal or a log." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "За приказ и копирање потребан је Touch ID. Вредност се види само овде. Claude, терминал и дневник је не приказују."
+          }
+        }
+      }
+    },
+    "Unlock" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Откључај"
+          }
+        }
+      }
+    },
+    "Used for Hushporter windows and prompts." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Користи се за прозоре и упите у Hushporter-у."
+          }
+        }
+      }
+    },
+    "Value" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вредност"
+          }
+        }
+      }
+    },
+    "Vault" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Трезор"
+          }
+        }
+      }
+    },
+    "Weak passwords" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "sr-Cyrl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Слабе лозинке"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

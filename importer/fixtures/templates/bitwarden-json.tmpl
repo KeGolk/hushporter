@@ -1,0 +1,13 @@
+#! fixture bitwarden-json (made-up values are filled in at run time)
+{
+  "encrypted": false,
+  "folders": [{"id": "{{f1:uuid}}", "name": "Work"}],
+  "items": [
+    {"id": "{{i1:uuid}}", "type": 1, "name": "{{t1:word}}", "notes": "{{n1:note}}", "favorite": false, "folderId": "{{f1}}",
+     "fields": [{"name": "token", "value": "{{k1:shape:github token}}", "type": 1}],
+     "login": {"uris": [{"match": null, "uri": "https://{{h1:host}}"}], "username": "{{u1:email}}", "password": "{{p1:password-esc:20|json}}", "totp": "otpauth://totp/x?secret={{o1:base32:32}}"},
+     "creationDate": "2026-01-01T00:00:00.000Z", "revisionDate": "2026-02-01T00:00:00.000Z"},
+    {"id": "{{i2:uuid}}", "type": 2, "name": "{{t2:word}}", "notes": "{{n2:note}}", "secureNote": {"type": 0}, "folderId": null},
+    {"id": "{{i3:uuid}}", "type": 1, "name": "{{t3:word}}", "login": {"username": "{{u3:user}}", "password": "{{p3:password:12}}"}, "deletedDate": "2026-03-01T00:00:00.000Z"}
+  ]
+}

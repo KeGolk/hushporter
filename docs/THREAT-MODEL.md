@@ -1,0 +1,79 @@
+# Hushporter: agent threat model and cloud design evaluation (draft, 2026-10-24)
+
+Goal, in the maintainer's words: "allowing ai agents to have safe, reliable access to api keys, secrets, tokens, passwords,
+etc without exposing them, or giving them and their cloud sessions, servers the actual values".
+
+Today's Hushporter (0.3) gives a key to ONE local program (`run NAME -- program`), scrubs its output, and refuses
+shells. That protects the transcript. It does not protect against the program itself being steered, and it does
+nothing for an agent that runs somewhere else.
+
+## Assets
+
+| Asset | Where it lives today |
+| --- | --- |
+| API keys and tokens | Keychain items readable only by the signed binary |
+| Mac password, Bitwarden master | Same, plus the askpass panel |
+| The right to SPEND a key (call the API) | Anyone who can make the broker run an allowed program |
+
+The last row is the one people forget: an attacker rarely needs the value if they can use it.
+
+## Adversaries
+
+1. **Injected agent.** A README, issue, web page, PDF or MCP tool result tells the agent to send keys somewhere.
+   The agent is fully cooperative with the attacker and can run any command the session allows.
+2. **Careless agent.** Prints a key while debugging, commits `.env`, pastes a token into a config file or a log.
+3. **Code running as the user.** A malicious npm/pip dependency, a compromised MCP server, a post-install script.
+4. **Vendor and cloud storage.** Transcripts on the agent vendor's servers; cloud VMs; CI runners; their logs.
+5. **Network observer.** Anyone between the program and the API.
+
+## Exfiltration channels and the block for each
+
+| # | Channel | 0.3 today | Block in the target design |
+| --- | --- | --- | --- |
+| 1 | Read the store (`cat .env`, `security -w`, keychain dump) | Blocked: keychain ACL, mod guards | Same |
+| 2 | Print the value through the program (`printenv`, debug flags) | Scrubbed: plain, base64, hex, URL forms | Program never receives the value (proxy) |
+| 3 | Encode beyond the scrub (reverse, split, XOR, one char per call, write to a file then encode it with another tool) | NOT blocked: scrub is pattern based | Program never receives the value (proxy) |
+| 4 | Read the child's environment while it runs (`ps eww`, `KERN_PROCARGS2`, same uid) | Documented limit; `--stdin` where supported. On-Mac test pending | Program never receives the value; the proxy is hardened runtime and reads keys from a pipe |
+| 5 | Steer the allowed program: `HTTPS_PROXY`, `*_BASE_URL`, `GH_HOST`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `NODE_OPTIONS`, `DYLD_INSERT_LIBRARIES`, its config file | NOT blocked: broker passes the agent's environment through | Proxy: value is attached only to requests to the bound host, after the proxy's own TLS check. Broker spec: strip a deny-list of env vars (spec to vault-health) |
+| 6 | Send the value to an allowed host that reflects it (gist body, echo endpoint, issue comment) | NOT blocked | Swap only in the bound header, never in body, URL or query; scrub the value from responses |
+| 7 | Spend without stealing (call the API for the attacker) | Per-program rule, curl host list | Per-placeholder rule: host, method, path prefix, rate, expiry; first use of a new rule asks |
+| 8 | Transcript at the vendor | Scrub plus guards | Agent only ever holds placeholders, which are worthless outside the proxy |
+| 9 | Cloud session or server holds the value | No answer today | Placeholder in the cloud, swap at a relay the user controls; or a short-lived scoped credential |
+| 10 | Approval fatigue or a spoofed panel | Touch ID panel with full command | Same, plus phone approval that shows host, method, path and placeholder name |
+| 11 | Placeholder theft | n/a | A placeholder only works at its own proxy, from its own session, for its own host, until it expires |
+
+Residuals after SPEC-1 (vault-health, 2026-10-24, 26/26 unit tests, lands after extraction):
+- `PATH` keeps the folder the program was found in (needed: npm tools such as wrangler run `#!/usr/bin/env node`
+  from `node_modules`). When that folder is user-writable (`/opt/homebrew/bin`), a planted sibling (`git`, `node`)
+  can still receive the key. Fix path: proxy mode, where the program never holds the key.
+- Bindings are by real path, not content hash: an in-place rewrite of `/opt/homebrew/bin/gh` keeps its binding.
+  Fix path: record the code-signing identity or cdhash at bind time and refuse on change (ROADMAP, new MUST M7).
+
+Rows 3, 4, 5 and 6 are why output scrubbing alone can never be the answer: once a program the agent controls holds
+the value, the agent can get it out. Scrubbing stays as a second layer, not the guarantee.
+
+## Designs for cloud and remote agents
+
+| Design | Agent ever holds the value? | Coverage | Cost to build | Verdict |
+| --- | --- | --- | --- | --- |
+| A. Placeholder plus swapping proxy, base-URL mode (`OPENAI_BASE_URL=http://127.0.0.1:PORT/openai`) | Never | HTTP APIs whose SDK takes a base URL (most) | Small: no TLS interception | **Build first** |
+| B. Same proxy, interception mode (`HTTPS_PROXY` plus a local CA) | Never | Any HTTP client that trusts the CA | Medium: CA per tool, pinning breaks | Second, opt-in |
+| C. Relay reachable from the cloud (A or B behind the existing Cloudflare tunnel with Access service auth, or a container next to the server) | Never; the cloud holds a revocable relay credential | Cloud agents, CI, servers | Small once A exists | **Build with A** |
+| D. Signing relay (SigV4, GitHub App JWT, OAuth refresh) | Never | APIs where a header swap is not enough | Medium per scheme | Later, per demand |
+| E. Short-lived scoped credentials minted per task (GitHub App installation token, AWS STS with session policy, Cloudflare token with TTL) | Yes, but scoped and minutes long | Places a relay cannot reach | Medium per provider | Third: complements A, not instead |
+| F. MCP server with "use" tools (`http_request`, `run`, `list`), no `get` | Never | Any MCP client: Claude, Codex, Cursor, Desktop | Small: reuses A's core | **Build with A** |
+| G. Per-request approval on the phone (push, passkey to approve) | Never | Out-of-policy or high-risk calls | Medium | Second, for new rules and spends |
+
+Placeholder format: `hp_` + key name + random part, unique per session (`hp_OPENAI_7Kq...`). It is not a secret: it
+can appear in transcripts, logs and cloud sessions. It only means something to the proxy that issued it.
+
+## What the proxy must do (acceptance tests)
+
+1. Swap only in the header named by the rule, only for the bound host over TLS the proxy itself verified.
+2. Refuse a placeholder seen anywhere else (body, URL, query, another header, another host) and log it.
+3. Scrub the real value from responses before the agent sees them.
+4. Read keys from the broker over a pipe, never from env or argv; hardened runtime so no debugger attach.
+5. Bind to loopback (or a unix socket); in relay mode require the relay credential on every request.
+6. Leak check with a planted value: zero hits across transcripts, proxy logs, a network capture of the
+   agent-to-proxy leg, and the agent's environment; positive control finds the value in the proxy-to-API leg
+   inside TLS only (checked with a local test server, not a real API).

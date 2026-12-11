@@ -1,0 +1,267 @@
+{
+  "about": "Scanner detection rules (spec /mnt/project-files/plans/scanner-spec.md section 5). Data only: the Find core reads the generated Swift (native/Sources/VaultCore/Find/FindCatalogData.swift). Lists marked parity are checked against the Swift source by scanner/tools/check.py.",
+  "version": 1,
+  "minLength": 8,
+  "minLengthParity": "KeyShape.minLength",
+  "guessable": {
+    "underLength": 16,
+    "zxcvbnBelow": 3,
+    "note": "KeyShape.guessable: never grouped, never compared (rule 7)"
+  },
+  "secretName": {
+    "parity": "AgentDoctor.secretName",
+    "separators": [
+      "_",
+      "-"
+    ],
+    "words": [
+      "TOKEN",
+      "KEY",
+      "SECRET",
+      "PASSWORD",
+      "PASSWD",
+      "PASS",
+      "PAT",
+      "CREDENTIAL",
+      "CREDENTIALS",
+      "AUTH",
+      "AUTHORIZATION",
+      "APIKEY"
+    ],
+    "suffixes": [
+      "TOKEN",
+      "APIKEY",
+      "PASSWORD",
+      "PASSWD",
+      "SECRET"
+    ],
+    "excludedLastParts": [
+      "URL",
+      "PATH",
+      "PATHS",
+      "FILE",
+      "ID",
+      "DIR",
+      "HOST",
+      "USER",
+      "NAME"
+    ],
+    "scannerExtraExcludedLastParts": [
+      "ENDPOINT",
+      "REGION",
+      "TYPE",
+      "MODE",
+      "LENGTH",
+      "COUNT",
+      "TTL",
+      "EXPIRY",
+      "EXPIRES",
+      "ENABLED",
+      "DISABLED",
+      "PREFIX",
+      "HEADER"
+    ],
+    "passwordWords": [
+      "PASSWORD",
+      "PASSWD",
+      "PASS"
+    ],
+    "camelCase": "a name like secretKey or apiToken is split at lower-to-upper changes before the check",
+    "scannerNote": "AgentDoctor.secretName takes the same suffixes since S24 caught PGPASSWORD and CLIENTSECRET (2026-11-11); the scanner adds only scannerExtraExcludedLastParts"
+  },
+  "literal": {
+    "parity": "AgentDoctor.literal",
+    "notPrefixes": [
+      "$",
+      "hp_",
+      "sti1_",
+      "[secret"
+    ],
+    "notContains": [
+      "${"
+    ],
+    "scannerExtraNotPrefixes": [
+      "op://",
+      "keychain:",
+      "bw://",
+      "vault:",
+      "secret://",
+      "env:",
+      "%(",
+      "<",
+      "{{",
+      "[credential]"
+    ],
+    "scannerExtraNotContains": [
+      "$(",
+      "`"
+    ]
+  },
+  "nameLayer": {
+    "passwordNames": "last part in passwordWords: length at least minLength is enough (passwords are short)",
+    "otherNames": "at least entropyMinLength characters and Shannon entropy at least entropyBits bits per character",
+    "entropyMinLength": 20,
+    "entropyBits": 3.5,
+    "ticked": false
+  },
+  "notSecretValues": {
+    "booleans": [
+      "true",
+      "false",
+      "yes",
+      "no",
+      "on",
+      "off",
+      "null",
+      "none",
+      "nil"
+    ],
+    "digitsOnly": true,
+    "uuidWhenNameEndsWith": [
+      "_ID",
+      "_UUID"
+    ],
+    "urlWithoutUserinfo": true,
+    "absolutePath": true,
+    "appliesTo": "name-layer candidates only; a structured field is a secret whatever its value looks like"
+  },
+  "exampleMarkers": {
+    "note": "a value or the random part of a shape hit holding one of these (case-insensitive) is an example, not a finding",
+    "words": [
+      "example",
+      "your_",
+      "your-",
+      "yourkey",
+      "changeme",
+      "change_me",
+      "dummy",
+      "sample",
+      "placeholder",
+      "replace_me",
+      "insert_",
+      "redacted",
+      "<",
+      ">"
+    ],
+    "maxEntropyBits": 2.0,
+    "entropyNote": "a shape hit whose part after the prefix is at least entropyMinLength long with entropy below maxEntropyBits is an example too (sk-proj-AAAA..., AKIAXXXX...). Kept low so a real random key is never dropped: 16 random characters from 36 almost never fall below 2 bits",
+    "entropyMinLength": 12
+  },
+  "references": {
+    "note": "already safe: never a finding, also when inside a shape hit (N1 prefix placeholders such as sk-proj-sti1_...)",
+    "standInHandleParity": "Gate.pattern",
+    "standInHandle": "(?<![A-Za-z0-9])(sti1_)[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}(?![A-Za-z0-9])|(hp_)[A-Za-z0-9_]+?_[A-Za-z0-9]{24}",
+    "marks": [
+      "[secret ",
+      "[secret shape: ",
+      "[credential]"
+    ],
+    "envRef": "\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?",
+    "schemes": [
+      "op://",
+      "keychain:",
+      "bw://"
+    ]
+  },
+  "testKeyMarkers": [
+    "sk_test_",
+    "rk_test_",
+    "pk_test_"
+  ],
+  "statuses": {
+    "new": "offered, ticked unless confidence is name",
+    "testKey": "listed as a test key, offer false",
+    "protected": "an encrypted private key: listed, offer false",
+    "shortLived": "a token that expires within hours (google oauth token): listed, offer false"
+  },
+  "confidences": [
+    "structured",
+    "shape",
+    "name"
+  ],
+  "walk": {
+    "skipDirs": [
+      "node_modules",
+      ".build",
+      "DerivedData",
+      "Pods",
+      ".venv",
+      "venv",
+      "dist",
+      "target",
+      "vendor",
+      ".cache",
+      ".npm",
+      ".pnpm-store",
+      ".gradle/caches",
+      ".cargo/registry",
+      ".rustup"
+    ],
+    "gitObjects": "never walk .git/objects; git history is the F2 git source",
+    "libraryNote": "direct children of ~ in skipHomeChildren are not walked; ~/Library is read only at the known places in sources.json",
+    "maxTextFile": 2097152,
+    "maxLine": 65536,
+    "binarySniff": "a NUL byte in the first 8192 bytes",
+    "oneFileSystem": true,
+    "followSymlinks": false,
+    "openFlags": [
+      "O_NOFOLLOW",
+      "O_NONBLOCK"
+    ],
+    "honourGitignore": false,
+    "codeFoldersFirst": true,
+    "skipHomeChildren": [
+      "Library",
+      ".Trash"
+    ]
+  },
+  "projectFiles": {
+    "names": [
+      ".env",
+      ".envrc",
+      ".dev.vars",
+      ".npmrc",
+      ".pypirc",
+      "docker-compose.yml",
+      "docker-compose.yaml",
+      "credentials",
+      "secrets.json",
+      "secrets.yaml",
+      "secrets.yml",
+      "secrets.toml",
+      "config.json",
+      "config.yaml",
+      "config.yml",
+      "config.toml",
+      "settings.json",
+      "appsettings.json",
+      "application.properties",
+      "application.yml"
+    ],
+    "globs": [
+      ".env.*",
+      "*.env",
+      "*.tfvars",
+      "*.tfstate",
+      "*.ipynb",
+      "*.pem",
+      "*.key",
+      "*.json",
+      "*.yaml",
+      "*.yml",
+      "*.toml",
+      "*.ini",
+      "*.properties",
+      "*.xml",
+      "*.conf",
+      "*.cfg"
+    ],
+    "listedNotParsed": [
+      "*.p12",
+      "*.pfx",
+      "*.jks",
+      "*.keystore"
+    ],
+    "shapesInAnyTextFile": true
+  }
+}

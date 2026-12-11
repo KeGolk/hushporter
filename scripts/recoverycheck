@@ -1,0 +1,70 @@
+#!/bin/bash
+# Backup and recovery, end to end on the DEBUG build against a throwaway file vault (HUSHPORTER_TEST_VAULT). No keychain, no
+# panel, no Touch ID (HUSHPORTER_TEST_CONFIRM=yes stands in for the panel), and every key, passphrase and kit code below is a
+# made-up fake. It runs backup, status, drill, restore --dry-run, a wrong passphrase, and incident without --confirm, then
+# greps everything they printed and every file they wrote for the planted values. Positive control: the same grep MUST find
+# the planted key value in the fake vault file, or the grep is not looking.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$here/native" && swift build -q) || exit 1
+B="$here/native/.build/debug/hushporter"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/vault" "$T/bk" "$T/out"
+export HUSHPORTER_TEST_VAULT="$T/vault" HUSHPORTER_TEST_CONFIRM=yes HUSHPORTER_TEST_SECRETS_FD=3
+PASS="fake passphrase for tests only 1234"; KIT="H1-AD0MT-M2C8M-PMWKT-M5N94-AGAC4-4EJFV"
+fail=0
+ok()   { echo "ok   $1"; }
+bad()  { echo "FAIL $1"; fail=1; }
+sec()  { printf '%s\n%s\n' "$PASS" "$KIT"; }
+run()  { local name=$1 want=$2; shift 2; "$@" > "$T/out/$name.txt" 2>&1 3< <(sec); local rc=$?
+         [ "$rc" = "$want" ] && ok "$name exits $want" || bad "$name exits $rc, wanted $want"; }
+has()  { grep -qF -- "$2" "$T/out/$1.txt" && ok "$1 says: $2" || bad "$1 does not say: $2"; }
+
+"$B" recovery test-init > "$T/out/init.txt" 2>&1 || bad "test-init"
+run add 0 "$B" backup add-place "$T/bk"
+run backup 0 "$B" backup
+has backup "backed up to bk"
+run status 0 "$B" backup status
+has status "Backed up just now"
+FILE=$(ls "$T"/bk/hushporter-*.hpbackup 2>/dev/null | head -1)
+[ -n "$FILE" ] && ok "a backup file exists" || { bad "no backup file"; exit 1; }
+[ "$(stat -f %Lp "$FILE")" = 600 ] && ok "backup file is 0600" || bad "backup file mode"
+run drill 0 "$B" backup drill
+has drill "opens"
+run dry 0 "$B" restore "$FILE" --dry-run
+has dry "nothing was written"
+"$B" restore "$FILE" --dry-run > "$T/out/wrong.txt" 2>&1 3< <(printf 'wrong passphrase wrong wrong\n%s\n' "$KIT")
+[ $? = 65 ] && ok "wrong passphrase exits 65" || bad "wrong passphrase exit"
+has wrong "wrong passphrase or kit"
+run incident 0 "$B" incident "$FILE"
+has incident "nothing was changed or sent"
+run launchagent 0 "$B" backup launchagent
+has launchagent "backup"
+
+# A backup from another vault (a second fake vault with its own kit; the fake passphrase and code open both). Restore and
+# incident --confirm refuse it in one sentence and change nothing; --from-another-vault shows what it would do.
+mkdir -p "$T/other" "$T/bk2"
+HUSHPORTER_TEST_VAULT="$T/other" "$B" recovery test-init > "$T/out/init-other.txt" 2>&1 || bad "second test-init"
+HUSHPORTER_TEST_VAULT="$T/other" "$B" backup "$T/bk2/foreign.hpbackup" > "$T/out/other-backup.txt" 2>&1 || bad "second vault backup"
+before=$(shasum -a 256 "$T/vault/vault.json")
+run foreign 65 "$B" restore "$T/bk2/foreign.hpbackup" --mode whole
+has foreign "This backup was not made by this vault"
+run foreignincident 65 "$B" incident "$T/bk2/foreign.hpbackup" --confirm
+has foreignincident "nothing was rotated"
+[ "$(shasum -a 256 "$T/vault/vault.json")" = "$before" ] && ok "the refused restore and incident left the vault as it was" || bad "the vault changed"
+run foreigndry 0 "$B" restore "$T/bk2/foreign.hpbackup" --mode whole --from-another-vault --dry-run
+has foreigndry "from another vault"
+run own 0 "$B" restore "$FILE" --mode add-missing
+has own "next: start the gate again"
+
+# Leak check. Planted values: the three fake key values, the passphrase, the kit code.
+planted=("fake-value-aaaaaaaa" "fake-value-bbbbbbbb" "fake-relay-token-cccc" "$PASS" "$KIT")
+# The file vault stores values as base64, so the control looks for the encoded form.
+grep -qF "$(printf 'fake-value-aaaaaaaa' | base64)" "$T/vault/vault.json" && ok "control: the fake vault file holds the planted value" || bad "control: planted value not found in the vault file (the grep is blind)"
+for p in "${planted[@]}"; do
+  # outputs of every command after test-init (which prints the fake kit code and passphrase on purpose)
+  hits=$(grep -lF -- "$p" "$T"/out/*.txt 2>/dev/null | grep -v '/init' | wc -l | tr -d ' ')
+  [ "$hits" = 0 ] && ok "no command output holds a planted value (${#p} chars)" || bad "a planted value appears in command output (${#p} chars)"
+  grep -qaF -- "$p" "$FILE" && bad "the backup file holds a planted value in the clear (${#p} chars)" || ok "the backup file holds no planted value in the clear (${#p} chars)"
+done
+[ $fail = 0 ] && echo "RECOVERYCHECK PASS" || { echo "RECOVERYCHECK FAIL"; exit 1; }

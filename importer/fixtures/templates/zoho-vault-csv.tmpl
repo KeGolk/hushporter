@@ -1,0 +1,5 @@
+#! fixture zoho-vault-csv (made-up values are filled in at run time)
+Password Name,Password Description,Password URL,SecretData,Notes,CustomData,Tags,Classification,Favorite,TOTP,Folder Name
+{{t1:word}},,https://{{h1:host}},"SecretType:Web Account
+User Name:{{u1:email}}
+Password:{{p1:password:20}}",{{n1:note}},"Account id:{{a1:digits:8}}",,Personal,0,otpauth://totp/x?secret={{o1:base32:32}},Work

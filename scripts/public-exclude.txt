@@ -1,0 +1,5 @@
+# Paths that scripts/public-tree leaves out of the public Hushporter tree. They stay in the private repository.
+docs/research          # competitor research notes written during development
+CLAUDE.md              # working rules for the maintainer's own Claude sessions
+protocol/CLAUDE.md     # the same, for the Stand-in copy
+scripts/mint-license.mjs # private Ed25519 license minting script (uses private key)

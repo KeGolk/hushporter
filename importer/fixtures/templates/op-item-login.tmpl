@@ -1,0 +1,9 @@
+#! fixture op-item-login (made-up values are filled in at run time)
+{"id": "{{i1:hex:26}}", "title": "{{t1:word}}", "version": 3, "vault": {"id": "{{v1:hex:26}}", "name": "Private"}, "category": "LOGIN", "tags": ["dev"],
+ "fields": [
+  {"id": "username", "type": "STRING", "purpose": "USERNAME", "label": "username", "value": "{{u1:email}}"},
+  {"id": "password", "type": "CONCEALED", "purpose": "PASSWORD", "label": "password", "value": "{{p1:password-esc:20|json}}"},
+  {"id": "notesPlain", "type": "STRING", "purpose": "NOTES", "label": "notesPlain", "value": "{{n1:note}}"},
+  {"id": "{{x1:hex:26}}", "section": {"id": "add more"}, "type": "OTP", "label": "one-time password", "value": "otpauth://totp/x?secret={{o1:base32:32}}", "totp": "123456"}
+ ],
+ "urls": [{"label": "website", "primary": true, "href": "https://{{h1:host}}"}]}

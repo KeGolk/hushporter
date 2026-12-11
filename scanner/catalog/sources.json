@@ -1,0 +1,1031 @@
+{
+  "about": "Places the scanner reads (spec section 4). phase is build order only: once a parser exists its source is in the default scan (Ivan 2026-11-10: scan everything). pathVerified is false until the path is checked on a real Mac with a names-only check. Paths are relative to ~. secretFields are key paths in the parser's own terms; when: secretName means the field counts only if its name passes rules.json secretName. A secret field may name the vault key (name), the provider and a status (shortLived) itself.",
+  "version": 1,
+  "sources": [
+    {
+      "id": "hushporter-secrets",
+      "group": "hushporter",
+      "paths": [
+        ".secrets/*"
+      ],
+      "parser": "dotenv",
+      "secretFields": [
+        {
+          "path": "*"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": true,
+      "recipe": "dotenv-comment",
+      "note": "every value counts; cleanup stays Ivan's decision M9"
+    },
+    {
+      "id": "zsh-rc",
+      "group": "shell",
+      "paths": [
+        ".zshrc",
+        ".zshenv",
+        ".zprofile",
+        ".zlogin"
+      ],
+      "parser": "shell",
+      "secretFields": [],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "dotenv-comment"
+    },
+    {
+      "id": "bash-rc",
+      "group": "shell",
+      "paths": [
+        ".bashrc",
+        ".bash_profile",
+        ".profile"
+      ],
+      "parser": "shell",
+      "secretFields": [],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "dotenv-comment"
+    },
+    {
+      "id": "fish-config",
+      "group": "shell",
+      "paths": [
+        ".config/fish/config.fish",
+        ".config/fish/conf.d/*.fish"
+      ],
+      "parser": "shell",
+      "secretFields": [],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "dotenv-comment"
+    },
+    {
+      "id": "claude-settings",
+      "group": "agent",
+      "paths": [
+        ".claude/settings.json",
+        ".claude/settings.local.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "env.*",
+          "when": "secretName"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": true,
+      "recipe": "agents-connect"
+    },
+    {
+      "id": "claude-json",
+      "group": "agent",
+      "paths": [
+        ".claude.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "mcpServers.*.env.*",
+          "when": "secretName"
+        },
+        {
+          "path": "mcpServers.*.headers.*"
+        },
+        {
+          "path": "projects.*.mcpServers.*.env.*",
+          "when": "secretName"
+        },
+        {
+          "path": "projects.*.mcpServers.*.headers.*"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": true,
+      "recipe": "agents-connect"
+    },
+    {
+      "id": "codex-config",
+      "group": "agent",
+      "paths": [
+        ".codex/config.toml"
+      ],
+      "parser": "toml",
+      "secretFields": [
+        {
+          "path": "mcp_servers.*.env.*",
+          "when": "secretName"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": true,
+      "recipe": "agents-connect"
+    },
+    {
+      "id": "gemini-settings",
+      "group": "agent",
+      "paths": [
+        ".gemini/settings.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "mcpServers.*.env.*",
+          "when": "secretName"
+        },
+        {
+          "path": "mcpServers.*.headers.*"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": true,
+      "recipe": "agents-connect"
+    },
+    {
+      "id": "cursor-mcp",
+      "group": "agent",
+      "paths": [
+        ".cursor/mcp.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "mcpServers.*.env.*",
+          "when": "secretName"
+        },
+        {
+          "path": "mcpServers.*.headers.*"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": true,
+      "recipe": "agents-connect"
+    },
+    {
+      "id": "claude-desktop",
+      "group": "agent",
+      "paths": [
+        "Library/Application Support/Claude/claude_desktop_config.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "mcpServers.*.env.*",
+          "when": "secretName"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "agents-connect"
+    },
+    {
+      "id": "vscode",
+      "group": "agent",
+      "paths": [
+        "Library/Application Support/Code/User/mcp.json",
+        "Library/Application Support/Code/User/settings.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "servers.*.env.*",
+          "when": "secretName"
+        },
+        {
+          "path": "servers.*.headers.*"
+        },
+        {
+          "path": "mcp.servers.*.env.*",
+          "when": "secretName"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "agents-connect"
+    },
+    {
+      "id": "windsurf",
+      "group": "agent",
+      "paths": [
+        ".codeium/windsurf/mcp_config.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "mcpServers.*.env.*",
+          "when": "secretName"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "agents-connect"
+    },
+    {
+      "id": "zed",
+      "group": "agent",
+      "paths": [
+        ".config/zed/settings.json"
+      ],
+      "parser": "jsonc",
+      "secretFields": [
+        {
+          "path": "context_servers.*.env.*",
+          "when": "secretName"
+        },
+        {
+          "path": "context_servers.*.command.env.*",
+          "when": "secretName"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "agents-connect"
+    },
+    {
+      "id": "aider",
+      "group": "agent",
+      "paths": [
+        ".aider.conf.yml"
+      ],
+      "parser": "yaml-lines",
+      "secretFields": [
+        {
+          "path": "*-api-key"
+        },
+        {
+          "path": "api-key"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep"
+    },
+    {
+      "id": "continue",
+      "group": "agent",
+      "paths": [
+        ".continue/config.yaml",
+        ".continue/config.json"
+      ],
+      "parser": "yaml-lines",
+      "secretFields": [
+        {
+          "path": "apiKey"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep"
+    },
+    {
+      "id": "git-credentials",
+      "group": "git-http",
+      "paths": [
+        ".git-credentials",
+        ".config/git/credentials"
+      ],
+      "parser": "git-credentials",
+      "secretFields": [
+        {
+          "path": "userinfo.password"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "git-basic-site",
+      "nameFrom": "provider, else GIT_HOST"
+    },
+    {
+      "id": "netrc",
+      "group": "git-http",
+      "paths": [
+        ".netrc"
+      ],
+      "parser": "netrc",
+      "secretFields": [
+        {
+          "path": "password"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "git-basic-site",
+      "nameFrom": "provider, else NETRC_HOST",
+      "note": "Heroku keeps its CLI token here too"
+    },
+    {
+      "id": "npmrc",
+      "group": "package",
+      "paths": [
+        ".npmrc"
+      ],
+      "parser": "npmrc",
+      "secretFields": [
+        {
+          "path": "*:_authToken",
+          "kind": "npm token"
+        },
+        {
+          "path": "*:_password"
+        },
+        {
+          "path": "_auth"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "npm-env-ref",
+      "nameFrom": "NPM_TOKEN"
+    },
+    {
+      "id": "yarnrc",
+      "group": "package",
+      "paths": [
+        ".yarnrc.yml"
+      ],
+      "parser": "yaml-lines",
+      "secretFields": [
+        {
+          "path": "npmAuthToken"
+        },
+        {
+          "path": "npmRegistries.*.npmAuthToken"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "NPM_TOKEN"
+    },
+    {
+      "id": "pypirc",
+      "group": "package",
+      "paths": [
+        ".pypirc"
+      ],
+      "parser": "ini",
+      "secretFields": [
+        {
+          "path": "*.password"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "PYPI_TOKEN"
+    },
+    {
+      "id": "cargo",
+      "group": "package",
+      "paths": [
+        ".cargo/credentials.toml",
+        ".cargo/credentials"
+      ],
+      "parser": "toml",
+      "secretFields": [
+        {
+          "path": "registry.token"
+        },
+        {
+          "path": "registries.*.token"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "CARGO_REGISTRY_TOKEN"
+    },
+    {
+      "id": "gem",
+      "group": "package",
+      "paths": [
+        ".gem/credentials"
+      ],
+      "parser": "yaml-lines",
+      "secretFields": [
+        {
+          "path": "*"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "RUBYGEMS_API_KEY"
+    },
+    {
+      "id": "bundler",
+      "group": "package",
+      "paths": [
+        ".bundle/config"
+      ],
+      "parser": "yaml-lines",
+      "secretFields": [
+        {
+          "path": "BUNDLE_*"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep"
+    },
+    {
+      "id": "gradle",
+      "group": "package",
+      "paths": [
+        ".gradle/gradle.properties"
+      ],
+      "parser": "properties",
+      "secretFields": [
+        {
+          "path": "*",
+          "when": "secretName"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep"
+    },
+    {
+      "id": "maven",
+      "group": "package",
+      "paths": [
+        ".m2/settings.xml"
+      ],
+      "parser": "xml-lines",
+      "secretFields": [
+        {
+          "path": "settings.servers.server.password",
+          "name": "MAVEN_PASSWORD"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep"
+    },
+    {
+      "id": "composer",
+      "group": "package",
+      "paths": [
+        ".composer/auth.json",
+        ".config/composer/auth.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "http-basic.*.password"
+        },
+        {
+          "path": "github-oauth.*"
+        },
+        {
+          "path": "bearer.*"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep"
+    },
+    {
+      "id": "pip",
+      "group": "package",
+      "paths": [
+        ".config/pip/pip.conf",
+        ".pip/pip.conf"
+      ],
+      "parser": "ini",
+      "secretFields": [
+        {
+          "path": "*.index-url",
+          "part": "userinfo.password"
+        },
+        {
+          "path": "*.extra-index-url",
+          "part": "userinfo.password"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep"
+    },
+    {
+      "id": "aws-credentials",
+      "group": "cloud",
+      "paths": [
+        ".aws/credentials"
+      ],
+      "parser": "ini",
+      "secretFields": [
+        {
+          "path": "*.aws_access_key_id",
+          "kind": "aws access key id",
+          "pair": "aws"
+        },
+        {
+          "path": "*.aws_secret_access_key",
+          "kind": "aws secret access key",
+          "pair": "aws"
+        },
+        {
+          "path": "*.aws_session_token"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "aws-sigv4-site",
+      "nameFrom": "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, suffixed _PROFILE for profiles other than default"
+    },
+    {
+      "id": "aws-config",
+      "group": "cloud",
+      "paths": [
+        ".aws/config"
+      ],
+      "parser": "ini",
+      "secretFields": [
+        {
+          "path": "*.aws_access_key_id",
+          "kind": "aws access key id",
+          "pair": "aws"
+        },
+        {
+          "path": "*.aws_secret_access_key",
+          "kind": "aws secret access key",
+          "pair": "aws"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "aws-sigv4-site",
+      "note": "sso_* and credential_process lines are references, not findings"
+    },
+    {
+      "id": "gcloud-adc",
+      "group": "cloud",
+      "paths": [
+        ".config/gcloud/application_default_credentials.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "refresh_token",
+          "name": "GOOGLE_REFRESH_TOKEN",
+          "provider": "Google"
+        },
+        {
+          "path": "client_secret",
+          "name": "GOOGLE_CLIENT_SECRET",
+          "provider": "Google"
+        },
+        {
+          "path": "private_key",
+          "name": "GOOGLE_SERVICE_ACCOUNT_KEY",
+          "provider": "Google"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep"
+    },
+    {
+      "id": "gcloud-db",
+      "group": "cloud",
+      "paths": [
+        ".config/gcloud/credentials.db",
+        ".config/gcloud/access_tokens.db"
+      ],
+      "parser": "sqlite",
+      "secretFields": [
+        {
+          "path": "credentials.value"
+        }
+      ],
+      "phase": "F2",
+      "pathVerified": false,
+      "recipe": "keep"
+    },
+    {
+      "id": "kube",
+      "group": "cloud",
+      "paths": [
+        ".kube/config"
+      ],
+      "parser": "yaml-lines",
+      "secretFields": [
+        {
+          "path": "users.*.user.token"
+        },
+        {
+          "path": "users.*.user.password"
+        },
+        {
+          "path": "users.*.user.client-key-data",
+          "decode": "base64"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "KUBE_TOKEN_USER"
+    },
+    {
+      "id": "docker",
+      "group": "cloud",
+      "paths": [
+        ".docker/config.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "auths.*.auth",
+          "decode": "docker-auth"
+        },
+        {
+          "path": "auths.*.identitytoken"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "skipIf": [
+        "credsStore present and the auth entry is empty"
+      ]
+    },
+    {
+      "id": "terraform",
+      "group": "cloud",
+      "paths": [
+        ".terraform.d/credentials.tfrc.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "credentials.*.token"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "TF_TOKEN_ plus the host, dots as underscores (Terraform's own variable name)"
+    },
+    {
+      "id": "fly",
+      "group": "cloud",
+      "paths": [
+        ".fly/config.yml"
+      ],
+      "parser": "yaml-lines",
+      "secretFields": [
+        {
+          "path": "access_token"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "FLY_API_TOKEN"
+    },
+    {
+      "id": "stripe-cli",
+      "group": "cloud",
+      "paths": [
+        ".config/stripe/config.toml"
+      ],
+      "parser": "toml",
+      "secretFields": [
+        {
+          "path": "*.live_mode_api_key",
+          "name": "STRIPE_CLI_LIVE_KEY"
+        },
+        {
+          "path": "*.test_mode_api_key",
+          "name": "STRIPE_CLI_TEST_KEY"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep"
+    },
+    {
+      "id": "supabase",
+      "group": "cloud",
+      "paths": [
+        ".supabase/access-token"
+      ],
+      "parser": "whole-file",
+      "secretFields": [
+        {
+          "path": "*"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "SUPABASE_ACCESS_TOKEN"
+    },
+    {
+      "id": "doppler",
+      "group": "cloud",
+      "paths": [
+        ".doppler/.doppler.yaml"
+      ],
+      "parser": "yaml-lines",
+      "secretFields": [
+        {
+          "path": "scoped.*.token"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "DOPPLER_TOKEN"
+    },
+    {
+      "id": "wrangler",
+      "group": "cloud",
+      "paths": [
+        "Library/Preferences/.wrangler/config/default.toml",
+        ".wrangler/config/default.toml"
+      ],
+      "parser": "toml",
+      "secretFields": [
+        {
+          "path": "oauth_token",
+          "name": "CLOUDFLARE_OAUTH_TOKEN",
+          "provider": "Cloudflare",
+          "status": "shortLived"
+        },
+        {
+          "path": "refresh_token",
+          "name": "CLOUDFLARE_REFRESH_TOKEN",
+          "provider": "Cloudflare"
+        },
+        {
+          "path": "api_token",
+          "name": "CLOUDFLARE_API_TOKEN",
+          "provider": "Cloudflare"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "note": "oauth_token expires within the hour (expiration_time); the refresh token is the long-lived one"
+    },
+    {
+      "id": "vercel",
+      "group": "cloud",
+      "paths": [
+        "Library/Application Support/com.vercel.cli/auth.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "token"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "VERCEL_TOKEN"
+    },
+    {
+      "id": "netlify",
+      "group": "cloud",
+      "paths": [
+        "Library/Preferences/netlify/config.json"
+      ],
+      "parser": "json",
+      "secretFields": [
+        {
+          "path": "users.*.auth.token"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "NETLIFY_AUTH_TOKEN"
+    },
+    {
+      "id": "huggingface",
+      "group": "cloud",
+      "paths": [
+        ".cache/huggingface/token",
+        ".huggingface/token"
+      ],
+      "parser": "whole-file",
+      "secretFields": [
+        {
+          "path": "*"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "HF_TOKEN"
+    },
+    {
+      "id": "gh",
+      "group": "cloud",
+      "paths": [
+        ".config/gh/hosts.yml"
+      ],
+      "parser": "yaml-lines",
+      "secretFields": [
+        {
+          "path": "*.oauth_token"
+        },
+        {
+          "path": "*.users.*.oauth_token"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "keep",
+      "nameFrom": "GITHUB_TOKEN",
+      "note": "present only when gh did not use the keychain"
+    },
+    {
+      "id": "ssh-keys",
+      "group": "ssh",
+      "paths": [
+        ".ssh/id_*",
+        ".ssh/*.pem",
+        ".ssh/*.key"
+      ],
+      "parser": "pem",
+      "secretFields": [
+        {
+          "path": "*"
+        }
+      ],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "ssh-agent",
+      "nameFrom": "SSH_KEY_FILE",
+      "note": "*.pub files are skipped; an encrypted key is status protected"
+    },
+    {
+      "id": "zsh-history",
+      "group": "history",
+      "paths": [
+        ".zsh_history",
+        ".zhistory",
+        ".histfile"
+      ],
+      "parser": "zsh-history",
+      "secretFields": [],
+      "phase": "F2",
+      "pathVerified": false,
+      "recipe": "history-remove-lines"
+    },
+    {
+      "id": "bash-history",
+      "group": "history",
+      "paths": [
+        ".bash_history"
+      ],
+      "parser": "plain-history",
+      "secretFields": [],
+      "phase": "F2",
+      "pathVerified": false,
+      "recipe": "history-remove-lines"
+    },
+    {
+      "id": "fish-history",
+      "group": "history",
+      "paths": [
+        ".local/share/fish/fish_history"
+      ],
+      "parser": "plain-history",
+      "secretFields": [],
+      "phase": "F2",
+      "pathVerified": false,
+      "recipe": "history-remove-lines"
+    },
+    {
+      "id": "repl-history",
+      "group": "history",
+      "paths": [
+        ".psql_history",
+        ".mysql_history",
+        ".python_history",
+        ".node_repl_history",
+        ".sqlite_history",
+        ".irb_history",
+        ".rediscli_history"
+      ],
+      "parser": "plain-history",
+      "secretFields": [],
+      "phase": "F2",
+      "pathVerified": false,
+      "recipe": "history-remove-lines"
+    },
+    {
+      "id": "agent-stores",
+      "group": "history",
+      "paths": [
+        ".claude/projects",
+        ".claude/history.jsonl",
+        ".codex/sessions",
+        ".codex/history.jsonl",
+        ".codex/state_5.sqlite",
+        "Library/Application Support/Cursor/User/globalStorage/state.vscdb",
+        "Library/Application Support/Cursor/User/workspaceStorage",
+        ".cursor/projects",
+        ".gemini/tmp"
+      ],
+      "parser": "agent-store",
+      "secretFields": [],
+      "phase": "F2",
+      "pathVerified": true,
+      "recipe": "s42-redact",
+      "note": "the S23 agentStores list; copies of vault keys via S23, other shapes are leaked"
+    },
+    {
+      "id": "git-repos",
+      "group": "history",
+      "paths": [
+        "**/.git"
+      ],
+      "parser": "git",
+      "secretFields": [],
+      "phase": "F2",
+      "pathVerified": false,
+      "recipe": "rotate",
+      "note": "HEAD tracked files, then every reachable commit, capped per repo; pushed when a remote branch holds the commit"
+    },
+    {
+      "id": "downloads-exports",
+      "group": "project",
+      "paths": [
+        "Downloads/*"
+      ],
+      "parser": "p21-detect",
+      "secretFields": [],
+      "phase": "F2",
+      "pathVerified": false,
+      "recipe": "p21-import-then-shred"
+    },
+    {
+      "id": "password-managers",
+      "group": "project",
+      "paths": [],
+      "parser": "p21-sources",
+      "secretFields": [],
+      "phase": "F1",
+      "pathVerified": true,
+      "recipe": "p21-import",
+      "note": "ImportSources.detect; one row per source"
+    },
+    {
+      "id": "keychain-items",
+      "group": "project",
+      "paths": [],
+      "parser": "keychain-attributes",
+      "secretFields": [],
+      "phase": "F3",
+      "pathVerified": false,
+      "recipe": "keep",
+      "note": "service and account names only [verify that attributes alone never prompt]"
+    },
+    {
+      "id": "clipboard-apps",
+      "group": "project",
+      "paths": [],
+      "parser": "clipboard-store",
+      "secretFields": [],
+      "phase": "F3",
+      "pathVerified": false,
+      "recipe": "keep",
+      "note": "Raycast, Maccy, Paste [verify stores]"
+    },
+    {
+      "id": "home-walk",
+      "group": "project",
+      "paths": [
+        "**"
+      ],
+      "parser": "by-file-type",
+      "secretFields": [],
+      "phase": "F1",
+      "pathVerified": false,
+      "recipe": "dotenv-comment",
+      "note": "rules.json projectFiles and walk; everything under ~ except skipHomeChildren"
+    }
+  ],
+  "recipes": {
+    "keep": "no edit offered; the tool needs the file. Add, and rotate if leaked",
+    "dotenv-comment": "replace the value with nothing and add `# NAME is in Hushporter: hushporter run NAME -- CMD`",
+    "agents-connect": "replace with the placeholder route M15 writes (`hushporter agents connect`)",
+    "git-basic-site": "remove the line; agent git goes through the 0.4.60 git Basic site (F3 recipe)",
+    "npm-env-ref": "`_authToken=${NPM_TOKEN}`; publish with `hushporter run NPM_TOKEN -- npm publish`",
+    "aws-sigv4-site": "remove the profile's keys; agent calls through the 0.4.60 SigV4 site, the CLI through `hushporter run` (F3 recipe)",
+    "ssh-agent": "no edit; offer the N2 ssh-agent once it holds the key",
+    "history-remove-lines": "remove the lines that hold it",
+    "s42-redact": "S42 redact in place",
+    "rotate": "no edit, never a history rewrite; S41 rotate",
+    "p21-import": "open the P21 import panels",
+    "p21-import-then-shred": "P21 import, then P21 shred"
+  }
+}

@@ -1,0 +1,59 @@
+#!/bin/bash
+# N13 memory hygiene: after real use, the agent-side MCP server's whole memory holds the planted value 0 times.
+# A random value is planted as a key; the upstream echoes it back (the reflection attack) and the gate scrubs it.
+# Positive control: the same dump of the gate, which must hold the value to attach it, finds it. Debug builds only:
+# lldb attaches to our own unsigned debug processes; nothing installed is touched and no keychain is read.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+W=$(mktemp -d "${TMPDIR:-/tmp}/hp-mem.XXXXXX")
+# Stop every process this script started, on exit, interrupt or error: its children, and anything naming this
+# run's folder (a background pipeline's gate is a grandchild, not a child).
+trap 'exec 3>&- 2>/dev/null; pkill -P $$ 2>/dev/null; pkill -f -- "$W/" 2>/dev/null; wait 2>/dev/null || true; rm -rf "$W"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+VALUE="hpmem$(openssl rand -hex 16)"
+printf '%s' "$VALUE" > "$W/needle"
+
+cat > "$W/upstream.py" <<'EOF'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = "".join(f"{k}: {v}\n" for k, v in self.headers.items()).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+EOF
+UPORT=$((20000 + RANDOM % 20000)); GPORT=$((UPORT + 1))
+/usr/bin/python3 -I "$W/upstream.py" "$UPORT" & UP=$!
+(cd egress && swift build -q) && (cd mcp && swift build -q)
+
+printf '{"name":"PLANT","value":"%s","hosts":["api.example.test"]}\n' "$VALUE" |
+  HUSHPORTER_GATE_TEST_UPSTREAM="http://127.0.0.1:$UPORT" egress/.build/debug/hushporter-gate serve --port "$GPORT" --state "$W/state" > "$W/gate.out" 2>&1 & GATE=$!
+for _ in $(seq 50); do [ -s "$W/state/manifest.json" ] && break; /bin/sleep 0.1; done
+[ -s "$W/state/manifest.json" ] || { echo "FAIL: gate did not start"; cat "$W/gate.out"; exit 1; }
+
+mkfifo "$W/in"
+HUSHPORTER_GATE_STATE="$W/state" mcp/.build/debug/hushporter-mcp < "$W/in" > "$W/mcp.out" 2>&1 & MCP=$!
+exec 3> "$W/in"
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' >&3
+for i in 2 3 4 5 6; do
+  printf '{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name":"http_request","arguments":{"key":"PLANT","url":"https://api.example.test/v1/models"}}}\n' "$i" >&3
+done
+for _ in $(seq 100); do grep -q '"id":6' "$W/mcp.out" && break; /bin/sleep 0.1; done
+
+fail=0
+[ "$(grep -c 'HTTP 200' "$W/mcp.out")" = 5 ] && grep -q 'secret PLANT' "$W/mcp.out" && echo "ok   5 http_request calls answered, reflected value scrubbed" || { echo "FAIL calls: $(head -c 400 "$W/mcp.out")"; fail=1; }
+
+dump() { # pid name: core file, then the number of times the value occurs in it
+  timeout 120 lldb -p "$1" --batch -o "process save-core $W/$2.core" > "$W/$2.lldb" 2>&1 || true
+  [ -s "$W/$2.core" ] || { echo "FAIL could not dump $2: $(tail -2 "$W/$2.lldb")"; fail=1; echo 0; return; }
+  grep -c -aF -f "$W/needle" "$W/$2.core" || true
+}
+m=$(dump "$MCP" mcp | tail -1); g=$(dump "$GATE" gate | tail -1)
+echo "mcp server memory, places holding the value: $m"
+echo "gate memory (positive control), places holding the value: $g"
+[ "$g" -ge 1 ] && echo "ok   positive control: the dump finds the value where it lives" || { echo "FAIL positive control: the dump method cannot see the value"; fail=1; }
+[ "$m" = 0 ] && echo "ok   the agent-side process never held the value" || fail=1
+# Dumps hold the value; delete them now rather than at exit.
+rm -f "$W"/*.core
+[ $fail = 0 ] && echo "MEMCHECK PASS" || { echo "MEMCHECK FAIL"; exit 1; }

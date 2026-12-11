@@ -1,0 +1,17 @@
+#!/bin/bash
+# N7 and H2 end to end (see fillcheck.mjs). Registers the debug build as the native host inside a throwaway Chrome profile. Needs node with playwright; skips without it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+R=$PWD
+W=$(mktemp -d "${TMPDIR:-/tmp}/hp-fill.XXXXXX")
+DIR="$W/profile"   # Chrome reads native hosts from the profile folder when it has its own; nothing outside $W is written
+trap '{ pkill -f "debug/hushporter chrome-extension://"; } >/dev/null 2>&1 || true; rm -rf "$W"; true' EXIT
+[ -n "${PLAYWRIGHT_DIR:-}" ] && [ -d "$PLAYWRIGHT_DIR/node_modules/playwright" ] || { echo "FILLCHECK SKIP: set PLAYWRIGHT_DIR to a folder with node_modules/playwright"; exit 0; }
+(cd native && swift build -q)
+"$R/native/.build/debug/hushporter" browser install --dir "$DIR" --host-path "$R/native/.build/debug/hushporter" >/dev/null
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=localhost -keyout "$W/key.pem" -out "$W/cert.pem" >/dev/null 2>&1
+export FILL_TEST_PASSWORD="hpfill$(openssl rand -hex 12)"
+# The host Chrome starts inherits this, so its socket is ours alone (never ~/.local/state/hushporter/browser.sock).
+export HUSHPORTER_TEST_STATE="$W/s"; mkdir -p "$W/s" "$W/fake"
+cp scripts/fillcheck.mjs "$PLAYWRIGHT_DIR/fillcheck.mjs"
+node "$PLAYWRIGHT_DIR/fillcheck.mjs" "$W" "$R/browser/chrome" "$R/native/.build/debug/hushporter"

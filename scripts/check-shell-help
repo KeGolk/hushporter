@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Check the static completion tables against the CLI's own help catalogue."""
+import re
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+source = (root / "native/Sources/VaultCore/Help.swift").read_text()
+expected = set(re.findall(r'Command\(name: "([a-z][a-z0-9-]*)"', source))
+if not expected:
+    raise SystemExit("Could not read command names from Help.swift")
+
+for name, start, end in [
+    ("_hushporter", "commands=(\n", "\n)"),
+    ("hushporter.fish", "set -l commands \\\n", "\ncomplete "),
+]:
+    path = root / "share/completions" / name
+    if not path.is_file():
+        raise SystemExit(f"Missing {name}")
+    text = path.read_text().split(start, 1)[1].split(end, 1)[0]
+    names = text.replace("\\", "").split()
+    if sorted(names) != sorted(expected):
+        missing = sorted(expected - set(names))
+        extra = sorted(set(names) - expected)
+        raise SystemExit(f"{name} differs from Help.swift: missing={missing}, extra={extra}, duplicates={len(names)-len(set(names))}")
+    print(f"{name}: {len(names)} commands")

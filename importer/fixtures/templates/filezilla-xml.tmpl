@@ -1,0 +1,14 @@
+#! fixture filezilla-xml (made-up values are filled in at run time)
+<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3 version="3.69.0" platform="mac">
+ <Servers>
+  <Server>
+   <Host>ftp.{{h1:host}}</Host><Port>22</Port><Protocol>1</Protocol><Type>0</Type>
+   <User>{{u1:user}}</User><Pass encoding="base64">{{p1:password:20|b64}}</Pass>
+   <Logontype>1</Logontype><Name>{{t1:word}}</Name>
+  </Server>
+  <Folder expanded="1">Clients
+   <Server><Host>ftp.{{h2:host}}</Host><Port>21</Port><Protocol>0</Protocol><User>{{u2:user}}</User><Pass encoding="crypt" pubkey="{{k2:hex:64}}">{{c2:random:40}}</Pass><Name>{{t2:word}}</Name></Server>
+  </Folder>
+ </Servers>
+</FileZilla3>

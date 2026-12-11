@@ -1,0 +1,84 @@
+#!/bin/bash
+# N10 SSH certificates, end to end on this Mac with throwaway keys: a CA (test key, temp file 0600), a user key, and a
+# private sshd on a high port that trusts only the CA (no authorized_keys). Checks: hushporter ssh-cert signs for the
+# asked minutes and principal; ssh logs in with the certificate; the same key without a certificate is refused; a
+# certificate for another principal is refused. The user's own keys, agent and sshd are never touched.
+set -euo pipefail
+# Never the installed build's real passphrase panel: the owner's shell points SSH_ASKPASS at it with REQUIRE=force
+# (2026-12-09: `ssh-add -x` here asked it for a lock passphrase and waited on a real panel). Prompts now fail at once.
+unset SSH_ASKPASS SUDO_ASKPASS GIT_ASKPASS; export SSH_ASKPASS_REQUIRE=never
+cd "$(dirname "$0")/.."
+R=$PWD
+W=$(mktemp -d "${TMPDIR:-/tmp}/hp-sshca.XXXXXX")
+S=
+trap '{ [ -n "$S" ] && kill $S; } >/dev/null 2>&1 || true; rm -rf "$W"; true' EXIT
+(cd native && swift build -q)
+H=$R/native/.build/debug/hushporter
+mkdir -p "$W/state"; chmod 700 "$W"
+ssh-keygen -q -t ed25519 -N '' -C test-ca -f "$W/ca"; cp "$W/ca.pub" "$W/state/TESTCA.ca.pub"
+ssh-keygen -q -t ed25519 -N '' -C test-user -f "$W/user"
+ssh-keygen -q -t ed25519 -N '' -f "$W/hostkey"
+ME=$(id -un); PORT=${HUSHPORTER_SSHCA_TEST_PORT:-$((40000 + RANDOM % 20000))}
+[[ "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] && (( PORT >= 1024 && PORT <= 65535 )) || { echo "invalid fixture port" >&2; exit 1; }
+# Authenticate only the daemon that holds this run's generated host key.
+{ printf 'hushporter-sshca-fixture '; cat "$W/hostkey.pub"; } > "$W/known_hosts"
+cat > "$W/sshd_config" <<EOF
+Port $PORT
+ListenAddress 127.0.0.1
+HostKey $W/hostkey
+PidFile $W/sshd.pid
+TrustedUserCAKeys $W/ca.pub
+AuthorizedKeysFile none
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+StrictModes no
+EOF
+/usr/sbin/sshd -D -e -f "$W/sshd_config" 2> "$W/sshd.log" & S=$!
+/bin/sleep 1
+fail=0
+ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fail=1; }
+try() { LC_ALL=C ssh -F /dev/null -p "$PORT" -i "$W/user" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes -o HostKeyAlias=hushporter-sshca-fixture \
+          -o UserKnownHostsFile="$W/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=5 "$ME@127.0.0.1" echo hp-ssh-ok > "$W/login.out" 2> "$W/login.err"; }
+expect_refusal() {
+  if try; then
+    bad "$1 was accepted"
+  elif grep -qF 'Permission denied (publickey' "$W/login.err"; then
+    ok "$1 explicitly refused"
+  else
+    bad "$1 did not reach an authentication refusal"
+  fi
+}
+
+expect_refusal "plain key"
+HUSHPORTER_TEST_STATE=$W/state HUSHPORTER_SSHCERT_TEST_APPROVE=yes HUSHPORTER_SSHCERT_TEST_KEY_FILE=$W/ca \
+  "$H" ssh-cert TESTCA --pub "$W/user.pub" --principal "$ME" --minutes 5 > "$W/sign.out"
+info=$(ssh-keygen -Lf "$W/user-cert.pub")
+grep -q "^                $ME$" <<<"$info" && ok "certificate names only the principal $ME" || bad "principals: $info"
+# ssh-keygen starts validity at the whole minute before now, so measure how long it has left from now.
+to=$(sed -n 's/.*Valid: from [^ ]* to \([^ ]*\)/\1/p' <<<"$info")
+left=$(/usr/bin/python3 -c "import sys,datetime as d;print(round((d.datetime.fromisoformat(sys.argv[1])-d.datetime.now()).total_seconds()))" "$to")
+[ "$left" -gt 240 ] && [ "$left" -le 310 ] && ok "valid for 5 more minutes ($left s)" || bad "validity left $left s"
+if try && grep -qxF hp-ssh-ok "$W/login.out"; then ok "ssh logs in with the certificate"; else bad "certificate login failed: $(tail -3 "$W/sshd.log")"; fi
+HUSHPORTER_TEST_STATE=$W/state HUSHPORTER_SSHCERT_TEST_APPROVE=yes HUSHPORTER_SSHCERT_TEST_KEY_FILE=$W/ca \
+  "$H" ssh-cert TESTCA --pub "$W/user.pub" --principal someone-else --minutes 5 > /dev/null
+expect_refusal "wrong-principal certificate"
+grep -q 'ssh-cert hushporter-testca' "$W/state/audit.jsonl" && ok "signing is in the audit log" || bad "audit"
+# Sample an interior base64 line from this disposable Ed25519 key. The pattern stays in a mode-0600 file.
+pattern=$W/ca.pattern
+(umask 077; LC_ALL=C awk 'NR == 5 { if (length($0) >= 32 && length($0) <= 80) print; exit }' "$W/ca" > "$pattern")
+if ! grep -Eq '^[A-Za-z0-9+/=]{32,80}$' "$pattern"; then
+  bad "invalid CA scan pattern"
+elif ! grep -qF -f "$pattern" -- "$W/ca"; then
+  bad "CA key scan missed its positive control"
+else
+  ok "CA key scan finds its positive control"
+  if grep -rqF -f "$pattern" -- "$W/state" "$W/sign.out"; then
+    bad "CA key material appeared in state or output"
+  elif [ "$?" -eq 1 ]; then
+    ok "sampled CA key material is in no state file or output"
+  else
+    bad "CA key scan could not read the fixture"
+  fi
+fi
+[ $fail = 0 ] && echo "SSHCACHECK PASS" || { echo "SSHCACHECK FAIL"; exit 1; }

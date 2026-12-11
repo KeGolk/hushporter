@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""S26: prove the checks can fail. Each mutant breaks one scrub form or guard in a throwaway worktree of HEAD; the
+named check must then go red. A mutant that survives means that check proves nothing about it. Writes a summary and
+exits 1 if any mutant survives. Run: scripts/mutation [NAME...]"""
+import os, subprocess, sys, tempfile
+
+ROOT = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "--show-toplevel"],
+                      capture_output=True, text=True, check=True).stdout.strip()
+
+NATIVE = ["swift", "test", "--package-path", "native"]
+EGRESS = ["swift", "test", "--package-path", "egress"]
+LEAK = ["bash", "egress/scripts/leakcheck.sh"]
+PLUGIN = ["claude", "plugin", "test", "."]
+
+# (name, file, text to find, replacement, check)
+MUTANTS = [
+    ("scrub-base64", "native/Sources/VaultCore/Scrub.swift",
+     "for f in [b64, b64.trimmingCharacters(in: [\"=\"])] { out.insert(f); out.insert(Scrubber.urlSafe(f)) }", "", NATIVE),
+    ("scrub-percent", "native/Sources/VaultCore/Scrub.swift",
+     "for f in [p, Scrubber.lowerHex(p)] { out.insert(f); out.insert(f.replacingOccurrences(of: \"%20\", with: \"+\")) }", "", NATIVE),
+    ("scrub-json", "native/Sources/VaultCore/Scrub.swift",
+     "out.insert(j); out.insert(j.replacingOccurrences(of: \"\\\\/\", with: \"/\"))", "", NATIVE),
+    ("scrub-hex", "native/Sources/VaultCore/Scrub.swift",
+     "out.insert(raw.map { String(format: \"%02x\", $0) }.joined())", "", NATIVE),
+    # Removing only the raw form is an equivalent mutant: for a plain value the JSON and percent forms equal it.
+    ("scrub-off", "native/Sources/VaultCore/Scrub.swift", "for form in Scrubber.forms(of: value) {", "for form in [String]() {", LEAK),
+    ("gate-header", "egress/Sources/GateCore/Gate.swift",
+     "guard k.caseInsensitiveCompare(g.header) == .orderedSame else {", "guard true else {", LEAK),
+    ("gate-host", "egress/Sources/GateCore/Gate.swift",
+     "guard g.hosts.contains(host) else { return .refuse(status: 403, reason: \"\\(name) is not bound",
+     "guard true else { return .refuse(status: 403, reason: \"\\(name) is not bound", LEAK),
+    ("gate-shapes", "egress/Sources/GateCore/Gate.swift", "+ extra, shapes: true)", "+ extra, shapes: false)", LEAK),
+    ("gate-peers", "egress/Sources/GateCore/Peer.swift",
+     "return (ok, who)", "return (true, who)", LEAK),
+    ("gate-address", "egress/Sources/GateCore/AddressGuard.swift",
+     "if let bad = addrs.first(where: isPrivate) {", "if false, let bad = addrs.first(where: isPrivate) {", EGRESS),
+    ("gate-relay", "egress/Sources/GateCore/Relay.swift",
+     "if except?.contains(g) == true {", "if false {", LEAK),
+    ("display", "native/Sources/VaultCore/Display.swift", "else if invisible(u) { continue }", "", NATIVE),
+    ("code-runners", "native/Sources/VaultCore/Program.swift",
+     "if codeRunners.contains(name) || codeRunners.contains(stem) {", "if false {", NATIVE),
+    ("subcommands", "native/Sources/VaultCore/Policy.swift",
+     "if let why = rule.subcommandRefusal(program: program, args: args, key: key) { return .refuse(why) }", "", NATIVE),
+    ("asker", "native/Sources/VaultCore/Proc.swift",
+     "parentBefore <= selfStart && parentAfter == parentBefore", "true", NATIVE),
+    ("audit-chain", "native/Sources/VaultCore/Audit.swift",
+     "if p != want, v.brokenAt == nil { v.brokenAt = v.lines }", "", NATIVE),
+    ("scan", "native/Sources/VaultCore/Scan.swift", "if same { found.insert(n.name) }", "", NATIVE),
+    ("check-name-leak", "native/Sources/hushporter/main.swift",
+     "    print(\"\\(name): \\(host) answered \\(status), \\(said)\")",
+     "    print(\"\\(name): \\(host) answered \\(status), \\(said)\"); print(value)", LEAK),
+    ("mod-leak-guard", "hooks/register.tsx", "for (const [re, why] of LEAKS) if (re.test(bare)) return why", "", PLUGIN),
+    ("mod-clipboard", "hooks/register.tsx",
+     "if (/\\bpbpaste\\b/.test(bare) || CLIPBOARD.test(command)) return", "if (false) return", PLUGIN),
+    ("mod-edit-check", "hooks/register.tsx", "if (held) return { deny:", "if (false) return { deny:", PLUGIN),
+    # The rclone config (cloud tokens in plain text) and the rclone commands that print it.
+    ("mod-rclone-conf", "hooks/register.tsx", "if (reachesRcloneConf(command)) return", "if (false) return", PLUGIN),
+    ("mod-rclone-unaccounted", "hooks/register.tsx", "return allowed < all", "return false", PLUGIN),
+    ("mod-rclone-cat", "hooks/register.tsx",
+     "(prog === 'rclone' && (w.startsWith('--config=') || words[i - 1] === '--config'))", "prog === 'rclone'", PLUGIN),
+    ("mod-rclone-show", "hooks/register.tsx", "(?:redacted|file|paths|", "(?:show|redacted|file|paths|", PLUGIN),
+    ("mod-rclone-writes", "hooks/register.tsx", "if (!TO_NULL.test(m[1]) &&", "if (false &&", PLUGIN),
+    ("mod-rclone-stderr-only", "hooks/register.tsx", "(?:^|[^\\d&>])1?>>?", "(?:^|[^&>])1?>>?", PLUGIN),
+    ("mod-rclone-files", "hooks/register.tsx", "files.paths.find(p => RCLONE_FILE.test(p))", "undefined", PLUGIN),
+    ("mod-rclone-read", "hooks/register.tsx", " || isRcloneConfPath(path)", "", PLUGIN),
+    ("mod-line-continuation", "hooks/register.tsx", "command.replace(/\\\\\\n/g, '').replace(", "command.replace(", PLUGIN),
+]
+
+
+def run(cmd, cwd):
+    return subprocess.run(cmd, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+
+
+def main():
+    only = set(sys.argv[1:])
+    head = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    survived, lines = [], []
+    with tempfile.TemporaryDirectory(prefix="hp-mut-") as tmp:
+        wt = os.path.join(tmp, "wt")
+        subprocess.run(["git", "-C", ROOT, "worktree", "add", "-q", "--detach", wt, "HEAD"], check=True)
+        try:
+            for name, path, find, repl, check in MUTANTS:
+                if only and name not in only:
+                    continue
+                f = os.path.join(wt, path)
+                orig = open(f).read()
+                if orig.count(find) != 1:
+                    lines.append(f"STALE    {name}: the text to break is not in {path} exactly once")
+                    survived.append(name)
+                    continue
+                open(f, "w").write(orig.replace(find, repl))
+                rc = run(check, wt)
+                open(f, "w").write(orig)
+                ok = rc != 0
+                lines.append(f"{'caught  ' if ok else 'SURVIVED'} {name} ({' '.join(check[:3])})")
+                if not ok:
+                    survived.append(name)
+                print(lines[-1], flush=True)
+        finally:
+            subprocess.run(["git", "-C", ROOT, "worktree", "remove", "--force", wt])
+    total = len(lines)
+    print(f"mutation gate at {head}: {total - len(survived)} of {total} mutants caught" + (f"; survived: {', '.join(survived)}" if survived else ""))
+    sys.exit(1 if survived else 0)  # pipe through tail and the shell reports tail's status, not this one
+
+
+main()

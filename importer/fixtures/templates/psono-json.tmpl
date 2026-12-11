@@ -1,0 +1,8 @@
+#! fixture psono-json (made-up values are filled in at run time)
+{"folders": [{"name": "Work", "items": [
+  {"type": "website_password", "name": "{{t1:word}}", "website_password_title": "{{t1}}", "website_password_url": "https://{{h1:host}}", "website_password_username": "{{u1:email}}", "website_password_password": "{{p1:password-esc:20|json}}", "website_password_notes": "{{n1:note}}", "id": "{{i1:uuid}}"}
+ ]}],
+ "items": [
+  {"type": "environment_variables", "name": "{{t2:word}}", "environment_variables_title": "{{t2}}", "environment_variables_variables": [{"key": "GITHUB_TOKEN", "value": "{{k2:shape:github token}}"}, {"key": "API_HOST", "value": "api.{{h2:host}}"}], "id": "{{i2:uuid}}"},
+  {"type": "totp", "name": "{{t3:word}}", "totp_title": "{{t3}}", "totp_code": "{{o3:base32:32}}", "totp_notes": "", "id": "{{i3:uuid}}"}
+ ]}

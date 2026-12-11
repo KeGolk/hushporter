@@ -1,0 +1,11 @@
+#!/bin/bash
+# P23: no value in the accessibility tree. Runs the debug build's a11y-dump: it plants a random test value in each
+# value field, reads the views back through the AX API against its own process (what any app with Accessibility
+# permission can do), and fails when the value shows in any attribute. Positive controls: a plain TextField and the
+# 0.4.60 eye field must expose it, or the walk is not seeing the tree and the check fails. The value is never
+# printed. Needs Accessibility permission for the terminal that runs it (a missing one fails the controls); no vault
+# item, no Touch ID. Its window sits far off-screen for about two seconds.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$here/native" && swift build -q) || exit 1
+"$here/native/.build/debug/hushporter" a11y-dump | tee /dev/stderr | grep -q '^A11YDUMP PASS$' && echo "A11YCHECK PASS" || { echo "A11YCHECK FAIL"; exit 1; }

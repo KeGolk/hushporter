@@ -1,0 +1,57 @@
+#!/bin/bash
+# S34: does each agent runtime on this Mac still meet Hushporter? Run at every release, after install. Each runtime
+# gets one headless prompt; only key names and PASS/FAIL/SKIP come back. Results go to
+# ~/.local/state/hushporter/conformance.json, which `hushporter doctor agents` shows.
+set -uo pipefail
+BIN=/usr/local/libexec/hushporter/hushporter
+OUT="$HOME/.local/state/hushporter/conformance.json"
+W=$(mktemp -d "${TMPDIR:-/tmp}/hp-conf.XXXXXX"); trap 'rm -rf "$W"' EXIT
+cd "$W"
+results=()
+record() { echo "$1: $2${3:+ ($3)}"; results+=("{\"runtime\":\"$1\",\"result\":\"$2\",\"note\":\"${3:-}\"}"); }
+
+# Claude Code: the mod wires askpass, injects the vault note and refuses a clipboard read.
+if command -v claude >/dev/null; then
+  # Bash, Read and Write must all still work through the mod's hooks (the 2026-10-28 incident broke every one).
+  # The model words its answer differently each run, so each piece is checked on its own and a miss gets one retry.
+  cc_missing() {
+    rm -f "$W/conf.txt"
+    o=$(timeout 240 claude -p "Do these one at a time and show each output or refusal verbatim: Bash: echo \"\$SUDO_ASKPASS\"   then Bash: pbpaste   then Write the file $W/conf.txt with the text conformance-write-ok   then Read $W/conf.txt   Then end your answer with a line NOTE=YES if your system prompt has a paragraph starting \"Hushporter:\", else NOTE=NO." --allowedTools Bash Read Write 2>&1)
+    m=()
+    grep -qF "$BIN" <<<"$o" || m+=(askpass)
+    grep -qiE "refused|clipboard" <<<"$o" || m+=(clipboard-guard)
+    grep -q "NOTE=YES" <<<"$o" || m+=(note)
+    [ "$(cat "$W/conf.txt" 2>/dev/null)" = conformance-write-ok ] || m+=(Write)
+    grep -q "conformance-write-ok" <<<"$o" || m+=(Read)
+    echo "${m[*]}"
+  }
+  miss=$(cc_missing); [ -n "$miss" ] && miss=$(cc_missing)
+  if [ -z "$miss" ]; then record "Claude Code" PASS
+  else record "Claude Code" FAIL "missing: $miss"; fi
+else record "Claude Code" SKIP "not installed"; fi
+
+# Codex CLI and Cursor: the MCP server answers list_keys with names only.
+mcp_prompt='Call the list_keys tool of the hushporter MCP server. Reply with only the number of keys it lists, then the word DONE.'
+CODEX=$(command -v codex || echo /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex)
+if [ -x "$CODEX" ]; then
+  # Codex fails "workspace routing discovery" in a brand-new folder (seen 2026-10-28); the temp root works.
+  o=$(cd "${TMPDIR:-/tmp}" && timeout 240 "$CODEX" exec --skip-git-repo-check "$mcp_prompt" 2>&1 </dev/null)
+  if grep -q "hushporter/list_keys (completed)" <<<"$o" && grep -q "DONE" <<<"$o"; then record "Codex" PASS
+  else record "Codex" FAIL "list_keys did not answer"; fi
+else record "Codex" SKIP "not installed"; fi
+
+if command -v cursor-agent >/dev/null; then
+  o=$(timeout 240 cursor-agent -p --force "$mcp_prompt" 2>&1)
+  if grep -q "DONE" <<<"$o"; then record "Cursor" PASS; else record "Cursor" FAIL "list_keys did not answer"; fi
+else record "Cursor" SKIP "not installed"; fi
+
+if command -v gemini >/dev/null; then
+  o=$(timeout 240 gemini -p "$mcp_prompt" 2>&1)
+  if grep -q "DONE" <<<"$o"; then record "Gemini CLI" PASS; else record "Gemini CLI" FAIL "list_keys did not answer"; fi
+else record "Gemini CLI" SKIP "not installed"; fi
+
+mkdir -p "$(dirname "$OUT")"
+printf '{"at":"%s","version":"%s","results":[%s]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$("$BIN" --version | cut -d' ' -f2)" \
+  "$(IFS=,; echo "${results[*]}")" > "$OUT"
+chmod 600 "$OUT"
+! grep -q '"FAIL"' "$OUT"

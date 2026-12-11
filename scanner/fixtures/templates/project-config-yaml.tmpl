@@ -1,0 +1,11 @@
+app:
+  name: fixture-api
+  port: 8080
+stripe:
+  secret_key: {{y1:shape:stripe key@rk_live_}}
+  webhook_url: https://fixture.test/hooks/stripe
+slack:
+  bot: {{y2:shape:slack token@xoxb-}}
+auth:
+  jwt_secret: "{{y3:random:48}}"
+  token_ttl: 3600

@@ -1,0 +1,195 @@
+// HTTP binding for the reference swap point: GET /.well-known/stand-in is the manifest, /<host>/<path> is the
+// transparent route an unmodified SDK reaches through its base-URL setting (Stand-in section 7.1).
+import { createServer, STATUS_CODES } from 'node:http'
+import { isUtf8 } from 'node:buffer'
+import { StreamScrub, FieldCut } from './scrub.mjs'
+import { refusal } from './gate.mjs'
+import { fieldText } from './dpop.mjs'
+
+// Hop-by-hop: for this hop, never sent on (RFC 9110 7.6.1). `expect` too: fetch refuses to send it, and Node has
+// already answered 100 Continue.
+// The response codings the swap point decodes, one at a time (7.5); a body in any other is withheld.
+const DECODED = new Set(['', 'identity', 'gzip', 'x-gzip', 'deflate'])
+export const undecoded = up => { const ce = up.headers.get('content-encoding'); return ce !== null && !DECODED.has(fieldText(ce)) }
+const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'host', 'content-length', 'expect'])
+
+// `dial(origin)` says where to really connect, so tests can stand in a loopback upstream for https://api.example.
+// `relay: true` is a swap point other machines reach: every request must then carry a grant and a proof, so a
+// handle alone, stolen from a transcript, does nothing. Without it, only loopback peers are served at all.
+// Sends a forward decision upstream. Redirects are never followed: the next hop could be any host, and the request
+// still carries the secret. The agent does not choose the response encoding: its Accept-Charset and Accept-Encoding
+// are dropped, fetch asks for what it can decode, and the scrub reads the decoded bytes.
+export function sendUpstream(forward, { method, body, dial = o => o }) {
+  const target = new URL(forward.url)
+  // Proxy-Authorization is for this hop: it is searched for handles (7.4 step 3) and never sent on.
+  const headers = forward.headers.filter(([h]) => !/^(accept-(charset|encoding)|proxy-authorization)$/i.test(h))
+  return fetch(dial(target.origin) + target.pathname + target.search, { method, headers, body: ['GET', 'HEAD'].includes(method) ? undefined : body, redirect: 'manual' })
+}
+
+// A minted site's token request (section 5.2): a POST to the token endpoint, never redirected, answered within 15
+// seconds and in at most 64 KiB, or it fails.
+export const tokenPost = (dial = o => o) => async (url, { headers, body }) => {
+  const u = new URL(url)
+  const all = headers.some(([h]) => h.toLowerCase() === 'accept') ? headers : [['Accept', 'application/json'], ...headers]
+  const r = await fetch(dial(u.origin) + u.pathname + u.search, { method: 'POST', headers: all, body, redirect: 'manual', signal: AbortSignal.timeout(15000) })
+  const b = Buffer.from(await r.arrayBuffer())
+  // Valid UTF-8 or no answer: decoders replace bad bytes in different ways, and a refresh token read from them goes back.
+  return { status: r.status, text: b.length <= 65536 && isUtf8(b) ? b.toString('utf8') : '' }
+}
+
+// Response headers that hand the agent a credential of its own (section 7.5): a session cookie, or a token header
+// such as OpenStack's X-Subject-Token. With one the agent could call the upstream again with nothing bounding or
+// recording it, through the swap point or around it.
+export const CREDENTIAL_HEADER = /^(?:set-cookie2?|authorization|authentication-info)$|token|secret|session|passw|api-?key|api_key/i
+
+// The upstream's headers as the agent may see them: hop-by-hop ones dropped, credential headers dropped, every value
+// scrubbed, and notices: `key-rejected NAME` when the upstream rejected the key, `credential-withheld` when a header
+// was dropped or a value held a credential. `seen` collects what the scrub found, as Scrubber.scrub's.
+export function responseHeaders(gate, up, name, seen = {}) {
+  const out = {}
+  const notices = []
+  // A header whose name holds a form, in any case, is dropped whole: a name cannot carry a `[secret NAME]` mark, and
+  // names arrive lowercased, which is all of a hex value.
+  up.headers.forEach((v, h) => {
+    if (HOP.has(h) || h === 'content-encoding') return
+    if (gate.scrubber.holdsAnyCase(h)) { seen.value = true; return }
+    if (CREDENTIAL_HEADER.test(h)) { seen.credential = true; return }
+    // A header value that had to be withheld counts as a reflected value, not a withheld body.
+    const hs = {}
+    out[h] = gate.scrubber.scrub(v, hs)
+    if (hs.value || hs.withheld) seen.value = true
+    if (hs.credential) seen.credential = true
+  })
+  // fetch joins several Set-Cookie headers into one entry, and getSetCookie() lists them; both are dropped above.
+  if (name && (up.status === 401 || up.status === 403)) notices.push(`key-rejected ${name}`)
+  if (seen.credential) notices.push('credential-withheld')
+  if (notices.length) out['sti-notice'] = notices.join(', ')
+  return out
+}
+
+// After the response: a receipt line when the scrub found something (section 9), so a reflection or a minted key is
+// on record and not only in what the agent saw. `of` is the forward receipt's `n`.
+export function noticeOf(gate, forward, seen) {
+  const notices = [seen.value && 'value-reflected', seen.credential && 'credential-withheld', seen.withheld && 'body-withheld'].filter(Boolean)
+  if (notices.length) { try { gate.notice({ of: forward.receipt, name: forward.name, notices }) } catch { /* the response already went */ } }
+}
+
+// `control(req, body)` answers the conformance harness's `/.sti-test/` routes (test builds only; section 11.1).
+// STI-Reason is percent-encoded UTF-8 (section 8), so any language fits in a header; undecodable means none.
+const reason = v => { if (v == null) return null; try { return decodeURIComponent(v) } catch { return null } }
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+// The headers the decision reads, from [name, value] pairs as the request gave them (7.4, before step 1): whether it
+// asks to change protocol (an Upgrade or HTTP2-Settings header, or `upgrade` listed in Connection), then the hop-by-hop ones and every one a Connection header names dropped. Proxy-Authorization
+// is kept to be searched (step 3); it is never sent on. The HTTP binding and http_request (MCP) both use it.
+export function forThisHop(pairs) {
+  const named = new Set(pairs.flatMap(([h, v]) => /^connection$/i.test(h) ? String(v).split(',').map(fieldText) : []))
+  const upgrade = named.has('upgrade') || pairs.some(([h]) => /^(?:upgrade|http2-settings)$/i.test(h))
+  const headers = pairs.filter(([h]) => { const n = h.toLowerCase(); return n === 'proxy-authorization' || !HOP.has(n) && !named.has(n) })
+  return { headers, upgrade }
+}
+export function serve(gate, { dial = o => o, relay = false, control = null, port = 0 } = {}) {
+  const server = createServer(async (req, res) => {
+    // The body is read whole (its hash is in the proof and the receipt), up to the gate's limit. Past it, the rest is
+    // read and dropped, so the agent gets the 413 instead of a reset connection.
+    const chunks = []
+    let size = 0
+    for await (const c of req) { size += c.length; if (size <= gate.maxBody) chunks.push(c) }
+    const body = Buffer.concat(chunks)
+    const send = (status, headers, text) => { res.writeHead(status, headers); res.end(text) }
+    if (size > gate.maxBody) {
+      const { refuse } = refusal('too-large', `request bodies are taken up to ${gate.maxBody} bytes`)
+      return send(413, { 'content-type': 'application/problem+json', 'sti-refusal': 'too-large', connection: 'close' }, JSON.stringify(refuse.problem))
+    }
+    if (!relay && !LOOPBACK.has(req.socket.remoteAddress)) return send(403, { 'content-type': 'text/plain' }, 'local swap point: loopback only')
+    if (req.url === '/.well-known/stand-in') {
+      // On a relay the key list is for grant holders only, and only the keys their grant names.
+      if (!relay) return send(200, { 'content-type': 'application/json' }, JSON.stringify(gate.manifest()))
+      try { return send(200, { 'content-type': 'application/json' }, JSON.stringify(gate.manifestFor({ grant: req.headers['sti-grant'], proof: req.headers.dpop ?? '' }))) }
+      catch (e) {
+        const { refuse } = refusal('consumer-proof', `this swap point is a relay: the manifest needs STI-Grant and DPoP (${e.message})`)
+        return send(401, { 'content-type': 'application/problem+json', 'sti-refusal': 'consumer-proof', 'www-authenticate': 'DPoP algs="ES256"' }, JSON.stringify(refuse.problem))
+      }
+    }
+    if (req.url === '/.well-known/stand-in/statements' && req.method === 'POST') {
+      try { return send(200, { 'content-type': 'application/json' }, JSON.stringify({ taken: gate.statement(body.toString('utf8').trim()) })) }
+      catch (e) { return send(400, { 'content-type': 'application/problem+json' }, JSON.stringify({ type: 'tag:ivanm.dev,2026:stand-in:refusal:bad-statement', title: 'bad statement', status: 400, detail: e.message })) }
+    }
+    if (control && req.url.startsWith('/.sti-test/')) return control(req, body, send)
+
+    const m = req.url.match(/^\/([^/?#]+)(\/.*)?$/)
+    if (!m) return send(404, { 'content-type': 'text/plain' }, 'route is /<host>/<path>')
+    // The headers the decision reads are the ones that go on: hop-by-hop ones, and every one Connection names, are
+    // dropped first (7.4 step 1). Proxy-Authorization is kept to be searched (step 3); it is never sent on.
+    const pairs = []
+    for (let i = 0; i < req.rawHeaders.length; i += 2) pairs.push([req.rawHeaders[i], req.rawHeaders[i + 1]])
+    const { headers, upgrade } = forThisHop(pairs)
+    const get = n => headers.find(([h]) => h.toLowerCase() === n)?.[1]
+    const remote = get('sti-grant') ? { grant: get('sti-grant'), proof: get('dpop') ?? '' } : null
+    if (relay && !remote) {
+      const problem = { type: 'tag:ivanm.dev,2026:stand-in:refusal:consumer-proof', title: 'consumer proof', status: 401, detail: 'this swap point is a relay: send STI-Grant and DPoP' }
+      return send(401, { 'content-type': 'application/problem+json', 'sti-refusal': 'consumer-proof', 'www-authenticate': 'DPoP algs="ES256"' }, JSON.stringify(problem))
+    }
+    const d = await gate.decide({ method: req.method, host: m[1], path: m[2] ?? '/', headers: headers.filter(([h]) => h.toLowerCase() !== 'dpop'), body, reason: reason(get('sti-reason')), remote, upgrade })
+    if (d.refuse) {
+      const extra = d.refuse.status === 401 ? { 'www-authenticate': 'DPoP algs="ES256"' } : d.refuse.status === 429 ? { 'retry-after': '60' } : {}
+      return send(d.refuse.status, { 'content-type': 'application/problem+json', 'sti-refusal': d.refuse.code, ...extra }, JSON.stringify(d.refuse.problem))
+    }
+
+    let fwd
+    try { fwd = await gate.prepare(d.forward) } catch {
+      const { refuse } = refusal('upstream', 'the token endpoint gave no token for this key; nothing went to the upstream')
+      return send(502, { 'content-type': 'application/problem+json', 'sti-refusal': 'upstream' }, JSON.stringify(refuse.problem))
+    }
+    let up
+    try { up = await sendUpstream(fwd, { method: req.method, body, dial }) } catch {
+      const { refuse } = refusal('upstream', 'the upstream did not answer; the receipt says the request was sent')
+      return send(502, { 'content-type': 'application/problem+json', 'sti-refusal': 'upstream' }, JSON.stringify(refuse.problem))
+    }
+    const seen = {}
+    const out = responseHeaders(gate, up, d.forward.name, seen)
+    // Streamed through the scrub: nothing is buffered beyond the held-back tail. If a value turns up readable before
+    // any of the body went out, the body is withheld (STI-Notice: body-withheld); after, the stream is cut where it
+    // stands, and nothing that went out held a form.
+    // Read as bytes (section 7.5): one character per byte, so the body leaves exactly as it came, apart from the forms.
+    const stream = new StreamScrub(gate.scrubber.forBytes())
+    // A key's withheld fields are cut after the scrub, from what it releases (section 7.5).
+    const fields = d.forward.fields?.length ? new FieldCut(d.forward.fields) : null
+    const pass = t => fields ? fields.push(t) : t
+    const write = t => { if (!res.headersSent) res.writeHead(up.status, out); if (t) res.write(Buffer.from(t, 'latin1')) }
+    try {
+      // The scrub reads bytes as fetch decoded them. A coding it does not decode (zstd, a list, a second header, a
+      // name it does not know) leaves the value compressed where no form matches: withheld (7.5).
+      if (undecoded(up)) { stream.seen.withheld = true; throw new Error('a body in a coding the scrub cannot read') }
+      if (up.body) for await (const chunk of up.body) { const t = pass(stream.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1'))); if (t) write(t) }
+      const last = pass(stream.end()) + (fields ? fields.end() : '')
+      write(last)
+      res.end()
+    } catch {
+      if (res.headersSent) res.destroy()
+      else {
+        res.writeHead(up.status, { ...out, 'sti-notice': [out['sti-notice'], 'body-withheld'].filter(Boolean).join(', '), 'content-length': '0' })
+        res.end()
+      }
+    } finally {
+      noticeOf(gate, d.forward, { ...seen, ...stream.seen, ...(fields?.seen.credential ? { credential: true } : {}) })
+    }
+  })
+  // An upgrade (WebSocket, h2c) would turn the connection into a stream no rule or scrub sees into, and CONNECT a
+  // tunnel. node:http hands both here, not to the request handler (a bare `Upgrade` header without `Connection:
+  // upgrade` reaches the handler above). Each is decided like any other request (a receipt, then bad-request), and
+  // the connection closes.
+  const refuseRaw = (what, upgrade) => async (req, socket) => {
+    socket.on('error', () => {})
+    if (!relay && !LOOPBACK.has(socket.remoteAddress)) return socket.destroy()
+    const m = req.url.match(/^\/([^/?#]+)(\/.*)?$/)
+    if (!m) return socket.end('HTTP/1.1 404 Not Found\r\ncontent-type: text/plain\r\ncontent-length: 23\r\nconnection: close\r\n\r\nroute is /<host>/<path>')
+    const remote = req.headers['sti-grant'] ? { grant: req.headers['sti-grant'], proof: req.headers.dpop ?? '' } : relay ? { grant: '', proof: '' } : null
+    const d = await gate.decide({ method: upgrade ? req.method : 'CONNECT', host: m[1], path: m[2] ?? '/', headers: [], body: Buffer.alloc(0), remote, ...(upgrade ? { upgrade } : {}) })
+    const problem = JSON.stringify(d.refuse?.problem ?? refusal('bad-request', `${what} is not forwarded`).refuse.problem)
+    const status = d.refuse?.status ?? 400
+    socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\ncontent-type: application/problem+json\r\nsti-refusal: ${d.refuse?.code ?? 'bad-request'}\r\ncontent-length: ${Buffer.byteLength(problem)}\r\nconnection: close\r\n\r\n${problem}`)
+  }
+  server.on('upgrade', refuseRaw('an upgrade', true))
+  server.on('connect', refuseRaw('CONNECT', false))
+  return new Promise(r => server.listen(port, '127.0.0.1', () => r(server)))
+}

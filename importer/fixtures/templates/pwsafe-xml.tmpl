@@ -1,0 +1,13 @@
+#! fixture pwsafe-xml (made-up values are filled in at run time)
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<passwordsafe delimiter="[~]" Database="fixture.psafe3">
+ <entry id="1">
+  <group>Work.Dev</group>
+  <title>{{t1:word}}</title>
+  <username>{{u1:user}}</username>
+  <email>{{e1:email}}</email>
+  <password>{{p1:password-esc:20|xml}}</password>
+  <url>https://{{h1:host}}</url>
+  <notes>First[~]{{n1:word}}</notes>
+ </entry>
+</passwordsafe>

@@ -1,0 +1,5 @@
+Пример,https://a.example.test,gen@example.test,fixture-gen-pw-3
+Bank,https://b.example.test,other@example.test,fixture-gen-pw-4
+"Quoted, title",https://c.example.test,third@example.test,"fixture-gen-pw-5"
+Dup,https://dup.example.test,dup@example.test,fixture-gen-pw-6
+Dup,https://dup.example.test,dup@example.test,fixture-gen-pw-6

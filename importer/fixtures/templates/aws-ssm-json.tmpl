@@ -1,0 +1,5 @@
+#! fixture aws-ssm-json (made-up values are filled in at run time)
+{"Parameters": [
+  {"Name": "/fixture/prod/SLACK_BOT_TOKEN", "Type": "SecureString", "Value": "{{k1:shape:slack token@xoxb-}}", "Version": 1, "LastModifiedDate": "2026-01-01T00:00:00.000000+00:00", "ARN": "arn:aws:ssm:eu-central-1:000000000000:parameter/fixture/prod/SLACK_BOT_TOKEN", "DataType": "text"},
+  {"Name": "/fixture/prod/DB_PASSWORD", "Type": "SecureString", "Value": "{{p1:random:24}}", "Version": 2, "DataType": "text"}
+]}

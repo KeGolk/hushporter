@@ -1,0 +1,32 @@
+#!/bin/bash
+# Interrupt check for scripts/bench/run: SIGINT while two of the run's own gates are up must leave no process of the
+# run behind. Usage: scripts/bench/trapcheck [REPO] (default: this checkout). Takes a few minutes (the bench runs up
+# to its third gate). Control: the check waits until two gates whose --state lies in the run's hp-bench folder are
+# running, and fails if it never sees them. Run it against the old script too: before the 2026-10-29 fix it left a gate.
+set -u
+repo=${1:-"$(cd "$(dirname "$0")/../.." && pwd)"}
+cd "$repo" || exit 2
+out=$(mktemp "${TMPDIR:-/tmp}/hp-trapcheck.XXXXXX")
+# A background job of a non-interactive bash starts with SIGINT ignored, and bash cannot trap a signal ignored on
+# entry, so the INT below would test nothing: start the script through exec with SIGINT back at its default.
+/usr/bin/python3 -I -c 'import os,signal; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash", "scripts/bench/run"])' > "$out" 2>&1 &
+S=$!
+all=""
+for _ in $(seq 1200); do
+  all=$(ps -axo command= | awk '/hp-bench\./ && /hushporter-gate serve/ { for (i=1;i<=NF;i++) if ($i=="--state") print $(i+1) }')
+  [ "$(printf '%s' "$all" | grep -c .)" -ge 2 ] && break
+  all=""
+  kill -0 $S 2>/dev/null || break
+  sleep 1
+done
+if [ -z "$all" ]; then echo "CONTROL FAIL: two gates of this run were never seen (bench output: $out)"; kill -INT $S 2>/dev/null; wait $S; exit 1; fi
+dir=$(dirname "$(printf '%s\n' "$all" | head -1)")
+echo "control: two gates of this run are running: $(printf '%s ' $all)"
+kill -INT $S
+wait $S; echo "bench exit $? (130: the INT trap ran; 0: the interrupt was ignored and the bench ran to the end)"
+sleep 3
+left=$(ps -axo pid=,command= | grep -F -- "$dir" | grep -v grep)
+rm -f "$out"
+if [ -z "$left" ]; then echo "TRAPCHECK PASS: no process of this run is left"; exit 0; fi
+echo "TRAPCHECK FAIL: left running:"; echo "$left" | cut -c1-160
+exit 1

@@ -1,0 +1,6 @@
+: 1731264000:0;cd ~/Projects/site
+: 1731264010:0;curl -H "Authorization: Bearer {{t1:shape:github token}}" https://api.github.com/user
+: 1731264020:0;echo "Čvor ćao đak"
+: 1731264030:0;export DB_PASSWORD='{{t2:password-utf8:14}}'
+: 1731264040:0;OPENROUTER_API_KEY={{t3:shape:openrouter key}} node scripts/try.js
+: 1731264050:0;git status

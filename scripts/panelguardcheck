@@ -1,0 +1,53 @@
+#!/bin/bash
+# A test run never shows a real panel (2026-12-09: `unlock` under a throwaway state showed the real unlock sheet for ten
+# minutes). With a test folder set, the debug build refuses a panel or Touch ID sheet at once (exit 69, one line on
+# stderr) and puts nothing on screen. Lists the windows the process owns while it runs: counts only, never an image.
+# Controls, off screen: with HUSHPORTER_TEST_PANELS_OK=1 the same commands do reach the panel and the Touch ID sheet,
+# which HUSHPORTER_SNAPSHOT_CONFIRM turns into a picture and a marker file instead. Shows nothing, needs no vault item.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$here/native" && swift build -q) || exit 1
+B="$here/native/.build/debug/hushporter"
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+cat > "$t/windows.swift" <<'SWIFT'
+import CoreGraphics
+let pid = Int(CommandLine.arguments[1])!
+let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+print(list.filter { ($0[kCGWindowOwnerPID as String] as? Int) == pid }.count)
+SWIFT
+swiftc -O "$t/windows.swift" -o "$t/windows" || exit 1
+mkdir -p "$t/home/.local/state/hushporter" "$t/home/libexec/hushporter" "$t/state"
+fail=0
+# guarded NAME ARGS...: runs the command under the test folders; prints "rc most-windows seconds"
+guarded() {
+  local name=$1; shift
+  HUSHPORTER_TEST_STATE="$t/state" HUSHPORTER_TEST_HOME="$t/home" "$B" "$@" > "$t/$name.out" 2> "$t/$name.err" &
+  local pid=$! most=0 n i start=$SECONDS
+  for ((i = 0; i < 50; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    n=$("$t/windows" "$pid"); [ "$n" -gt "$most" ] && most=$n
+    sleep 0.1
+  done
+  if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid"; wait "$pid" 2>/dev/null; echo "124 $most $((SECONDS - start))"; return; fi
+  wait "$pid"; echo "$? $most $((SECONDS - start))"
+}
+check() {  # NAME WHAT ARGS...
+  local name=$1 what=$2; shift 2
+  read -r rc most secs < <(guarded "$name" "$@")
+  if [ "$rc" = 69 ] && [ "$most" = 0 ] && grep -q "refused to show $what" "$t/$name.err" && [ ! -s "$t/$name.out" ]; then
+    echo "ok   $name: refused at once (exit 69, no window, ${secs}s)"
+  else echo "FAIL $name: exit $rc, most windows $most, stderr: $(tr '\n' ' ' < "$t/$name.err")"; fail=1; fi
+}
+check unlock "the Touch ID sheet" unlock hours 12
+check uninstall "a panel" uninstall
+# Controls: opted in, the same commands reach the sheet and the panel (drawn off screen, answered no).
+mkdir -p "$t/snap-unlock" "$t/snap-uninstall"
+HUSHPORTER_TEST_PANELS_OK=1 HUSHPORTER_SNAPSHOT_CONFIRM="$t/snap-unlock" HUSHPORTER_TEST_STATE="$t/state" "$B" unlock > /dev/null 2>&1; rc=$?
+if [ -f "$t/snap-unlock/auth-reached" ] && [ "$rc" != 69 ]; then echo "ok   control: opted in, unlock reaches the Touch ID sheet (exit $rc)"
+else echo "FAIL control: unlock did not reach the sheet (exit $rc): the check cannot see the bug"; fail=1; fi
+HUSHPORTER_TEST_PANELS_OK=1 HUSHPORTER_SNAPSHOT_CONFIRM="$t/snap-uninstall" HUSHPORTER_TEST_STATE="$t/state" HUSHPORTER_TEST_HOME="$t/home" \
+  "$B" uninstall > /dev/null 2>&1; rc=$?
+if ls "$t/snap-uninstall"/confirm-*.png > /dev/null 2>&1 && [ "$rc" != 69 ]; then echo "ok   control: opted in, uninstall reaches its panel (exit $rc)"
+else echo "FAIL control: uninstall did not reach its panel (exit $rc)"; fail=1; fi
+[ -d "$t/home/.local/state/hushporter" ] || { echo "FAIL the answered-no uninstall removed the test state folder"; fail=1; }
+exit $fail

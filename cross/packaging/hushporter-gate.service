@@ -1,0 +1,24 @@
+# systemd user unit for Hushporter's Linux gate. Install the binary root-owned
+# (sudo install -o root -g root -m 0755 hushporter-gate /usr/local/libexec/hushporter/):
+# a gate binary the agent could replace would hand it every value.
+# Then: cp hushporter-gate.service ~/.config/systemd/user/ && systemctl --user enable --now hushporter-gate
+# The unit file itself is the user's; the binary refuses a vault it cannot open and asks for the password in pinentry.
+[Unit]
+Description=Hushporter gate (Stand-in swap point)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/libexec/hushporter/hushporter-gate serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target

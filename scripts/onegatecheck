@@ -1,0 +1,59 @@
+#!/bin/bash
+# One gate per state folder (2026-12-01): the manifest, the env file and the chained receipt log are shared, so a
+# second gate on the same folder must refuse to start, with a message naming the running one, and leave the first
+# one's files and serving alone. The decider is an flock on gate.lock, not a port: starts at the same instant have one
+# winner, and a crashed gate or a stale manifest naming a port some other program now uses never blocks a start.
+# Debug gates with planted test keys on temp folders; no vault item, no panel.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$here/egress" && swift build -q --product hushporter-gate) || exit 1
+G="$here/egress/.build/debug/hushporter-gate"
+t=$(mktemp -d); pids=; lp=; trap 'kill $a $b $pids $lp 2>/dev/null; wait $a $b $pids $lp 2>/dev/null; rm -rf "$t"' EXIT
+umask 077
+b=
+start() { # OUT [STATE]: a gate on a state folder (default the shared one) with a fresh planted key
+  printf '{"name":"ONEGATE","value":"%s","hosts":["api.example.test"]}\n{"receipts":{"key_hex":"%s"}}\n' "$(openssl rand -hex 20)" "$(openssl rand -hex 32)" |
+    "$G" serve --port 0 --receipt-head-lines --state "${2:-$t/state}" > "$1" 2>&1 &
+}
+start "$t/a.out"; a=$!
+for _ in $(seq 100); do grep -q 'listening on' "$t/a.out" && break; sleep 0.1; done
+before=$(shasum "$t/state/manifest.json" | cut -d' ' -f1)
+start "$t/b.out"; b=$!
+for _ in $(seq 50); do kill -0 $b 2>/dev/null || break; grep -q 'listening on' "$t/b.out" && break; sleep 0.1; done
+fail=0
+if kill -0 $b 2>/dev/null; then echo "FAIL a second gate started on the same state folder: $(head -1 "$t/b.out")"; fail=1
+else wait $b; rc=$?; grep -q 'already runs' "$t/b.out" && [ $rc != 0 ] && echo "ok   a second gate refuses: $(head -1 "$t/b.out" | cut -c1-140)" || { echo "FAIL the second gate ended without the refusal (exit $rc): $(head -1 "$t/b.out")"; fail=1; }; fi
+after=$(shasum "$t/state/manifest.json" | cut -d' ' -f1)
+[ "$before" = "$after" ] && kill -0 $a 2>/dev/null && echo "ok   the first gate's manifest is untouched and it still runs" || { echo "FAIL the first gate's manifest changed or it stopped"; fail=1; }
+# 1) Starts at the same instant: exactly one wins, the rest refuse, the manifest is the winner's and written once.
+n=6; for i in $(seq $n); do start "$t/s$i.out" "$t/race"; pids="$pids $!"; done
+sleep 4
+win=0; ref=0
+for i in $(seq $n); do
+  if grep -q 'listening on' "$t/s$i.out"; then win=$((win+1)); elif grep -q 'already runs' "$t/s$i.out"; then ref=$((ref+1)); fi
+done
+[ $win = 1 ] && [ $ref = $((n-1)) ] && echo "ok   $n simultaneous starts: 1 winner, $ref refused" || { echo "FAIL simultaneous starts: $win won, $ref refused of $n"; fail=1; }
+[ -f "$t/race/manifest.json" ] && [ "$(grep -o '"port"' "$t/race/manifest.json" | wc -l | tr -d ' ')" = 1 ] && echo "ok   one manifest, written by the winner" || { echo "FAIL race manifest missing or odd"; fail=1; }
+for p in $pids; do kill $p 2>/dev/null; done; wait $pids 2>/dev/null; pids=
+
+# 2) A stale manifest naming a port where another program listens, no gate running: the start succeeds.
+python3 -c 'import socket,time
+s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(4); print(s.getsockname()[1],flush=True); time.sleep(120)' > "$t/lp.out" &
+lp=$!
+for _ in $(seq 50); do [ -s "$t/lp.out" ] && break; sleep 0.1; done
+mkdir -p "$t/stale"; chmod 700 "$t/stale"
+printf '{"port":%s,"keys":[{"name":"DEAD_GATE_KEY"}]}' "$(cat "$t/lp.out")" > "$t/stale/manifest.json"
+start "$t/c.out" "$t/stale"; c=$!; pids="$c"
+for _ in $(seq 100); do grep -q 'listening on' "$t/c.out" && break; kill -0 $c 2>/dev/null || break; sleep 0.1; done
+grep -q 'listening on' "$t/c.out" && ! grep -q DEAD_GATE_KEY "$t/stale/manifest.json" && echo "ok   a stale manifest plus a foreign listener does not block a start" || { echo "FAIL stale manifest blocked the start: $(head -1 "$t/c.out")"; fail=1; }
+kill $c 2>/dev/null; wait $c 2>/dev/null; pids=
+
+# 3) A gate killed hard drops the lock with it: the next start on the same folder works.
+start "$t/d.out" "$t/crash"; d=$!; pids="$d"
+for _ in $(seq 100); do grep -q 'listening on' "$t/d.out" && break; sleep 0.1; done
+kill -9 $d; wait $d 2>/dev/null
+start "$t/e.out" "$t/crash"; e=$!; pids="$e"
+for _ in $(seq 100); do grep -q 'listening on' "$t/e.out" && break; kill -0 $e 2>/dev/null || break; sleep 0.1; done
+grep -q 'listening on' "$t/e.out" && echo "ok   a crashed gate does not block the next start" || { echo "FAIL start after a crash: $(head -1 "$t/e.out")"; fail=1; }
+[ $fail = 0 ] && echo "ONEGATECHECK PASS" || echo "ONEGATECHECK FAIL"
+exit $fail

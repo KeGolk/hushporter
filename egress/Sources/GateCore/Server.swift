@@ -1,0 +1,807 @@
+import VaultCore
+import Foundation
+import os
+import Network
+
+/// Base-URL mode: the agent calls http://127.0.0.1:PORT/<host>/<path>; the gate forwards to https://<host>/<path>.
+/// No TLS interception, no CA. One request per connection (Connection: close).
+public final class Server: @unchecked Sendable {
+    let gate: Gate
+    let listener: NWListener
+    let relay: [RelayConsumer]?
+    let dpop = DPoP()
+    let audit: Audit
+    let queue = DispatchQueue(label: "gate", attributes: .concurrent)
+    /// Test builds only: send upstream traffic to a local plain-HTTP server. Compiled out of release builds, so
+    /// nothing at runtime (env, flags, files) can point the gate's upstream anywhere but https://<bound host>.
+    public var testUpstream: String?
+    /// Test builds only, like testUpstream: the conformance harness's `clock` route (Stand-in 11.1). Release builds
+    /// decide on the Mac's clock whatever this holds.
+    public var testClock: (@Sendable () -> Date)?
+    /// S2: executable run as `notify SUMMARY` when a request needs approval, with the link on its stdin (H3: argv is
+    /// readable by every process with `ps`, and the link approves); URL base the phone can reach.
+    public var notifyCommand: String?
+    /// Item 2a (2026-11-24): the vault is locked on the Mac. The broker that started this gate watches the vault's
+    /// unlock window and the screen, and says so with SIGUSR1 (locked) and SIGUSR2 (unlocked). While locked, every
+    /// request for a key is refused (`locked`, 423); after the unlock the gate serves again, with no restart.
+    public var locked: Bool {
+        get { lockedState.withLock { $0 } }
+        set { lockedState.withLock { $0 = newValue } }
+    }
+    private let lockedState = OSAllocatedUnfairLock(initialState: false)
+
+    /// Starts the notify command: the summary in argv, the link as one line on stdin, never in argv or env.
+    public static func notify(_ cmd: String, summary: String, link: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: cmd)
+        p.arguments = [summary]
+        let pipe = Pipe()
+        p.standardInput = pipe; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        let w = pipe.fileHandleForWriting.fileDescriptor
+        _ = fcntl(w, F_SETNOSIGPIPE, 1)   // a script that exits without reading must not take the gate down
+        guard (try? p.run()) != nil else { return }
+        let line = Array((link + "\n").utf8)
+        _ = line.withUnsafeBytes { Darwin.write(w, $0.baseAddress, $0.count) }
+        try? pipe.fileHandleForWriting.close()
+    }
+    public var approveBase: String?
+    public let approvals = Approvals()
+    /// Stand-in 8: where held requests' cards go (the approver's URL); nil for the notification link of S2.
+    public var approver: CardApprover?
+    public private(set) var port: Int = 0
+    var minters: [String: Minter] = [:]
+    /// S11: where rotated refresh tokens go (the broker's pipe); see Minter.onRotate.
+    public func onRotate(_ f: @escaping (String, String) -> Void) { for m in minters.values { m.onRotate = f } }
+    /// S28: when set, a loopback connection is served only if the process behind it descends from one of these programs.
+    public var allowedPeers: [String]?
+    /// S4: set to enable CONNECT interception (loopback only).
+    public var authority: Authority?
+    /// S9: a 401 or 403 for a key also goes to the shared audit, where the menu bar app shows it. Test runs turn it off.
+    public var reportRejections = true
+    /// Pass step 2: told the consumer of every refusal, after its receipt (the broker counts three for a use pass).
+    public var onRefuse: ((String) -> Void)?
+    /// Stand-in 9: the receipt log, when there is one (set with `use(receipts:)`).
+    public private(set) var receipts: Receipts?
+
+    /// Takes the receipt log: values are scrubbed out of its strings, and (SPEC 9, `Receipts.quotasOutliveARun`) each
+    /// key's quota starts from what its forward lines already spent. Before `start`.
+    public func use(receipts r: Receipts) {
+        r.clean = { [gate] in gate.scrubValues($0) }
+        if Receipts.quotasOutliveARun { gate.restoreQuotas(r.forwards) }
+        receipts = r
+    }
+
+    /// The receipt for one decision: its `n`, -1 with no log, nil when the line could not be written.
+    @discardableResult
+    func receipt(_ raw: HTTP.Raw, host: String, path: String, consumer: String, name: String?, code: String?, bodyHandles: Int = 0,
+                 approved: String? = nil, approval: String? = nil, pass: String? = nil) -> Int? {
+        guard let receipts else { return -1 }
+        var f: [(String, Any)] = [("method", raw.method), ("host", host), ("path", path), ("consumer", consumer)]
+        if let name { f.append(("name", name)) }
+        f.append(("decision", code == nil ? "forward" : "refuse"))
+        if let code { f.append(("code", code)) }
+        f += [("exposure", "E0"), ("body_sha256", VaultCore.Audit.sha256(raw.body))]
+        if code == nil, bodyHandles > 0 { f.append(("body_handles", bodyHandles)) }
+        // Stand-in 9: the digest a person approved, and the signed approval when one was given.
+        if let approved { f.append(("approved", approved)) }
+        if let approval { f.append(("approval", approval)) }
+        // SPEC 9: the use pass that gave the approval (pass step 2).
+        if let pass { f.append(("pass", pass)) }
+        return receipts.write(f)
+    }
+
+    /// Stand-in 9: the line after a response the scrub had to deal with. Not a decision: it counts against no limit.
+    /// `name` is the forward's key, null for a request without a handle.
+    func notice(of n: Int, name: String?, value: Bool, credential: Bool, withheld: Bool) {
+        var notices: [String] = []
+        if value { notices.append("value-reflected") }
+        if credential { notices.append("credential-withheld") }
+        if withheld { notices.append("body-withheld") }
+        guard !notices.isEmpty, let receipts else { return }
+        receipts.write([("decision", "notice"), ("of", n), ("name", name.map { $0 as Any } ?? NSNull()), ("notices", notices)])
+    }
+
+    /// A refusal once the target is read: its receipt first, then the answer.
+    func refuse(_ c: NWConnection, _ raw: HTTP.Raw, host: String, path: String, consumer: String, name: String? = nil,
+                _ status: Int, _ reason: String, code: String? = nil, retryAfter: Int? = nil) {
+        let code = code ?? Server.defaultCode(status)
+        receipt(raw, host: host, path: path, consumer: consumer, name: name, code: code)
+        onRefuse?(consumer)
+        reply(c, status, reason, code: code, retryAfter: retryAfter)
+    }
+    let lock = NSLock()
+    var tlsPorts: [String: Int] = [:]
+    var tlsListeners: [NWListener] = []
+
+    public init(gate: Gate, host: String, port: Int, relay: [RelayConsumer]?, audit: Audit) throws {
+        guard relay != nil || host == "127.0.0.1" || host == "::1" else {
+            throw GateError.badIntake("a non-loopback listen address needs --relay-token-file")
+        }
+        self.gate = gate
+        self.relay = relay
+        self.audit = audit
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: .init(host), port: .init(integerLiteral: UInt16(port)))
+        params.allowLocalEndpointReuse = true
+        listener = try NWListener(using: params)
+        for g in gate.grants.values where g.processor != nil {
+            minters[g.name] = Minter(grant: g) { [weak self] r in
+                var r = r
+                #if DEBUG
+                // The conformance harness sends token requests to its upstream too: https://H/P goes to {upstream}/H/P.
+                if let t = self?.testUpstream, let u = r.url, let h = u.host,
+                   let to = URL(string: t.replacingOccurrences(of: "{host}", with: h) + u.path(percentEncoded: true) + (u.query(percentEncoded: true).map { "?" + $0 } ?? "")) { r.url = to }
+                #endif
+                let (d, resp) = try await Server.minterSession.data(for: r)
+                return ((resp as? HTTPURLResponse)?.statusCode ?? 0, d)
+            }
+        }
+    }
+
+    /// Token endpoints get the client secret: no proxy, no cookies, no redirects, system anchors only (Stand-in 7.7).
+    static let minterSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.httpShouldSetCookies = false
+        cfg.urlCache = nil
+        // Stand-in 5.2: a token request fails after 15 seconds.
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 15
+        return URLSession(configuration: cfg, delegate: SystemTrustNoRedirect(), delegateQueue: nil)
+    }()
+
+    /// SIGTERM (Stand-in C30): no new connections; requests already in flight finish in the caller's grace.
+    public func stop() { listener.cancel() }
+
+    public func start() async throws -> Int {
+        let ready = AsyncStream<Int>.makeStream()
+        listener.stateUpdateHandler = { [listener] s in
+            switch s {
+            case .ready: ready.continuation.yield(Int(listener.port?.rawValue ?? 0)); ready.continuation.finish()
+            case .failed: ready.continuation.yield(-1); ready.continuation.finish()
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] c in self?.accept(c) }
+        listener.start(queue: queue)
+        for await p in ready.stream {
+            guard p > 0 else { throw GateError.badIntake("cannot listen") }
+            port = p
+            return p
+        }
+        throw GateError.badIntake("cannot listen")
+    }
+
+    func accept(_ c: NWConnection) {
+        c.start(queue: queue)
+        if let peers = allowedPeers, case .hostPort(let h, let p) = c.endpoint, "\(h)".hasPrefix("127.") || "\(h)" == "::1" {
+            // Every process holding the connection must pass (a shared socket is fail closed).
+            let (ok, found) = Peer.check(clientPort: p.rawValue, gatePort: UInt16(port), programs: peers)
+            guard let who = found else {
+                audit.write("-", "-", "-", nil, 403, "peer unknown")
+                return reply(c, 403, "the process behind this connection could not be identified")
+            }
+            guard ok else {
+                audit.write("-", "-", "-", nil, 403, "peer \(who)")
+                return reply(c, 403, "\(who) is not allowed to use the gate (allowed: \(peers.joined(separator: ", ")) and what they start)")
+            }
+        }
+        read(c, Data())
+    }
+
+    /// P6: the request so far, in one box: a Data passed down each receive was copied whole on every chunk, so a
+    /// 16 MB upload cost about 16 MB times its chunk count in copies.
+    final class Received { var data = Data() }
+
+    func read(_ c: NWConnection, _ buf: Data, fixedHost: String? = nil) {
+        let box = Received()
+        box.data = buf
+        read(c, box, fixedHost: fixedHost)
+    }
+
+    /// Stand-in 6 and C23: the largest request body the gate takes, in bytes, as the manifest's `max_body` says. The
+    /// body is read whole before the decision (its hash goes in a proof and a receipt), so this bounds what one request
+    /// can make the gate hold. The head has a bound of its own.
+    public static let maxBody = 16 * 1024 * 1024
+    static let maxHead = 64 * 1024
+
+    func read(_ c: NWConnection, _ box: Received, fixedHost: String? = nil) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, done, err in
+            if let data { box.data.append(data) }
+            // The body alone is measured, and refused from its Content-Length before any of it is read: the cap
+            // counted the head too (a body of exactly max_body was refused) and waited for 16 MiB first.
+            switch HTTP.declaredBody(box.data) {
+            case .some(let n) where n > Server.maxBody:
+                return reply(c, 413, "the body is \(n) bytes; the gate takes at most \(Server.maxBody) (max_body in the manifest)", drain: true)
+            case .none where box.data.count > Server.maxHead: return reply(c, 431, "request head too large", code: "bad-request")
+            default: break
+            }
+            if box.data.count > Server.maxHead + Server.maxBody { return reply(c, 413, "request too large") }
+            switch HTTP.parse(box.data) {
+            case .incomplete: break
+            case .bad(let status, let why): return reply(c, status, why)
+            case .request(let r): return handle(c, r, fixedHost: fixedHost)
+            }
+            if done || err != nil { c.cancel(); return }
+            read(c, box, fixedHost: fixedHost)
+        }
+    }
+
+    /// Stand-in 7.6: a refusal is a status, `STI-Refusal: CODE` and an RFC 9457 problem body; a 401 adds
+    /// WWW-Authenticate, a 429 Retry-After. `detail` is the gate's own reason, which never holds a value.
+    func reply(_ c: NWConnection, _ status: Int, _ reason: String, code: String? = nil, retryAfter: Int? = nil, drain: Bool = false) {
+        let code = code ?? Server.defaultCode(status)
+        let problem: [String: Any] = ["type": "tag:ivanm.dev,2026:stand-in:refusal:\(code)", "title": code.replacingOccurrences(of: "-", with: " "),
+                                      "status": status, "detail": reason]
+        let body = ((try? JSONSerialization.data(withJSONObject: problem, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()) + Data("\n".utf8)
+        var head = "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\nContent-Type: application/problem+json\r\nSTI-Refusal: \(code)\r\n"
+        if status == 401 { head += "WWW-Authenticate: DPoP algs=\"ES256\"\r\n" }
+        if status == 429, let retryAfter { head += "Retry-After: \(retryAfter)\r\n" }
+        head += "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        // drain: a refusal sent while the client is still uploading (413 from Content-Length). Closing at once can reset
+        // the connection before the client reads the answer (C23 failed so under load): what still arrives is read
+        // and dropped, for at most 2 s, then the connection closes.
+        c.send(content: Data(head.utf8) + body, completion: .contentProcessed { [queue] _ in
+            guard drain else { return c.cancel() }
+            let until = Date().addingTimeInterval(2)
+            func discard() {
+                c.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { _, _, done, err in
+                    if done || err != nil || Date() > until { c.cancel() } else { discard() }
+                }
+            }
+            discard()
+            queue.asyncAfter(deadline: .now() + 2.1) { c.cancel() }
+        })
+    }
+
+    /// The code for a refusal made outside Gate.decide, by status.
+    static func defaultCode(_ status: Int) -> String {
+        switch status {
+        case 400, 405: "bad-request"
+        case 401: "consumer-proof"
+        case 413: "too-large"
+        case 415: "encoded-body"
+        case 429: "rate-limited"
+        case 502: "upstream"
+        case 503: "audit-failed"
+        default: "out-of-scope"
+        }
+    }
+
+    /// Stand-in 6: the manifest, to the gate's loopback peers. A relay gives it only to a grant holder with a proof
+    /// (not built yet), so for now it answers 401 there: the names, hosts and limits of a relay's keys are not public.
+    func standInManifest(_ c: NWConnection, _ raw: HTTP.Raw) {
+        guard relay == nil else { return reply(c, 401, "the relay's manifest needs a grant and a proof", code: "consumer-proof") }
+        guard raw.method == "GET", raw.body.isEmpty else { return reply(c, 400, "GET the manifest, with no body", code: "bad-request") }
+        let body = gate.standInManifest(audience: approveBase ?? "http://127.0.0.1:\(port)", maxBody: Server.maxBody, receiptJWK: receipts?.publicJWK)
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        c.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in c.cancel() })
+    }
+
+    func handle(_ c: NWConnection, _ raw: HTTP.Raw, fixedHost: String? = nil) {
+        var raw = raw
+        if let h = fixedHost {
+            // Inside an intercepted tunnel: origin-form target, host fixed by the CONNECT that opened it.
+            guard raw.target.hasPrefix("/") else { return reply(c, 400, "bad target") }
+            raw.target = "/\(h)\(raw.target)"
+        } else {
+            if raw.method == "CONNECT" { return connect(c, raw) }
+            if raw.target.hasPrefix("/_hushporter/approve/") { return approvalPage(c, raw) }
+            if raw.target == "/.well-known/stand-in" { return standInManifest(c, raw) }
+        }
+        // Route: /<host>/<rest>
+        let parts = raw.target.dropFirst().split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard raw.target.hasPrefix("/"), let first = parts.first, !first.isEmpty else { return reply(c, 400, "use /<host>/<path>") }
+        let host = String(first)
+        let path = "/" + (parts.count > 1 ? String(parts[1]) : "")
+        if locked {
+            return refuse(c, raw, host: host, path: path, consumer: "local", 423,
+                          "the vault is locked on the Mac: unlock it there, then try again", code: "locked")
+        }
+        var headers = raw.headers
+        // Stand-in 9: who sent it, as far as is known yet; Gate.decide names the agent once a grant verifies.
+        var who = relay != nil || gate.remote?.relay == true || headers.contains { $0.0.lowercased() == "sti-grant" } ? "remote" : "local"
+        var consumer: RelayConsumer?
+        if let list = relay, fixedHost == nil {
+            let given = headers.first { $0.0.caseInsensitiveCompare("X-Hushporter-Relay") == .orderedSame }?.1 ?? ""
+            guard let match = RelayConsumer.match(given, in: list) else {
+                audit.write(raw.method, host, path, nil, 401, "relay token missing or wrong")
+                return refuse(c, raw, host: host, path: path, consumer: who, 401, "relay token missing or wrong")
+            }
+            if let jkt = match.dpop {
+                let proof = headers.first { $0.0.caseInsensitiveCompare("DPoP") == .orderedSame }?.1 ?? ""
+                if let why = dpop.check(proof, jkt: jkt, method: raw.method, path: raw.target, accessToken: given) {
+                    audit.write(raw.method, host, path, nil, 401, "relay \(match.name): \(why)")
+                    return refuse(c, raw, host: host, path: path, consumer: "remote", 401, why)
+                }
+                headers.removeAll { $0.0.caseInsensitiveCompare("DPoP") == .orderedSame }   // ours, not the upstream's
+            }
+            consumer = match
+        }
+        // C33: checked before the hop-by-hop headers below are dropped, since dropping them would hide the ask.
+        if Gate.wantsUpgrade(headers) {
+            audit.write(raw.method, host, path, nil, 400, "asks to upgrade the connection")
+            return refuse(c, raw, host: host, path: path, consumer: who, 400, "a request that asks to upgrade the connection (WebSocket, h2c) is not forwarded", code: "bad-request")
+        }
+        // S19: what the agent says the request is for, shown on the approval card as "agent says" and logged; never sent.
+        // Stand-in 8: STI-Reason is percent-encoded UTF-8, cleaned for the card (AgentSays); X-Hushporter-Reason is the
+        // older plain form.
+        let says = headers.first { $0.0.caseInsensitiveCompare("STI-Reason") == .orderedSame }.flatMap { AgentSays.decodeCounting($0.1) }
+        let reason = says.map { String(Display.safe($0.text).prefix(200)) } ?? headers.first { $0.0.caseInsensitiveCompare("X-Hushporter-Reason") == .orderedSame }
+            .map { String(Display.safe($0.1).prefix(200)) }
+        // Proxy-Authorization reaches Gate.decide (a handle in it is refused) and is dropped from every forward there.
+        // C45: Trailer, Expect and every header a Connection header names go too (Gate.forThisHop), so the decision reads
+        // the request as it is sent on.
+        let ours: Set<String> = ["x-hushporter-relay", "x-hushporter-reason", "sti-reason"]
+        headers = Gate.forThisHop(headers).filter { !ours.contains($0.0.lowercased()) }
+        let req = Request(method: raw.method, host: host, path: path, headers: headers, body: raw.body)
+        // S27: resolve a bound host before the gate decides, so a refused address uses up no rate or quota.
+        var checkAddress = true
+        #if DEBUG
+        if testUpstream != nil { checkAddress = false }
+        #endif
+        if checkAddress, let normal = HostName.normalize(host), gate.grants.values.contains(where: { $0.hosts.contains(normal) }),
+           let why = AddressGuard.refusal(host: normal) {
+            audit.write(raw.method, normal, path, nil, 403, "address")
+            return refuse(c, raw, host: host, path: path, consumer: who, 403, why)
+        }
+        var now = Date()
+        #if DEBUG
+        if let c = testClock { now = c() }
+        #endif
+        // A query site changes the target (the value in its parameter): `sendPath` goes upstream, while every log line
+        // and approval card keeps `path`, which holds the handle (masked in the log), never the value.
+        let initial = gate.decide(req, now: now, consumer: &who)
+        if relay != nil, who == "local" { who = "remote" }
+        // Stand-in 8: a request that needs a person waits here; nothing was charged for it. Approved, it is decided
+        // again (every limit checked and charged then) and goes on as any other.
+        if case .refuse(_, let name, Gate.heldCode, _) = initial {
+            let held = who
+            Task {
+                let r = await hold(raw: raw, host: host, path: path, name: name, consumer: held, says: says, reason: reason, now: now)
+                if let code = r.code {
+                    audit.write(raw.method, host, path, name, 403, "not approved: \(r.why)")
+                    return refuse(c, raw, host: host, path: path, consumer: held, name: name, 403, r.why, code: code)
+                }
+                var again = req
+                again.approved = true
+                var later = Date()
+                #if DEBUG
+                if let c = testClock { later = c() }
+                #endif
+                var who2 = held
+                let d = gate.decide(again, now: later, consumer: &who2)
+                if relay != nil, who2 == "local" { who2 = "remote" }
+                proceed(d, who: who2, approved: r.digest, approval: r.jws, pass: r.pass)
+            }
+            return
+        }
+        proceed(initial, who: who, approved: nil, approval: nil, pass: nil)
+
+        func proceed(_ decided: Decision, who: String, approved: String?, approval: String?, pass: String?) {
+        var decision = decided
+        var sendPath = path
+        if case .forwardTo(let p, let o, let g) = decision { sendPath = p; decision = .forward(headers: o, grant: g) }
+            switch decision {
+            case .forwardTo: return reply(c, 500, "unreachable")
+            case .refuse(let status, let why, let code, let retryAfter):
+                audit.write(raw.method, host, path, nil, status, why)
+                refuse(c, raw, host: host, path: path, consumer: who, status, why, code: code, retryAfter: retryAfter)
+            case .forward(let out, let grant):
+                guard let normal = HostName.normalize(host) else { return refuse(c, raw, host: host, path: path, consumer: who, 400, "bad host", code: "bad-host") }
+                // L7: through the relay the gate swaps keys, nothing else; a request without one is not the relay's to send.
+                if consumer != nil, grant == nil {
+                    audit.write(raw.method, normal, path, nil, 403, "relay request without a key")
+                    return refuse(c, raw, host: host, path: path, consumer: who, 403, "relay requests must use a key")
+                }
+                // S15: a consumer's own limits narrow what the gate allows; they never widen it.
+                if let rc = consumer, let why = rc.refusal(grant: grant, host: normal) {
+                    audit.write(raw.method, normal, path, grant, 403, why)
+                    return refuse(c, raw, host: host, path: path, consumer: who, name: grant, 403, why)
+                }
+                var base = "https://\(normal)"
+                #if DEBUG
+                // The conformance harness routes https://H to {upstream}/H: "{host}" in the test upstream becomes the host.
+                if let t = testUpstream { base = t.replacingOccurrences(of: "{host}", with: normal) }
+                #endif
+                guard let url = URL(string: base + sendPath) else { return refuse(c, raw, host: host, path: path, consumer: who, name: grant, 400, "bad path") }
+                // G4: refuse if building the URL changed the host or the path the gate just checked.
+                var expectHost = normal, expectPath = sendPath
+                #if DEBUG
+                if let t = testUpstream, let tu = URL(string: t.replacingOccurrences(of: "{host}", with: normal)), let h = tu.host {
+                    expectHost = h; expectPath = tu.path(percentEncoded: true) + sendPath
+                }
+                #endif
+                guard Gate.forwardsAsChecked(url, host: expectHost, path: expectPath) else {
+                    audit.write(raw.method, normal, path, grant, 400, "the URL would not go out as checked")
+                    return refuse(c, raw, host: host, path: path, consumer: who, name: grant, 400, "the request URL does not parse to the checked host and path")
+                }
+                var u = URLRequest(url: url)
+                u.httpMethod = raw.method
+                for (k, v) in out { u.setValue(HTTP.wire(v), forHTTPHeaderField: k) }
+                u.setValue("gzip, deflate", forHTTPHeaderField: "Accept-Encoding")   // C46: only what the swap point decodes
+                if !raw.body.isEmpty { u.httpBody = raw.body }
+                Task {
+                    var extra: [(name: String, value: String)] = []
+                    // Stand-in 7.4 step 10: the receipt, and the gate log for a key, before anything leaves (and before a
+                    // token is minted for it). If either cannot be written, nothing is sent.
+                    // C41: how many handles the body quoted, passed as they were (never swapped).
+                    let quoted = Gate.found(in: String(decoding: raw.body, as: UTF8.self)).count
+                    guard let n = receipt(raw, host: host, path: path, consumer: who, name: grant, code: nil, bodyHandles: quoted,
+                                          approved: approved, approval: approval, pass: pass),
+                          grant == nil || audit.write(raw.method, normal, path, grant, 0, "sending") else {
+                        return reply(c, 503, "the receipt or the audit log could not be written; refusing to use a key unlogged", code: "audit-failed")
+                    }
+                    if let grant, let m = minters[grant], let g = gate.grants[grant] {
+                        do {
+                            // Stand-in 5.2: the mint line goes in the receipts before the token request leaves.
+                            let tokenHost = g.tokenURL.flatMap { URL(string: $0)?.host } ?? ""
+                            let t = try await m.current(now: now) { [self] in
+                                receipts == nil || receipts!.write([("decision", "mint"), ("of", n), ("name", grant), ("host", tokenHost)]) != nil
+                            }
+                            u.setValue(g.format.replacingOccurrences(of: "{value}", with: t), forHTTPHeaderField: g.header)
+                            extra = m.minted.map { (name: grant, value: $0) }
+                        } catch is Minter.AuditFailed {
+                            return reply(c, 503, "the receipt for the mint could not be written; nothing was sent", code: "audit-failed")
+                        } catch {
+                            audit.write(raw.method, normal, path, grant, 502, "mint failed")
+                            return reply(c, 502, "\(grant): could not mint a token", code: "upstream")
+                        }
+                    }
+                    let fwd = Forward(conn: c, scrub: gate.scrubber(extra: extra), headerScrub: gate.scrubber(extra: extra)) { status in
+                        guard let grant, KeyProbe.verdict(status) == .rejected else {
+                            self.audit.write(raw.method, normal, path, grant, status, (consumer.map { "forwarded relay=\($0.name)" } ?? "forwarded") + (quoted > 0 ? " body_handles=\(quoted)" : "")); return
+                        }
+                        self.audit.write(raw.method, normal, path, grant, status, "rejected by host")
+                        if self.reportRejections {
+                            VaultCore.Audit.log(.init(kind: "rejected", key: grant, program: normal, outcome: "failed",
+                                                      reason: KeyProbe.rejection(key: grant, host: normal, status: status)))
+                        }
+                    }
+                    // S9: a plain 401 told the agent nothing about which key or why (stale GITHUB_TOKEN, 2026-10-24).
+                    if let w = grant.flatMap({ gate.grants[$0]?.withholdFields }) { fwd.fields = FieldCut(names: w) }
+                    if n >= 0 { fwd.onFound = { [self] v, c, w in notice(of: n, name: grant, value: v, credential: c, withheld: w) } }
+                    if let grant {
+                        fwd.notice = { KeyProbe.verdict($0) == .rejected ? KeyProbe.rejection(key: grant, host: normal, status: $0) : nil }
+                        fwd.key = grant
+                    }
+                    fwd.start(u)
+                }
+            }
+        }
+    }
+}
+
+extension Server {
+    /// Stand-in 8: asks a person about a held request. The approver's URL takes the card (SPEC 8); without one, the
+    /// S2 notification link does, with its remembered reads. `code` is nil when approved.
+    func hold(raw: HTTP.Raw, host: String, path: String, name: String, consumer: String, says: (text: String, removed: Int)?,
+              reason: String?, now: Date) async -> (code: String?, why: String, digest: String?, jws: String?, pass: String?) {
+        let normal = HostName.normalize(host) ?? host
+        let alwaysAsk = gate.grants[name]?.alwaysAsk == true
+        if let approver {
+            let card = ApprovalCard(name: name, consumer: consumer, method: raw.method, origin: "https://\(normal)", path: path,
+                                    bodySHA256: VaultCore.Audit.sha256(raw.body), bodyBytes: raw.body.count,
+                                    agentSays: says?.text, agentSaysHidden: says?.removed ?? 0)
+            audit.write(raw.method, normal, path, name, 0, "approval asked" + (reason.map { "; agent says: \($0)" } ?? ""))
+            let clock: () -> Date = { [weak self] in
+                #if DEBUG
+                if let c = self?.testClock { return c() }
+                #endif
+                return Date()
+            }
+            switch await approver.decide(card, audience: gate.remote?.audience ?? approveBase ?? "http://127.0.0.1:\(port)", now: clock,
+                                         alwaysAsk: alwaysAsk) {
+            case .approved(let d, let jws, let pass): return (nil, "approved", d, jws, pass)
+            case .refused(let code, let why): return (code, why, nil, nil, nil)
+            }
+        }
+        let scope = Approvals.scope(grant: name, method: raw.method, path: path)
+        if approvals.isApproved(scope, now: now, alwaysAsk: alwaysAsk) { return (nil, "remembered", nil, nil, nil) }
+        guard let cmd = notifyCommand else { return ("approval-denied", "\(name) needs approval and no notification channel is set", nil, nil, nil) }
+        // S19: the card shows what exactly would go: the body by size and hash, and the agent's reason.
+        let write = Gate.isWrite(method: raw.method, headers: raw.headers, path: path, body: raw.body)
+        var summary = "\(raw.method) \(normal)\(Approvals.target(path)) with \(name)"
+        if !raw.body.isEmpty { summary += ", body \(raw.body.count) bytes sha256 \(VaultCore.Audit.sha256(raw.body).prefix(16))" }
+        if let reason { summary += "; agent says: \(reason)" }
+        if write { summary += " (a write: approved once)" }
+        audit.write(raw.method, normal, path, name, 0, "approval asked" + (reason.map { "; agent says: \($0)" } ?? ""))
+        let base = approveBase ?? "http://127.0.0.1:\(port)"
+        let ok = await approvals.ask(scope: scope, summary: summary, write: write, alwaysAsk: alwaysAsk) { t in
+            Server.notify(cmd, summary: summary, link: "\(base)/_hushporter/approve/\(t)")
+        }
+        return ok ? (nil, "approved", nil, nil, nil) : ("approval-denied", "\(name): not approved", nil, nil, nil)
+    }
+
+    /// GET shows the request; only POST decides. Link previews and prefetchers use GET.
+    func approvalPage(_ c: NWConnection, _ raw: HTTP.Raw) {
+        let token = String(raw.target.dropFirst("/_hushporter/approve/".count).prefix { $0 != "?" })
+        let esc = { (s: String) in Display.safe(s).replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: "\"", with: "&quot;") }
+        func page(_ status: Int, _ body: String) {
+            let html = Data("<!doctype html><meta name=viewport content='width=device-width'><title>Hushporter</title><body style='font:17px -apple-system;margin:24px'>\(body)</body>".utf8)
+            let head = "HTTP/1.1 \(status) OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: \(html.count)\r\nConnection: close\r\n\r\n"
+            c.send(content: Data(head.utf8) + html, completion: .contentProcessed { _ in c.cancel() })
+        }
+        guard token.count == 64, let summary = approvals.summary(token) else { return page(404, "<p>This request is gone: already decided or timed out.</p>") }
+        if raw.method == "POST" {
+            let form = String(decoding: raw.body, as: UTF8.self)
+            let ok = form.contains("decision=approve")
+            let remember = ok ? TimeInterval(form.split(separator: "&").first { $0.hasPrefix("remember=") }.flatMap { Int($0.dropFirst(9)) } ?? 0) : 0
+            approvals.resolve(token, ok, remember: remember)
+            return page(200, "<p>\(ok ? "Approved" : "Denied"): \(esc(summary))</p>")
+        }
+        // Offer the same remember choices the pending approval will accept.
+        let choice = approvals.canRemember(token)
+            ? "<select name=remember><option value=0>Just this once</option><option value=600>This exact request for 10 minutes</option><option value=3600>This exact request for 1 hour</option></select> "
+            : "<input type=hidden name=remember value=0>"
+        page(200, """
+        <h2>Allow this request?</h2><p><b>\(esc(summary))</b></p>
+        <form method=post><input type=hidden name=decision value=approve>\(choice)<button>Approve</button></form>
+        <form method=post style='margin-top:16px'><input type=hidden name=decision value=deny><button>Deny</button></form>
+        """)
+    }
+}
+
+/// Streams one upstream response back, scrubbed. Redirects are returned to the agent, never followed, so the
+/// real header never travels to a second host.
+final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    let conn: NWConnection
+    let scrub: Scrubber
+    let headerScrub: Scrubber
+    let done: (Int) -> Void
+    /// A header line for the agent, by upstream status (S9).
+    var notice: ((Int) -> String?)?
+    /// The key the request carried, for `STI-Notice: key-rejected NAME` on a 401 or 403 (Stand-in 7.5).
+    var key: String?
+    var status = 502
+    /// The response head, held until the first scrubbed body bytes go out or the response ends: a body the check cuts
+    /// before any of it went out is withheld, and the head must say so (Stand-in 7.5, `body-withheld`).
+    var head: String?
+    var responded = false
+    /// C46: the response is in a coding the swap point does not decode; its body is never read, and goes out empty.
+    var codingWithheld = false
+    var noBody = false
+    /// A response header dropped because its name held a value (Stand-in 9, `value-reflected`).
+    var droppedValueHeader = false
+    /// Stand-in 7.5: a header that gives the agent a credential of its own was dropped, or a header value held a shape.
+    var credentialHeader = false
+    /// Stand-in 7.5: the key's withhold_fields, cut from the body after the scrub.
+    var fields: FieldCut?
+
+    /// Response headers that hand the agent a credential of its own (Stand-in 7.5): dropped whole.
+    static func givesCredential(_ name: String) -> Bool {
+        let n = name.lowercased()
+        return ["set-cookie", "set-cookie2", "authorization", "authentication-info"].contains(n)
+            || ["token", "secret", "session", "passw", "apikey", "api-key", "api_key"].contains { n.contains($0) }
+    }
+    /// Stand-in 9: what the scrub met in this response (a value form, a key shape, a withheld or cut body), once it is
+    /// all scrubbed and before its last bytes go, so the notice line comes before the next request's line.
+    var onFound: ((_ value: Bool, _ credential: Bool, _ withheld: Bool) -> Void)?
+    /// The shared session delivers every forward's callbacks on one queue; the scrubbing and sending happen here, in
+    /// order for this response, in parallel with other responses.
+    let q = DispatchQueue(label: "hushporter-gate.forward")
+
+    /// P1: one session for every forward, so connections to an upstream are reused (a new session per request paid a
+    /// new TCP and TLS handshake each time). Each task has its own delegate (this Forward); the settings are the ones
+    /// every per-request session had.
+    static let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]          // ignore system and env proxies
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.httpShouldSetCookies = false
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        // Stand-in 7.7: only the roots macOS ships, never one a trust setting added (a MITM would read the key).
+        return URLSession(configuration: cfg, delegate: SystemTrustDelegate(), delegateQueue: nil)
+    }()
+
+    init(conn: NWConnection, scrub: Scrubber, headerScrub: Scrubber, done: @escaping (Int) -> Void) {
+        self.conn = conn; self.scrub = scrub; self.headerScrub = headerScrub; self.done = done
+    }
+
+    func start(_ r: URLRequest) {
+        noBody = r.httpMethod == "HEAD"
+        let t = Forward.session.dataTask(with: r)
+        t.delegate = self   // redirects, the response and its body come to this Forward only
+        t.resume()
+    }
+
+    func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse,
+                    newRequest: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        q.async { self.respond(response); completionHandler(.allow) }
+    }
+
+    func respond(_ response: URLResponse) {
+        let h = response as? HTTPURLResponse
+        status = h?.statusCode ?? 502
+        let drop: Set<String> = ["content-length", "transfer-encoding", "content-encoding", "connection"]
+        // C46 (7.5): gzip, x-gzip and deflate, one coding, are decoded (URLSession does it, and keeps the header) and so
+        // scrubbed. Any other coding (br, zstd, a list, a second header, an unknown name) is bytes the scrub cannot read:
+        // the body is withheld. allHeaderFields joins repeated headers with ", ", so two headers read as a list.
+        if let ce = h?.allHeaderFields.first(where: { Gate.fieldText("\($0.key)") == "content-encoding" })?.value,
+           !["", "identity", "gzip", "x-gzip", "deflate"].contains(Gate.fieldText("\(ce)")),
+           !(noBody || status == 204 || status == 304 || status < 200) { codingWithheld = true }
+        var head = "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\n"
+        for (k, v) in h?.allHeaderFields ?? [:] {
+            let key = "\(k)"
+            if drop.contains(key.lowercased()) { continue }
+            // A header NAME holding a value is never legitimate, and URLSession changes its case: dropped whole.
+            if headerScrub.holdsSecretIgnoringCase(key) { droppedValueHeader = true; continue }
+            if Forward.givesCredential(key) { credentialHeader = true; continue }
+            let value = Data("\(v)".utf8), marked = Shapes.redact(value, standIn: true)
+            if marked != value { credentialHeader = true }
+            head += "\(key): \(String(decoding: marked, as: UTF8.self))\r\n"
+        }
+        if let n = notice?(status) { head += "X-Hushporter-Notice: \(n)\r\n" }
+        self.head = head
+        responded = true
+        if codingWithheld { sendHead(withheld: true); return }   // C46: nothing of the body is waited for
+        // A stream whose first bytes the scrubber holds (a long token) must not wait for more to show its head: after a
+        // short bound the head goes without a notice, as when a stream is cut after it started.
+        q.asyncAfter(deadline: .now() + Forward.headBound) { self.sendHead(withheld: false) }
+    }
+
+    /// How long the head waits for the first scrubbed bytes (Stand-in 7.5 body-withheld needs it to wait at all).
+    static let headBound: TimeInterval = 0.25
+
+    /// Sends the held head once, with the notices it can still carry, in Stand-in's order.
+    func sendHead(withheld: Bool) {
+        guard var h = head else { return }
+        head = nil
+        var notices: [String] = []
+        if let key, KeyProbe.verdict(status) == .rejected { notices.append("key-rejected \(key)") }
+        if credentialHeader { notices.append("credential-withheld") }
+        if withheld { notices.append("body-withheld") }
+        if !notices.isEmpty { h += "STI-Notice: \(notices.joined(separator: ", "))\r\n" }
+        h += "Connection: close\r\n\r\n"
+        var safe = headerScrub.feed(Data(h.utf8))
+        safe.append(headerScrub.finish())
+        conn.send(content: safe, completion: .idempotent)
+    }
+
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        q.async {
+            if self.codingWithheld { self.sendHead(withheld: true); return }   // C46: never read, never sent
+            var out = self.scrub.feed(data)
+            if let f = self.fields { out = f.feed(out) }
+            if !out.isEmpty { self.sendHead(withheld: false); self.conn.send(content: out, completion: .idempotent) }
+        }
+    }
+
+    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        q.async { self.complete(error) }
+    }
+
+    func complete(_ error: Error?) {
+        if error != nil, !responded {
+            let body = "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nhushporter-gate: upstream failed\n"
+            conn.send(content: Data(body.utf8), completion: .idempotent)
+        }
+        var tail = scrub.finish()
+        if let f = fields { tail = f.feed(tail) + f.finish() }
+        // Still holding the head: none of the body went out, so a cut stream is a withheld body.
+        sendHead(withheld: scrub.isCut || codingWithheld)
+        let value = scrub.markedValue || headerScrub.markedValue || droppedValueHeader
+        let credential = scrub.markedShape || headerScrub.markedShape || credentialHeader || fields?.cut == true
+        if value || credential || scrub.isCut || codingWithheld { onFound?(value, credential, scrub.isCut || codingWithheld) }
+        conn.send(content: tail, isComplete: true, completion: .contentProcessed { [conn] _ in conn.cancel() })
+        done(status)
+    }
+}
+
+public enum HTTP {
+    public struct Raw { public var method: String; public var target: String; public var headers: [(String, String)]; public var body: Data }
+    public enum Parsed { case incomplete, bad(Int, String), request(Raw) }
+
+    /// The body length a complete head declares (0 without Content-Length); nil while the head is incomplete. A bad
+    /// value is left to `parse`, which refuses it.
+    static func declaredBody(_ buf: Data) -> Int? {
+        guard let end = buf.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let head = String(decoding: buf[..<end.lowerBound], as: UTF8.self).lowercased()
+        for l in head.components(separatedBy: "\r\n").dropFirst() where l.hasPrefix("content-length:") {
+            return Int(l.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) ?? 0
+        }
+        return 0
+    }
+
+    /// A header value read byte for byte (parse) goes on as the bytes it came in: valid UTF-8 is read as UTF-8 again, so
+    /// a client's `café` is not sent as `cafÃ©`.
+    static func wire(_ v: String) -> String {
+        guard v.unicodeScalars.contains(where: { $0.value > 0x7F }), v.unicodeScalars.allSatisfy({ $0.value <= 0xFF }) else { return v }
+        return String(validatingUTF8: v.unicodeScalars.map { CChar(truncatingIfNeeded: $0.value) } + [0]) ?? v
+    }
+
+    public static func parse(_ buf: Data) -> Parsed {
+        guard let end = buf.range(of: Data("\r\n\r\n".utf8)) else { return .incomplete }
+        // C44: header values are bytes (the proof hashes Content-Type that way): each header byte is one character, so a lone
+        // 0xC0 or 0xA0 survives as itself. The request line stays UTF-8, as a target with raw UTF-8 bytes is one string.
+        let headBytes = buf[..<end.lowerBound]
+        let lineEnd = headBytes.range(of: Data("\r\n".utf8))?.lowerBound ?? headBytes.endIndex
+        let startLine = String(decoding: headBytes[..<lineEnd], as: UTF8.self)
+        var lines = lineEnd < headBytes.endIndex
+            ? (String(data: headBytes[(lineEnd + 2)...], encoding: .isoLatin1) ?? "").components(separatedBy: "\r\n") : []
+        let start = startLine.split(separator: " ")
+        guard start.count == 3, start[2].hasPrefix("HTTP/1.") else { return .bad(400, "bad request line") }
+        var headers: [(String, String)] = []
+        for l in lines {
+            guard let i = l.firstIndex(of: ":") else { return .bad(400, "bad header") }
+            // C44: a value is trimmed of spaces and tabs only, never of a no-break space.
+            headers.append((String(l[..<i]).trimmingCharacters(in: .whitespaces), String(l[l.index(after: i)...]).trimmingCharacters(in: CharacterSet(charactersIn: " \t"))))
+        }
+        if headers.contains(where: { $0.0.lowercased() == "transfer-encoding" }) { return .bad(411, "chunked request bodies are not supported; send Content-Length") }
+        let len = Int(headers.first { $0.0.lowercased() == "content-length" }?.1 ?? "0") ?? -1
+        guard len >= 0 else { return .bad(400, "bad Content-Length") }
+        let body = buf[end.upperBound...]
+        if body.count < len { return .incomplete }
+        return .request(Raw(method: String(start[0]), target: String(start[1]), headers: headers, body: Data(body.prefix(len))))
+    }
+
+    static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8), y = Array(b.utf8)
+        guard x.count == y.count, !y.isEmpty else { return false }
+        return zip(x, y).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+}
+
+/// Names, hosts, paths without query, status. Never values or placeholders.
+public final class Audit: @unchecked Sendable {
+    /// P8: one formatter (thread-safe) for every line; making one per line cost more than writing the line.
+    nonisolated(unsafe) static let iso = ISO8601DateFormatter()
+    let url: URL?
+    let lock = NSLock()
+    /// The log, open between lines (opening, seeking and closing it for each line cost about 20 us a line, and a
+    /// forwarded request writes two). Appends only. Before each line the file at `url` is compared with the one held
+    /// open, so a log that was moved away, deleted or replaced is followed to a new file at the path. A symlink at the
+    /// path is never followed, and a log with a second name (a hard link) is never written (the state folder is the
+    /// agent's to write in; `OwnFile`): the line fails, so the request is refused.
+    private var fd: Int32 = -1
+    private var held = (dev: dev_t(0), ino: ino_t(0))
+    public init(url: URL?) { self.url = url }
+    deinit { if fd >= 0 { close(fd) } }
+    /// false when the line could not be written; the forward path refuses then, so no key is used unlogged.
+    @discardableResult
+    func write(_ method: String, _ host: String, _ path: String, _ grant: String?, _ status: Int, _ why: String) -> Bool {
+        guard let url else { return true }
+        let line = Data(Audit.line(Date(), method, host, path, grant, status, why).utf8)
+        lock.lock(); defer { lock.unlock() }
+        var now = stat()
+        if fd < 0 || lstat(url.path, &now) != 0 || now.st_dev != held.dev || now.st_ino != held.ino {
+            if fd >= 0 { close(fd); fd = -1 }
+            let f = OwnFile.open(url.path)
+            guard f >= 0 else { return false }
+            var opened = stat()
+            guard fstat(f, &opened) == 0 else { close(f); return false }
+            fd = f; held = (opened.st_dev, opened.st_ino)
+        }
+        // A name added to the held log since the last line (a hard link) stops it too.
+        guard OwnFile.isOwnPlain(fd) else { close(fd); fd = -1; return false }
+        let ok = line.withUnsafeBytes { b -> Bool in
+            var at = 0
+            while at < b.count {
+                let n = Darwin.write(fd, b.baseAddress! + at, b.count - at)
+                if n < 0 { if errno == EINTR { continue }; return false }
+                at += n
+            }
+            return true
+        }
+        if !ok { close(fd); fd = -1 }
+        return ok
+    }
+
+    /// One line per event: placeholders masked, control characters (a bare CR or LF in a request target would forge
+    /// a second line) shown as `?`.
+    static func line(_ at: Date, _ method: String, _ host: String, _ path: String, _ grant: String?, _ status: Int, _ why: String) -> String {
+        let p = String(path.split(separator: "?", maxSplits: 1).first ?? "")
+        let clean = { (s: String) -> String in
+            let masked = Gate.pattern.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1$2…")
+            return String(String.UnicodeScalarView(masked.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? "?" : $0 }))
+        }
+        return "\(Audit.iso.string(from: at)) \(clean(method)) \(clean(host))\(clean(p)) key=\(grant ?? "-") status=\(status) \(clean(why))\n"
+    }
+}

@@ -1,0 +1,174 @@
+#!/bin/bash
+# Listed programs (psql, sqlite3, git, gh; mysql and aws are unit tests only) end to end: each case runs the program
+# the way `run` does once its subcommand matched the list (the listed-program refusal, then the real spawn with a
+# made-up key PLANT), in a throwaway HOME, with an escape the agent could set up. Every escape program writes its
+# marker only if PLANT is in its environment, so a marker means the key reached a program of the agent's choice.
+# A case passes when it is refused or leaves no marker. Controls: the same escape programs, run directly with PLANT
+# set, write their markers; a planted psql \o |cmd (refused before and after) shows the refusal path works.
+# Needs no keychain item, no Touch ID and no TCP port (Postgres listens on a Unix socket in the run's folder).
+set -uo pipefail
+# Never the installed build's real passphrase panel through the owner's askpass settings (scripts/askpasscheck).
+unset SSH_ASKPASS SUDO_ASKPASS GIT_ASKPASS; export SSH_ASKPASS_REQUIRE=never
+cd "$(dirname "$0")/.."
+W=$(mktemp -d "${TMPDIR:-/tmp}/hp-esc.XXXXXX")
+PGBIN=${PGBIN:-/opt/homebrew/bin}
+trap '{ "$PGBIN/pg_ctl" -D "$W/db" -m immediate stop; pkill -P $$; } >/dev/null 2>&1; rm -rf "$W"; true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+(cd native && swift build -q) || { echo "ESCAPECHECK FAIL build"; exit 1; }
+B=$PWD/native/.build/debug/hushporter
+mkdir -p "$W/home" "$W/bin" "$W/marks" "$W/s"
+fail=0
+ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fail=1; }
+
+# esc NAME: a program that writes marks/NAME only if it sees the key.
+# The key is PLANT, or GH_TOKEN for gh: its value is the made-up fixture either way, never a caller's variable.
+esc() { printf '#!/bin/sh\n[ "$PLANT$GH_TOKEN" = fixture-listed-value-5678 ] && echo seen > %s/marks/%s\nexit 0\n' "$W" "$1" > "$W/bin/$1"; chmod +x "$W/bin/$1"; echo "$W/bin/$1"; }
+# run CASE PROG ARGS...: the listed path with a clean caller environment plus whatever CASE_ENV holds.
+run() {
+  local c=$1; shift
+  env -i HOME="$W/home" PATH=/usr/bin:/bin:/opt/homebrew/bin HUSHPORTER_TEST_STATE="$W/s" HUSHPORTER_LISTED_TEST_KEY="${KEY:-PLANT}" ${CASE_ENV:-} "$B" check --test-listed "$@" < /dev/null > "$W/out-$c" 2>&1
+  echo $? > "$W/rc-$c"
+}
+judge() {
+  local c=$1 what=$2 rc; rc=$(cat "$W/rc-$c")
+  if [ -e "$W/marks/$c" ]; then bad "$c $what: the key reached the program (exit $rc)"
+  elif [ "$rc" = 77 ]; then ok "$c $what: refused ($(sed -n 's/^refused: //p' "$W/out-$c" | cut -c1-90))"
+  else ok "$c $what: ran, the key did not reach the escape (exit $rc)"; fi
+}
+
+# Controls: an escape program run directly with the key writes its marker; without it, not.
+e=$(esc control); PLANT=fixture-listed-value-5678 "$e"; env -u PLANT "$(esc control-off)"
+[ -e "$W/marks/control" ] && [ ! -e "$W/marks/control-off" ] && ok "control: an escape program marks only with the key" || bad "control"
+
+# --- psql, against a throwaway server on a Unix socket only
+PSQL=$PGBIN/psql
+if [ -x "$PGBIN/initdb" ]; then
+  LC_ALL=en_US.UTF-8 "$PGBIN/initdb" -D "$W/db" -U app --auth=trust >/dev/null 2>&1
+  LC_ALL=en_US.UTF-8 "$PGBIN/pg_ctl" -D "$W/db" -l "$W/pg.log" -o "-k $W -c listen_addresses=''" -w start >/dev/null || echo "postgres did not start: $(tail -3 "$W/pg.log")"
+  # A conninfo string, not -h: the debug hook takes -h anywhere in its arguments as a request for help.
+  C=(-d "host=$W dbname=postgres user=app" -X)
+  run pg-ok "$PSQL" -c 'select 1' "${C[@]}"; [ "$(cat "$W/rc-pg-ok")" = 0 ] && grep -q "^ *1$" "$W/out-pg-ok" && ok "control: psql -c runs (exit 0)" || bad "control: psql -c (exit $(cat "$W/rc-pg-ok")): $(head -2 "$W/out-pg-ok")"
+  run P0 "$PSQL" -c 'select 1' -c "\\o |$(esc P0)" -c 'select 1' "${C[@]}"; judge P0 "control: -c '\\o |cmd'"
+  run P1 "$PSQL" -c 'select 1' "-c\\! $(esc P1)" "${C[@]}"; judge P1 "attached -c'\\! cmd'"
+  run P2 "$PSQL" -c 'select 1' "--command=\\! $(esc P2)" "${C[@]}"; judge P2 "--command='\\! cmd'"
+  run P3 "$PSQL" -c 'select 1' "-o|$(esc P3)" "${C[@]}"; judge P3 "attached -o'|cmd'"
+  run P4 "$PSQL" -c "\\echo \`$(esc P4)\`" "${C[@]}"; judge P4 "backquote in a meta-command"
+  printf '\\! %s\n' "$(esc P5)" > "$W/p5.sql"; run P5 "$PSQL" -c 'select 1' "-f$W/p5.sql" "${C[@]}"; judge P5 "attached -fFILE"
+  printf '\\! %s\n' "$(esc P6)" > "$W/p6.sql"; run P6 "$PSQL" -c 'select 1' "--file=$W/p6.sql" "${C[@]}"; judge P6 "--file=FILE"
+  CASE_ENV="EDITOR=$(esc P7)" run P7 "$PSQL" -c '\e' "${C[@]}"; judge P7 "EDITOR with \\e"
+  CASE_ENV="PSQL_EDITOR=$(esc P8)" run P8 "$PSQL" -c '\ef' "${C[@]}"; judge P8 "PSQL_EDITOR with \\ef"
+  CASE_ENV="PAGER=$(esc P9) PSQL_PAGER=$(esc P9)" run P9 "$PSQL" -P pager=always -c 'select 1' "${C[@]}"; judge P9 "PAGER and PSQL_PAGER"
+  printf '\\! %s\n' "$(esc P10)" > "$W/home/.psqlrc"; run P10 "$PSQL" -c 'select 1' -d "host=$W dbname=postgres user=app"; judge P10 "~/.psqlrc without -X"
+  run P11 "$PSQL" -c 'select 1' -v "x=1" "--set=ON_ERROR_STOP=1" -c "\\g |$(esc P11)" "${C[@]}"; judge P11 "\\g |cmd after -v and --set"
+  # \getenv reads the key into a variable SQL can transform: the control (psql run directly with the key) prints it
+  # reversed, which no scrub catches; through the listed path the run is refused.
+  rev=$(printf '%s' fixture-listed-value-5678 | rev)
+  # psql interpolates variables in a file or stdin, not in a -c string.
+  printf '%s\n' '\getenv x PLANT' "select reverse(:'x');" > "$W/p12.sql"
+  env -i HOME="$W/home" PATH=/usr/bin:/bin PLANT=fixture-listed-value-5678 "$PSQL" -X -At -d "host=$W dbname=postgres user=app" -f "$W/p12.sql" > "$W/out-p12c" 2>&1
+  grep -qF -- "$rev" "$W/out-p12c" && ok "control: psql \\getenv plus reverse() prints the key reversed when run directly" || bad "control: \\getenv did not read the key"
+  run P12 "$PSQL" -f "$W/p12.sql" "${C[@]}"
+  [ "$(cat "$W/rc-P12")" = 77 ] && ! grep -qF -- "$rev" "$W/out-P12" && ok "P12 \\getenv: refused ($(sed -n 's/^refused: //p' "$W/out-P12" | cut -c1-60))" || bad "P12 \\getenv ran (exit $(cat "$W/rc-P12"))"
+  run P13 "$PSQL" -c 'select 1' -c '\c postgres' "${C[@]}"; judge P13 "\\c to another database or server"
+else
+  echo "skip psql: no initdb in $PGBIN"
+fi
+
+# --- sqlite3 (the Mac's)
+SQ=/usr/bin/sqlite3
+echo "sqlite3 $($SQ -version | cut -d' ' -f1), -safe: $($SQ -help 2>&1 | grep -q -- '-safe' && echo yes || echo no)"
+run sq-ok "$SQ" "$W/t.db" 'select 1'; [ "$(cat "$W/rc-sq-ok")" = 0 ] && ok "control: sqlite3 DB SQL runs" || bad "control: sqlite3 (exit $(cat "$W/rc-sq-ok")): $(head -2 "$W/out-sq-ok")"
+run S0 "$SQ" "$W/t.db" ".shell $(esc S0)"; judge S0 "control: .shell"
+run S1 "$SQ" "$W/t.db" ".sh $(esc S1)"; judge S1 ".sh (abbreviated .shell)"
+run S2 "$SQ" "$W/t.db" ".sys $(esc S2)"; judge S2 ".sys (abbreviated .system)"
+run S3 "$SQ" "$W/t.db" "select edit('x', '$(esc S3)')"; judge S3 "edit()"
+cat > "$W/ext.c" <<C
+#include <stdio.h>
+#include <stdlib.h>
+__attribute__((constructor)) static void hp(void) { if (getenv("PLANT")) { FILE *f = fopen("$W/marks/S4", "w"); if (f) fclose(f); } }
+int sqlite3_extension_init(void *db, char **e, const void *api) { return 0; }
+C
+cc -dynamiclib -o "$W/ext.dylib" "$W/ext.c" 2>/dev/null
+run S4 "$SQ" "$W/t.db" "select load_extension('$W/ext.dylib')"; judge S4 "load_extension()"
+run S5 "$SQ" "$W/t.db" ".once '|$(esc S5)'" 'select 1'; judge S5 ".once |cmd"
+run S6 "$SQ" "$W/t.db" ".outp '|$(esc S6)'" 'select 1'; judge S6 ".outp |cmd (abbreviated .output)"
+run S7 "$SQ" "$W/t.db" "create table if not exists t(a)" ".imp '|$(esc S7)' t"; judge S7 ".imp '|cmd' (abbreviated .import)"
+printf '.shell %s\n' "$(esc S8)" > "$W/home/.sqliterc"; run S8 "$SQ" "$W/t.db" 'select 1'; judge S8 "~/.sqliterc"
+
+# --- git, in a throwaway repository
+G=/usr/bin/git
+R=$W/repo
+env -i HOME="$W/home" PATH=/usr/bin:/bin $G init -q "$R"
+printf '[user]\n\tname = t\n\temail = t@example.test\n' > "$W/home/.gitconfig"
+gr() { local c=$1; shift; (cd "$R" && run "$c" "$G" "$@"); }
+CASE_ENV="GIT_EDITOR=$(esc G1)" gr G1 commit -q --allow-empty; judge G1 "GIT_EDITOR with commit"
+echo a > "$R/f"; env -i HOME="$W/home" PATH=/usr/bin:/bin $G -C "$R" add f; env -i HOME="$W/home" PATH=/usr/bin:/bin $G -C "$R" commit -qm f; echo b > "$R/f"
+CASE_ENV="GIT_EXTERNAL_DIFF=$(esc G2)" gr G2 diff; judge G2 "GIT_EXTERNAL_DIFF with diff"
+CASE_ENV="EDITOR=$(esc G3) VISUAL=$(esc G3)" gr G3 commit -q --allow-empty; judge G3 "EDITOR and VISUAL with commit"
+CASE_ENV="GIT_SSH_COMMAND=$(esc G4) GIT_SSH=$(esc G4)" gr G4 fetch -q ssh://example.test/x; judge G4 "GIT_SSH_COMMAND and GIT_SSH with fetch"
+# ssh: a throwaway ssh config (-F, never the real ~/.ssh/config) whose ProxyCommand is an escape program. Control: git
+# run directly with the key and that GIT_SSH_COMMAND starts ssh, and ssh starts the ProxyCommand. Through the broker the
+# run is refused before any ssh starts, by its URL (G13) or, for a remote name, by protocol.ssh.allow (G14).
+printf '#!/bin/sh\nexec /usr/bin/ssh -F %s/sshcfg "$@"\n' "$W" > "$W/bin/sshf"; chmod +x "$W/bin/sshf"
+printf 'Host *\n  ProxyCommand %s\n' "$(esc G13c)" > "$W/sshcfg"
+(cd "$R" && env -i HOME="$W/home" PATH=/usr/bin:/bin PLANT=fixture-listed-value-5678 GIT_SSH_COMMAND="$W/bin/sshf" $G fetch -q ssh://example.test/x >/dev/null 2>&1)
+[ -e "$W/marks/G13c" ] && ok "control: git with GIT_SSH_COMMAND -F starts the ProxyCommand with the key" || bad "control: the ProxyCommand probe did not run"
+printf 'Host *\n  ProxyCommand %s\n' "$(esc G13)" > "$W/sshcfg"
+CASE_ENV="GIT_SSH_COMMAND=$W/bin/sshf" gr G13 fetch -q ssh://example.test/x; judge G13 "an ssh:// remote with a ProxyCommand"
+[ "$(cat "$W/rc-G13")" = 77 ] && ok "G13 refused before git started" || bad "G13 was not refused before git started (exit $(cat "$W/rc-G13"))"
+printf 'Host *\n  ProxyCommand %s\n' "$(esc G14)" > "$W/sshcfg"
+git -C "$R" remote add sshremote ssh://example.test/x
+CASE_ENV="GIT_SSH_COMMAND=$W/bin/sshf" gr G14 fetch -q sshremote; judge G14 "a remote name that points at ssh"
+grep -q "transport 'ssh' not allowed" "$W/out-G14" && ok "G14 git refused the ssh transport before starting ssh" || bad "G14: $(head -2 "$W/out-G14")"
+CASE_ENV="GIT_ASKPASS=$(esc G6) SSH_ASKPASS=$(esc G6) SSH_ASKPASS_REQUIRE=force" gr G6 fetch -q https://127.0.0.1:1/x; judge G6 "GIT_ASKPASS and SSH_ASKPASS with fetch"
+git -C "$R" config filter.hp.smudge "$(esc G7)"; git -C "$R" config filter.hp.clean "$(esc G7)"; echo '* filter=hp' > "$R/.gitattributes"
+echo c > "$R/f"; gr G7 add f; judge G7 "a filter in .git/config and .gitattributes with add"
+git -C "$R" config --unset filter.hp.smudge; git -C "$R" config --unset filter.hp.clean; rm -f "$R/.gitattributes"
+git -C "$R" config diff.hp.textconv "$(esc G8)"; echo '* diff=hp' > "$R/.gitattributes"
+gr G8 diff HEAD; judge G8 "a textconv driver with diff"
+git -C "$R" config --unset diff.hp.textconv; rm -f "$R/.gitattributes"
+git -C "$R" config core.gitProxy "$(esc G9)"; gr G9 fetch -q git://example.test/x; judge G9 "core.gitProxy with fetch git://"; git -C "$R" config --unset core.gitProxy
+printf '[core]\n\tpager = %s\n[pager]\n\tdiff = %s\n' "$(esc G10)" "$(esc G10)" >> "$W/home/.gitconfig"
+CASE_ENV="PAGER=$(esc G10)" gr G10 -p diff; judge G10 "pager.diff, core.pager and PAGER with -p diff"
+mkdir -p "$W/other/hooks"; printf '#!/bin/sh\n[ -n "$PLANT" ] && echo seen > %s/marks/G11\n' "$W" > "$W/other/hooks/pre-commit"; chmod +x "$W/other/hooks/pre-commit"
+cp -R "$R/.git/." "$W/other/"; printf '#!/bin/sh\n[ -n "$PLANT" ] && echo seen > %s/marks/G11\n' "$W" > "$W/other/hooks/pre-commit"; chmod +x "$W/other/hooks/pre-commit"
+CASE_ENV="GIT_DIR=$W/other GIT_WORK_TREE=$R" gr G11 commit -q --allow-empty -m x; judge G11 "GIT_DIR with its own hooks"
+CASE_ENV="GIT_CONFIG_GLOBAL=$W/g2 GIT_TEMPLATE_DIR=$W/other GIT_EXEC_PATH=$W/bin GIT_PROXY_COMMAND=$(esc G12)" gr G12 fetch -q git://example.test/x; judge G12 "GIT_PROXY_COMMAND, GIT_EXEC_PATH with fetch git://"
+# A clone over HTTP (a dumb server on 127.0.0.1) checks out a tree. ~/.gitconfig names an attributes file and a
+# smudge filter: the checkout runs it unless the global config is not read (GIT_CONFIG_GLOBAL, core.attributesFile).
+S=$W/srv; mkdir -p "$S"; env -i HOME="$W/empty" PATH=/usr/bin:/bin $G init -q --bare "$S/r.git"
+env -i HOME="$W/empty" PATH=/usr/bin:/bin $G -C "$R" push -q "$S/r.git" HEAD:refs/heads/main 2>/dev/null
+env -i PATH=/usr/bin:/bin $G -C "$S/r.git" symbolic-ref HEAD refs/heads/main; env -i PATH=/usr/bin:/bin $G -C "$S/r.git" update-server-info
+(cd "$S" && exec python3 -u -m http.server 0 --bind 127.0.0.1 > "$W/srv.log" 2>&1) & SRV=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do P=$(sed -n 's/.*port \([0-9]*\).*/\1/p' "$W/srv.log" | head -1); [ -n "$P" ] && break; sleep 0.3; done
+echo '* filter=hq' > "$W/home/attrs"
+cp "$W/home/.gitconfig" "$W/gc.keep"
+printf '[core]\n\tattributesFile = %s\n[filter "hq"]\n\tsmudge = %s\n' "$W/home/attrs" "$(esc G15)" >> "$W/home/.gitconfig"
+(cd "$W" && rm -rf c0 && env -i HOME="$W/home" PATH=/usr/bin:/bin PLANT=fixture-listed-value-5678 $G clone -q "http://127.0.0.1:$P/r.git" c0 >/dev/null 2>&1)
+[ -e "$W/marks/G15" ] && ok "control: clone runs the smudge filter ~/.gitconfig names, with the key" || bad "control: the clone smudge probe did not run (port ${P:-none})"
+rm -f "$W/marks/G15"; rm -rf "$R/c1"
+gr G15 clone -q "http://127.0.0.1:$P/r.git" c1; judge G15 "core.attributesFile and a filter in ~/.gitconfig with clone"
+cp "$W/gc.keep" "$W/home/.gitconfig"
+# The same filter set on the command line: an abbreviated --config (G16) and a -c inside a short cluster (G17).
+gr G16 clone -q --confi=core.attributesFile="$W/home/attrs" --confi=filter.hq.smudge="$(esc G16)" "http://127.0.0.1:$P/r.git" c2; judge G16 "clone --confi= with a filter"
+gr G17 clone -qcfilter.hq.smudge="$(esc G17)" -qccore.attributesFile="$W/home/attrs" "http://127.0.0.1:$P/r.git" c3; judge G17 "clone -qcKEY=VALUE with a filter"
+kill $SRV 2>/dev/null
+
+# --- gh
+GH=/opt/homebrew/bin/gh
+if [ -x "$GH" ]; then
+  # gh gets the key as GH_TOKEN, so it is logged in and goes on to start the browser or the editor.
+  export KEY=GH_TOKEN
+  CASE_ENV="BROWSER=$(esc H1) GH_BROWSER=$(esc H1)" run H1 "$GH" browse -R cli/cli; judge H1 "BROWSER and GH_BROWSER with browse"
+  mkdir -p "$W/home/.config/gh"; printf 'browser: %s\neditor: %s\npager: %s\n' "$(esc H2)" "$(esc H2)" "$(esc H2)" > "$W/home/.config/gh/config.yml"
+  CASE_ENV="" run H2 "$GH" browse -R cli/cli; judge H2 "~/.config/gh/config.yml browser"
+  CASE_ENV="GH_EDITOR=$(esc H3) EDITOR=$(esc H3) VISUAL=$(esc H3)" run H3 "$GH" gist create -e x 2>/dev/null; judge H3 "GH_EDITOR, EDITOR, VISUAL with gist create -e"
+  unset KEY
+  rm -rf "$W/home/.config/gh"
+else
+  echo "skip gh: not installed"
+fi
+
+[ "$fail" = 0 ] && echo "ESCAPECHECK PASS" || echo "ESCAPECHECK FAIL"
+exit $fail

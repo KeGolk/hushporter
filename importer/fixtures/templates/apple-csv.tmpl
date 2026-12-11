@@ -1,0 +1,5 @@
+#! fixture apple-csv (made-up values are filled in at run time)
+Title,URL,Username,Password,Notes,OTPAuth
+{{t1:word}},https://{{h1:host}}/login,{{u1:email}},{{p1:password:20}},{{n1:note}},otpauth://totp/{{t1}}:{{u1|pct}}?secret={{o1:base32:32}}&issuer={{t1}}
+{{t2:word}},https://{{h2:host}},{{u2:user}},{{p2:password-esc:18|csv}},"Line one
+line two {{n2:word}}",

@@ -1,0 +1,105 @@
+#!/bin/bash
+# N12 Postgres gate, end to end against a throwaway Postgres cluster (SCRAM-SHA-256, a random password, plain and
+# direct-TLS listeners). psql connects to the gate with the placeholder; the gate logs in with the real password.
+# Checks: queries work over both, a wrong password is refused, the real password is in 0 agent-side files, and a
+# server that does not know the password (a fake upstream) is refused. Needs Homebrew postgresql@17; skips without it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+PGBIN=/opt/homebrew/opt/postgresql@17/bin
+[ -x "$PGBIN/initdb" ] || { echo "PGCHECK SKIP: brew install postgresql@17"; exit 0; }
+W=$(mktemp -d "${TMPDIR:-/tmp}/hp-pg.XXXXXX")
+G=; G2=
+trap '{ [ -n "$G" ] && kill $G; [ -n "$G2" ] && kill $G2; "$PGBIN/pg_ctl" -D "$W/db" -m immediate stop; } >/dev/null 2>&1; rm -rf "$W"; true' EXIT
+PW="hppg$(openssl rand -hex 16)"; printf '%s' "$PW" > "$W/needle"
+printf '%s' "$PW" > "$W/pwfile"
+LC_ALL=en_US.UTF-8 "$PGBIN/initdb" -D "$W/db" -U app --pwfile="$W/pwfile" --auth=scram-sha-256 >/dev/null
+rm -f "$W/pwfile"
+# Apple's TLS client reads P-256 by its named-curve OID. LibreSSL otherwise writes explicit EC parameters.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve -nodes -days 1 -subj /CN=localhost -keyout "$W/db/server.key" -out "$W/db/server.crt" >/dev/null 2>&1
+chmod 600 "$W/db/server.key"
+PORT=$((30000 + RANDOM % 20000))
+LC_ALL=en_US.UTF-8 "$PGBIN/pg_ctl" -D "$W/db" -l "$W/pg.log" -o "-p $PORT -k $W -c listen_addresses=127.0.0.1 -c ssl=on" -w start >/dev/null
+(cd egress && swift build -q)
+GATE=$PWD/egress/.build/debug/hushporter-gate
+fail=0
+ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fail=1; }
+
+start_gate() { # state tls
+  printf '{"name":"DB","value":"%s","host":"%s","port":%s,"user":"app","database":"postgres","tls":"%s"}\n' "$PW" "$([ "$2" = require ] && echo localhost || echo 127.0.0.1)" "$PORT" "$2" |
+    HUSHPORTER_PG_TEST_INSECURE_TLS=1 "$GATE" pg --state "$W/$1" > "$W/$1.out" 2>&1 &
+  echo $!
+}
+G=$(start_gate plain disable); G2=$(start_gate tls require)
+for d in plain tls; do for _ in $(seq 50); do [ -s "$W/$d/env" ] && break; /bin/sleep 0.1; done; done
+
+for d in plain tls; do
+  out=$( (. "$W/$d/env"; "$PGBIN/psql" -XAtc "select 'hp-ok', current_user, ssl from pg_stat_ssl where pid = pg_backend_pid()" 2>&1) || true)
+  want=$([ $d = tls ] && echo 't' || echo 'f')
+  [ "$out" = "hp-ok|app|$want" ] && ok "$d: query through the gate as app (server-side ssl=$want)" || bad "$d: got '$out'"
+done
+wrong=$( (. "$W/plain/env"; PGPASSWORD=not-the-placeholder "$PGBIN/psql" -XAtc 'select 1' 2>&1) || true)
+grep -q 'use the placeholder' <<<"$wrong" && ok "a wrong password is refused" || bad "wrong password: $wrong"
+real=$( (. "$W/plain/env"; PGPASSWORD=$PW "$PGBIN/psql" -XAtc 'select 1' 2>&1) || true)
+grep -q 'use the placeholder' <<<"$real" && ok "even the real password is refused at the gate (only the placeholder opens it)" || bad "real password at gate: $real"
+
+# Fake upstreams. One answers SCRAM correctly but cannot prove it knows the password; one changes the nonce.
+cat > "$W/fake.py" <<'EOF'
+import socket, struct, sys, base64
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(1)
+open(sys.argv[3], "w").close()  # ready: the port is listening
+c, _ = s.accept()
+def recv(n):
+    b = b""
+    while len(b) < n: b += c.recv(n - len(b))
+    return b
+n = struct.unpack(">I", recv(4))[0]; recv(n - 4)
+def msg(t, b): c.sendall(t + struct.pack(">I", len(b) + 4) + b)
+msg(b"R", struct.pack(">I", 10) + b"SCRAM-SHA-256\0\0")
+h = recv(5); body = recv(struct.unpack(">I", h[1:])[0] - 4)
+first = body[body.index(b"\0") + 5:].decode()
+nonce = first.split("r=")[1]
+server_nonce = nonce + "srv" if sys.argv[2] == "noproof" else "changed" + nonce
+msg(b"R", struct.pack(">I", 11) + ("r=%s,s=%s,i=4096" % (server_nonce, base64.b64encode(b"salt").decode())).encode())
+if sys.argv[2] == "noproof":
+    h = recv(5); recv(struct.unpack(">I", h[1:])[0] - 4)
+    msg(b"R", struct.pack(">I", 12) + b"v=" + base64.b64encode(b"x" * 32))
+c.recv(100)
+EOF
+fake() { # kind expected-text
+  local fp=$((PORT + 1 + RANDOM % 1000))
+  /usr/bin/python3 -I "$W/fake.py" "$fp" "$1" "$W/fake-$1.ready" & local f=$!
+  # Wait until it listens; a fixed 0.3 s was too short under load (local CI 2026-10-29 04:52).
+  for _ in $(seq 100); do [ -e "$W/fake-$1.ready" ] && break; /bin/sleep 0.1; done
+  printf '{"name":"DB","value":"%s","host":"127.0.0.1","port":%s,"user":"app","tls":"disable"}\n' "$PW" "$fp" | "$GATE" pg --state "$W/fake-$1" > "$W/fake-$1.out" 2>&1 & local g=$!
+  for _ in $(seq 50); do [ -s "$W/fake-$1/env" ] && break; /bin/sleep 0.1; done
+  local out; out=$( (. "$W/fake-$1/env"; "$PGBIN/psql" -XAtc 'select 1' 2>&1) || true)
+  { kill $g $f; wait $g $f; } 2>/dev/null || true
+  grep -q "$2" <<<"$out" && ok "fake server ($1) refused: $2" || bad "fake server $1: $out"
+}
+fake noproof "could not prove it knows the password"
+fake nonce "SCRAM answer is not acceptable"
+
+# N10: temporary roles. Each session logs in as a fresh member of "reader", which can read one table and nothing else;
+# the role is dropped when the session ends.
+admin() { PGPASSWORD=$PW "$PGBIN/psql" -h 127.0.0.1 -p "$PORT" -U app -d postgres -XAtc "$1"; }
+admin "create role reader nologin; create table notes(t text); insert into notes values ('hello'); grant select on notes to reader" >/dev/null
+printf '{"name":"DB","value":"%s","host":"127.0.0.1","port":%s,"user":"app","database":"postgres","tls":"disable","tempRole":"reader"}\n' "$PW" "$PORT" |
+  "$GATE" pg --state "$W/temp" > "$W/temp.out" 2>&1 & GT=$!
+for _ in $(seq 50); do [ -s "$W/temp/env" ] && break; /bin/sleep 0.1; done
+who=$( (. "$W/temp/env"; "$PGBIN/psql" -XAtc "select current_user ~ '^hp_tmp_', pg_has_role(current_user, 'reader', 'member'), (select t from notes), (select rolvaliduntil between now() and now() + interval '61 minutes' from pg_roles where rolname = current_user)" 2>&1) || true)
+[ "$who" = "t|t|hello|t" ] && ok "a session runs as a temporary member of reader, can read, and its role expires within the hour" || bad "temp role: $who"
+wr=$( (. "$W/temp/env"; "$PGBIN/psql" -XAtc "insert into notes values ('x')" 2>&1) || true)
+grep -q 'permission denied' <<<"$wr" && ok "the temporary role cannot write" || bad "temp role write: $wr"
+/bin/sleep 0.5
+left=$(admin "select count(*) from pg_roles where rolname like 'hp_tmp_%'")
+[ "$left" = 0 ] && ok "temporary roles are dropped when their session ends" || bad "roles left: $left"
+kill $GT 2>/dev/null || true
+
+remote=$(printf '{"name":"DB","value":"%s","host":"db.example.test","user":"app","tls":"disable"}\n' "$PW" | "$GATE" pg --state "$W/remote" 2>&1 || true)
+grep -q 'needs TLS' <<<"$remote" && ok "plain TCP to a remote server is refused" || bad "remote plain: $remote"
+
+leaks=$( { grep -rlF -f "$W/needle" "$W"/plain "$W"/tls "$W"/temp "$W"/fake-* "$W"/*.out 2>/dev/null || true; } | { grep -c . || true; } | tr -d ' ')
+echo "agent-side and gate files holding the real password: $leaks"
+[ "$leaks" = 0 ] || fail=1
+grep -q 'key=DB status=200 logged in as app' "$W/plain/audit.log" && ok "the login is in the gate log" || bad "audit: $(cat "$W/plain/audit.log")"
+[ $fail = 0 ] && echo "PGCHECK PASS" || { echo "PGCHECK FAIL"; exit 1; }

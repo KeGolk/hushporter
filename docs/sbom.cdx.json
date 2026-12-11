@@ -1,0 +1,443 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "hushporter:hushporter",
+      "description": "Helper, menu bar app, vault and broker (Swift).",
+      "licenses": [
+        {
+          "license": {
+            "name": "FSL-1.1-ALv2"
+          }
+        }
+      ],
+      "name": "hushporter",
+      "properties": [
+        {
+          "name": "hushporter:installed-to",
+          "value": "/usr/local/libexec/hushporter"
+        }
+      ],
+      "supplier": {
+        "name": "KeGolk"
+      },
+      "type": "application",
+      "version": "1.0.0"
+    },
+    {
+      "bom-ref": "hushporter:hushporter-chrome-extension",
+      "components": [
+        {
+          "bom-ref": "hushporter-chrome-extension:browser/chrome/background.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "fe57a661c1be194ced031243aa3496dea8e283d959e0300b549e840c17afa8b1"
+            }
+          ],
+          "name": "browser/chrome/background.js",
+          "type": "file"
+        },
+        {
+          "bom-ref": "hushporter-chrome-extension:browser/chrome/manifest.json",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "9ecd727251849b61cac1127047484dcd78117f1e314e39cf75c2e3b3f3821a9b"
+            }
+          ],
+          "name": "browser/chrome/manifest.json",
+          "type": "file"
+        }
+      ],
+      "description": "Chrome login-fill extension, copied as is.",
+      "licenses": [
+        {
+          "license": {
+            "name": "FSL-1.1-ALv2"
+          }
+        }
+      ],
+      "name": "hushporter-chrome-extension",
+      "properties": [
+        {
+          "name": "hushporter:installed-to",
+          "value": "/usr/local/libexec/hushporter"
+        }
+      ],
+      "supplier": {
+        "name": "KeGolk"
+      },
+      "type": "application",
+      "version": "1.0.0"
+    },
+    {
+      "bom-ref": "hushporter:hushporter-gate",
+      "description": "Placeholder swap proxy that `hushporter gate` starts (Swift).",
+      "licenses": [
+        {
+          "license": {
+            "name": "FSL-1.1-ALv2"
+          }
+        }
+      ],
+      "name": "hushporter-gate",
+      "properties": [
+        {
+          "name": "hushporter:installed-to",
+          "value": "/usr/local/libexec/hushporter"
+        }
+      ],
+      "supplier": {
+        "name": "KeGolk"
+      },
+      "type": "application",
+      "version": "1.0.0"
+    },
+    {
+      "bom-ref": "hushporter:hushporter-import-helper",
+      "description": "Sandboxed password-export parser (Swift).",
+      "licenses": [
+        {
+          "license": {
+            "name": "FSL-1.1-ALv2"
+          }
+        }
+      ],
+      "name": "hushporter-import-helper",
+      "properties": [
+        {
+          "name": "hushporter:installed-to",
+          "value": "/usr/local/libexec/hushporter"
+        }
+      ],
+      "supplier": {
+        "name": "KeGolk"
+      },
+      "type": "application",
+      "version": "1.0.0"
+    },
+    {
+      "bom-ref": "hushporter:hushporter-mcp",
+      "description": "MCP server agents launch (Swift).",
+      "licenses": [
+        {
+          "license": {
+            "name": "FSL-1.1-ALv2"
+          }
+        }
+      ],
+      "name": "hushporter-mcp",
+      "properties": [
+        {
+          "name": "hushporter:installed-to",
+          "value": "/usr/local/libexec/hushporter"
+        }
+      ],
+      "supplier": {
+        "name": "KeGolk"
+      },
+      "type": "application",
+      "version": "1.0.0"
+    },
+    {
+      "bom-ref": "hushporter:hushporter-mod",
+      "components": [
+        {
+          "bom-ref": "hushporter-mod:.claude-plugin/marketplace.json",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "41f97cacd1208527980df9ed9172b4f779366e47fcde824686dc5eb36b185eed"
+            }
+          ],
+          "name": ".claude-plugin/marketplace.json",
+          "type": "file"
+        },
+        {
+          "bom-ref": "hushporter-mod:.claude-plugin/plugin.json",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "4591dd934e58742091e1ffbca67a72ab7b711aac946a6f8d8de1c5b788eb46b7"
+            }
+          ],
+          "name": ".claude-plugin/plugin.json",
+          "type": "file"
+        },
+        {
+          "bom-ref": "hushporter-mod:hooks/hooks.json",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "d842d789476d67282d0f04b7e5fdc68a3d981ccec65dd79cfa2d11eed13fb828"
+            }
+          ],
+          "name": "hooks/hooks.json",
+          "type": "file"
+        },
+        {
+          "bom-ref": "hushporter-mod:hooks/register.tsx",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "be38023c14067a52cd0f7273964e2c58c4dfb374724b889f42f1128ac8b1eedd"
+            }
+          ],
+          "name": "hooks/register.tsx",
+          "type": "file"
+        },
+        {
+          "bom-ref": "hushporter-mod:types/index.d.ts",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "69f88d064c29829f1398e8fd1fffc13694bb745c49c114350f88215ccc0f75cd"
+            }
+          ],
+          "name": "types/index.d.ts",
+          "type": "file"
+        }
+      ],
+      "description": "Claude Code mod, copied as is.",
+      "licenses": [
+        {
+          "license": {
+            "name": "FSL-1.1-ALv2"
+          }
+        }
+      ],
+      "name": "hushporter-mod",
+      "properties": [
+        {
+          "name": "hushporter:installed-to",
+          "value": "/usr/local/libexec/hushporter"
+        }
+      ],
+      "supplier": {
+        "name": "KeGolk"
+      },
+      "type": "application",
+      "version": "1.0.0"
+    },
+    {
+      "bom-ref": "third-party:blake3",
+      "components": [
+        {
+          "bom-ref": "blake3:native/Sources/CBLAKE3/blake3.c",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "0cd1d6aa002ac44cbf0b0cff5d3f23df3fd190fdc25dfc6d7f3de2afeffba5bd"
+            }
+          ],
+          "name": "native/Sources/CBLAKE3/blake3.c",
+          "type": "file"
+        },
+        {
+          "bom-ref": "blake3:native/Sources/CBLAKE3/blake3_dispatch.c",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "a6cef5c497d95c8f7fcde6e1a8e140637f3260b31e911319e69cf5069459b635"
+            }
+          ],
+          "name": "native/Sources/CBLAKE3/blake3_dispatch.c",
+          "type": "file"
+        },
+        {
+          "bom-ref": "blake3:native/Sources/CBLAKE3/blake3_impl.h",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "65cf3597897090e8ded5968e3c26304a65b0091e8fabfa434c3d1a5eef29cb17"
+            }
+          ],
+          "name": "native/Sources/CBLAKE3/blake3_impl.h",
+          "type": "file"
+        },
+        {
+          "bom-ref": "blake3:native/Sources/CBLAKE3/blake3_portable.c",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "2bc25b0dad67b4329d0b49cfa075ab2b0d04e424addbddc4e9c389c52a192524"
+            }
+          ],
+          "name": "native/Sources/CBLAKE3/blake3_portable.c",
+          "type": "file"
+        },
+        {
+          "bom-ref": "blake3:native/Sources/CBLAKE3/include/blake3.h",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "ca1e562d173c264c19b2a89d179f5fa94000966b6b8f4182b6682e136a8cbfdf"
+            }
+          ],
+          "name": "native/Sources/CBLAKE3/include/blake3.h",
+          "type": "file"
+        }
+      ],
+      "description": "Content hashing for Cloudflare Pages asset keys. Upstream source copied without local changes.",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/BLAKE3-team/BLAKE3/tree/df610ddc3b93841ffc59a87e3da659a15910eb46/c"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "CC0-1.0"
+          }
+        }
+      ],
+      "name": "BLAKE3 (portable C)",
+      "properties": [
+        {
+          "name": "hushporter:vendored-at",
+          "value": "native/Sources/CBLAKE3"
+        },
+        {
+          "name": "hushporter:upstream-commit",
+          "value": "df610ddc3b93841ffc59a87e3da659a15910eb46"
+        }
+      ],
+      "purl": "pkg:generic/blake3@1.8.2?vcs_url=git%2Bhttps://github.com/BLAKE3-team/BLAKE3%40df610ddc3b93841ffc59a87e3da659a15910eb46",
+      "supplier": {
+        "name": "BLAKE3 team"
+      },
+      "type": "library",
+      "version": "1.8.2"
+    },
+    {
+      "bom-ref": "third-party:zxcvbn",
+      "components": [
+        {
+          "bom-ref": "zxcvbn:native/Resources/zxcvbn-LICENSE.txt",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "8fd6c9ffe44291acd207a4d3cf7d6db5ac05f585ee1cf45db9fc6b153b08990f"
+            }
+          ],
+          "name": "native/Resources/zxcvbn-LICENSE.txt",
+          "type": "file"
+        },
+        {
+          "bom-ref": "zxcvbn:native/Resources/zxcvbn.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "f42c651f40506acb6b662490f338dd47a5951d3312039c4ab8fe5090484f351a"
+            }
+          ],
+          "name": "native/Resources/zxcvbn.js",
+          "type": "file"
+        }
+      ],
+      "description": "Password strength scores. Copied as is and installed next to the helper.",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dropbox/zxcvbn"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "name": "zxcvbn",
+      "properties": [
+        {
+          "name": "hushporter:vendored-at",
+          "value": "native/Resources"
+        }
+      ],
+      "purl": "pkg:npm/zxcvbn@4.4.2",
+      "supplier": {
+        "name": "Dan Wheeler and Dropbox, Inc."
+      },
+      "type": "library",
+      "version": "4.4.2"
+    }
+  ],
+  "dependencies": [
+    {
+      "dependsOn": [
+        "hushporter:hushporter",
+        "hushporter:hushporter-chrome-extension",
+        "hushporter:hushporter-gate",
+        "hushporter:hushporter-import-helper",
+        "hushporter:hushporter-mcp",
+        "hushporter:hushporter-mod"
+      ],
+      "ref": "hushporter"
+    },
+    {
+      "dependsOn": [
+        "third-party:blake3",
+        "third-party:zxcvbn"
+      ],
+      "ref": "hushporter:hushporter"
+    },
+    {
+      "dependsOn": [
+        "third-party:blake3"
+      ],
+      "ref": "hushporter:hushporter-gate"
+    },
+    {
+      "dependsOn": [
+        "third-party:blake3"
+      ],
+      "ref": "hushporter:hushporter-import-helper"
+    },
+    {
+      "dependsOn": [],
+      "ref": "third-party:blake3"
+    },
+    {
+      "dependsOn": [],
+      "ref": "third-party:zxcvbn"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "hushporter",
+      "description": "Lets AI agents use secrets without seeing them (macOS).",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/KeGolk/hushporter"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "FSL-1.1-ALv2"
+          }
+        }
+      ],
+      "name": "hushporter",
+      "supplier": {
+        "name": "KeGolk"
+      },
+      "type": "application",
+      "version": "1.0.0"
+    },
+    "properties": [
+      {
+        "name": "hushporter:note",
+        "value": "Installed files are hashed at install time into SHA256SUMS; binaries are not listed with hashes here because each build is signed with a local identity."
+      }
+    ]
+  },
+  "serialNumber": "urn:uuid:e5c68c51-7716-5001-b58a-4f1703472ae4",
+  "specVersion": "1.6",
+  "version": 1
+}

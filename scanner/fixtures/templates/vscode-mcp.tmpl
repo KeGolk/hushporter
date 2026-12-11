@@ -1,0 +1,7 @@
+{
+  "servers": {
+    "perplexity": {"type": "stdio", "command": "npx", "args": ["-y", "server-perplexity-ask"], "env": {"PERPLEXITY_API_KEY": "{{vs1:shape:perplexity key}}"}},
+    "remote": {"type": "http", "url": "https://mcp.fixture.test/mcp", "headers": {"Authorization": "Bearer {{vs2:shape:xai key}}"}}
+  },
+  "inputs": []
+}

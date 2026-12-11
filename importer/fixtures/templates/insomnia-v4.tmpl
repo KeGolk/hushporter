@@ -1,0 +1,8 @@
+#! fixture insomnia-v4 (made-up values are filled in at run time)
+{"_type": "export", "__export_format": 4, "__export_date": "2026-01-01T00:00:00.000Z", "__export_source": "insomnia.desktop.app:v2023.5.8",
+ "resources": [
+  {"_id": "env_{{i1:hex:16}}", "_type": "environment", "name": "Base Environment", "data": {"base_url": "https://api.{{h1:host}}", "api_token": "{{k1:random:40}}"}},
+  {"_id": "req_{{i2:hex:16}}", "_type": "request", "name": "List", "method": "GET", "url": "{{ _.base_url }}/list",
+   "authentication": {"type": "bearer", "token": "{{k2:random:36}}"}},
+  {"_id": "req_{{i3:hex:16}}", "_type": "request", "name": "Templated", "authentication": {"type": "bearer", "token": "{{ _.api_token }}"}}
+ ]}

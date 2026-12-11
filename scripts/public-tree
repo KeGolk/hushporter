@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Build the tree of a public Hushporter repository from one commit, scan it, and make a local one-commit repository
+# for review. It pushes nothing and changes nothing in this checkout.
+#
+#   scripts/public-tree COMMIT OUTDIR [--terms FILE]
+#
+# The public repository starts fresh, so none of this repository's history, branches, pull requests or old licence
+# goes with it. It refuses when:
+#   - LICENSE is not the Functional Source License (the public tree starts under FSL, never Apache-2.0),
+#   - a path listed in scripts/public-exclude.txt is still there after removal (a typo in the list),
+#   - the pre-publish scan finds anything: gitleaks, a home folder, a private Claude link, or one of your private words
+#     (terms file: --terms, $PREPUBLIC_TERMS, or ~/.config/prepublic/terms.txt; one regular expression per line,
+#     kept outside every repository). Put client and employer names in it: the scan then refuses a tree that still
+#     holds them.
+# Needs git, Node 22, gitleaks, and protocol/tools/prepublic-scan.mjs (from Stand-in, copied by its sync script).
+set -euo pipefail
+commit=${1:?usage: scripts/public-tree COMMIT OUTDIR [--terms FILE]}
+out=${2:?usage: scripts/public-tree COMMIT OUTDIR [--terms FILE]}
+shift 2
+terms=()
+if [ "${1:-}" = "--terms" ]; then terms=(--terms "${2:?--terms needs a file}"); fi
+here=$(cd "$(dirname "$0")/.." && pwd)
+scan="$here/protocol/tools/prepublic-scan.mjs"
+[ -f "$scan" ] || { echo "public-tree: $scan is missing (sync Stand-in first)" >&2; exit 2; }
+[ ! -e "$out" ] || { echo "public-tree: $out exists; give a new folder" >&2; exit 2; }
+rev=$(git -C "$here" rev-parse --verify "$commit^{commit}")
+
+mkdir -p "$out"
+git -C "$here" archive --format=tar "$rev" | tar -x -C "$out"
+
+# Paths that stay in the private archive only.
+while IFS= read -r p; do
+  p=${p%%#*}; p=${p%"${p##*[![:space:]]}"}
+  [ -n "$p" ] || continue
+  case "$p" in /*|*..*) echo "public-tree: bad path in exclude list: $p" >&2; exit 2;; esac
+  rm -rf -- "${out:?}/$p"
+  [ ! -e "$out/$p" ] || { echo "public-tree: could not remove $p" >&2; exit 1; }
+done < "$here/scripts/public-exclude.txt"
+
+grep -q 'Functional Source License' "$out/LICENSE" 2>/dev/null || {
+  echo "public-tree: LICENSE at $rev is not the Functional Source License; refusing" >&2; exit 1; }
+
+git -C "$out" init -q -b main
+git -C "$out" add -A
+GIT_AUTHOR_NAME=KeGolk GIT_AUTHOR_EMAIL=38468432+KeGolk@users.noreply.github.com \
+GIT_COMMITTER_NAME=KeGolk GIT_COMMITTER_EMAIL=38468432+KeGolk@users.noreply.github.com \
+  git -C "$out" -c commit.gpgsign=false commit -q -m "Hushporter, first public commit
+
+Built from the private repository at ${rev:0:12} by scripts/public-tree."
+
+status=0
+node "$scan" --tree ${terms[@]+"${terms[@]}"} "$out" || status=$?
+if [ "$status" -ne 0 ]; then
+  echo "public-tree: the scan did not pass (exit $status); the folder stays for you to look at: $out" >&2
+  exit 1
+fi
+echo "public-tree: $out holds one commit built from ${rev:0:12}, scanned clean. Nothing was pushed."

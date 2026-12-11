@@ -1,0 +1,12 @@
+# zsh setup
+export PATH="/opt/homebrew/bin:$PATH"
+export EDITOR=nvim
+export GITHUB_TOKEN={{z1:shape:github token}}
+export ANTHROPIC_API_KEY="{{z2:shape:api key@sk-ant-}}"
+export OPENAI_BASE_URL=https://api.openai.com/v1
+export HOMEBREW_GITHUB_API_TOKEN=${GITHUB_TOKEN}
+export DB_PASSWORD='{{z3:password:14}}'
+export CLOUDFLARE_API_TOKEN={{z4:random:40}}
+export MAX_TOKENS=4096
+export SESSION_TTL=3600
+alias ll='ls -la'

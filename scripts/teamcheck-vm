@@ -1,0 +1,52 @@
+#!/bin/bash
+# N4 team mode across two throwaway macOS VMs (tart, macos-sequoia-base). Run on the host after starting both VMs
+# with the shared folder mounted and a debug hushporter built inside one of them at share/hp-vm. VM1 signs the
+# rules; VM2 gets them through its own folder, copied the way a git pull would. Debug-only test switches skip panels.
+set -u
+T=~/.cache/hushporter-repo/tart/tart.app/Contents/MacOS/tart
+SH=~/.cache/hushporter-repo/vmshare
+H='"/Volumes/My Shared Files/share/hp-vm"'; D='"/Volumes/My Shared Files/share/team9"'
+E='export HUSHPORTER_TEST_STATE=$HOME/hp-state; mkdir -p $HOME/hp-state;'
+fail=0
+ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fail=1; }
+v1() { $T exec hp-team bash -c "$E $1" 2>&1; }
+v2() { $T exec hp-team2 bash -c "$E $1" 2>&1; }
+D2='$HOME/teamcopy'
+sync() { # copies the team folder VM1 wrote into VM2's own folder, as a git pull would
+  for f in team.json policy.json policy.sig; do
+    v1 "cat $D/$f" > "$SH/x.$f"
+    $T exec -i hp-team2 bash -c "mkdir -p \$HOME/teamcopy; cat > \$HOME/teamcopy/$f" < "$SH/x.$f"
+  done
+}
+
+VALUE="hpteam$(openssl rand -hex 16)"
+R=$(openssl rand -hex 3 | tr a-f A-F); GH=GH_$R; OAI=OAI_$R
+v2 "rm -f \$HOME/hp-state/team.json"
+v1 "rm -f \$HOME/hp-state/team.json; HUSHPORTER_TEAM_TEST_APPROVE=yes $H team init $D acme >/dev/null; HUSHPORTER_TEST_CONFIRM=yes $H rule $GH hosts api.github.com >/dev/null; HUSHPORTER_TEST_CONFIRM=yes $H rule $OAI hosts api.openai.com >/dev/null; printf %s $VALUE | HUSHPORTER_TEST_CONFIRM=yes $H add $GH --stdin >/dev/null; $H team export" | tail -1
+v1 "grep -rqF $VALUE $D" >/dev/null && bad "the key value reached the shared folder" || ok "the shared folder holds rules, never the key value"
+
+sync
+out=$(v2 "mkdir -p \$HOME/hp-state; HUSHPORTER_TEAM_TEST_APPROVE=yes $H team join $D2 && HUSHPORTER_TEST_CONFIRM=yes $H team pull")
+grep -q "$GH: new key" <<<"$out" && grep -q "$OAI: new key" <<<"$out" && grep "no value on this Mac yet for:" <<<"$out" | grep -q "$GH" && grep "no value on this Mac yet for:" <<<"$out" | grep -q "$OAI" && ok "VM2 joined and pulled both rules; values stay on VM1" || bad "join/pull: $out"
+v2 "$H has $GH" | grep -q missing && ok "VM2 has no value for $GH" || bad "VM2 got a value"
+
+# Narrowing: applies with no panel at all (no confirm switch set; a panel in a headless VM would hang until timeout).
+v1 "$H rule $GH ask >/dev/null; $H team export >/dev/null"; sync
+out=$(v2 "perl -e 'alarm shift; exec @ARGV' 30 $H team pull"); rc=$?
+[ $rc = 0 ] && grep -q "$GH: automatic to ask" <<<"$out" && ok "a narrowing rule applies without asking" || bad "narrowing ($rc): $out"
+
+# Widening: without approval nothing changes.
+v1 "HUSHPORTER_TEST_CONFIRM=yes $H rule $GH hosts api.github.com evil.test >/dev/null; $H team export >/dev/null"; sync
+v2 "perl -e 'alarm shift; exec @ARGV' 20 $H team pull" >/dev/null; rc=$?
+hosts=$(v2 "$H status --json" | /usr/bin/python3 -c "import json,sys;print([k['hosts'] for k in json.load(sys.stdin)['keys'] if k['name']=='"$GH"'])")
+[ $rc != 0 ] && ! grep -q evil.test <<<"$hosts" && ok "a widening rule waits for the user (pull stopped at the panel, hosts still $hosts)" || bad "widening applied without asking: $hosts"
+
+# Tampering: one changed byte in the shared file, signature kept.
+v2 "/usr/bin/python3 -c \"import sys;p=sys.argv[1];s=open(p).read();open(p,'w').write(s.replace('api.github.com','api.github.con',1))\" \$HOME/teamcopy/policy.json"
+out=$(v2 "perl -e 'alarm shift; exec @ARGV' 20 $H team pull"); rc=$?
+[ $rc != 0 ] && grep -q 'not signed by the team key this Mac trusts' <<<"$out" && ok "a tampered rules file is refused" || bad "tamper ($rc): $out"
+
+# A forged team key in the folder does not help: VM2 trusts the key it saw at join.
+v2 "/usr/bin/python3 -c \"import sys,json,base64,os;p=sys.argv[1];j=json.load(open(p));j['publicKey']=base64.b64encode(os.urandom(32)).decode();json.dump(j,open(p,'w'))\" \$HOME/teamcopy/team.json"
+out=$(v2 "perl -e 'alarm shift; exec @ARGV' 20 $H team pull"); [ $? != 0 ] && ok "replacing team.json in the folder changes nothing for a member" || bad "forged key: $out"
+[ $fail = 0 ] && echo "TEAMCHECK PASS" || { echo "TEAMCHECK FAIL"; exit 1; }

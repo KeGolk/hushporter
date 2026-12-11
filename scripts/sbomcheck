@@ -1,0 +1,82 @@
+#!/bin/bash
+# M20: docs/sbom.cdx.json must match what is in the tree, and the pinned vendored files must be the pinned files.
+# Regenerates the SBOM into a temp file and compares. Checks that the zxcvbn files still match the hashes install.sh
+# pins, and that the BLAKE3 version in blake3.h is the one THIRD_PARTY_NOTICES.md names. Needs no build, no network.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+fail=0
+bad() { echo "FAIL: $*"; fail=1; }
+
+"$here/scripts/sbom" --out "$tmp/sbom.json" >/dev/null || { echo "FAIL: scripts/sbom did not run"; exit 1; }
+if cmp -s "$tmp/sbom.json" "$here/docs/sbom.cdx.json"; then
+  echo "ok: docs/sbom.cdx.json is current"
+else
+  bad "docs/sbom.cdx.json is out of date (a vendored file, the version or the file list changed); run scripts/sbom and review the diff"
+  diff "$here/docs/sbom.cdx.json" "$tmp/sbom.json" | head -20
+fi
+
+for f in zxcvbn.js zxcvbn-LICENSE.txt; do
+  pin=$(sed -n "s/^pinned $f \([0-9a-f]\{64\}\)\$/\1/p" "$here/install.sh")
+  got=$(shasum -a 256 "$here/native/Resources/$f" | cut -d' ' -f1)
+  if [ -z "$pin" ]; then bad "no pin for $f in install.sh"
+  elif [ "$pin" = "$got" ]; then echo "ok: $f matches the install.sh pin"
+  else bad "$f is $got but install.sh pins $pin"; fi
+done
+
+ver=$(sed -n 's/.*BLAKE3_VERSION_STRING "\([^"]*\)".*/\1/p' "$here/native/Sources/CBLAKE3/include/blake3.h")
+if [ -n "$ver" ] && grep -qF "BLAKE3 $ver," "$here/THIRD_PARTY_NOTICES.md"; then echo "ok: BLAKE3 $ver is the version in THIRD_PARTY_NOTICES.md"
+else bad "BLAKE3 version '$ver' in blake3.h is not the one THIRD_PARTY_NOTICES.md names"; fi
+
+# Every SBOM file entry must exist and carry the hash on disk now (a second look at what the diff above covers).
+python3 - "$here" <<'PY' || fail=1
+import json, hashlib, os, sys
+here = sys.argv[1]
+bom = json.load(open(os.path.join(here, "docs/sbom.cdx.json")))
+bad = 0
+def walk(cs):
+    global bad
+    for c in cs:
+        if c["type"] == "file":
+            p = os.path.join(here, c["name"])
+            h = hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.exists(p) else None
+            if h != c["hashes"][0]["content"]:
+                print("FAIL: hash differs or file missing:", c["name"]); bad = 1
+        walk(c.get("components", []))
+walk(bom["components"])
+if not bad: print("ok: every file hash in the SBOM matches the file")
+sys.exit(bad)
+PY
+# Regenerate from a disposable plugin manifest to catch hardcoded application licenses.
+python3 - "$here" "$tmp" <<'PYTEST' || fail=1
+import json, shutil, subprocess, sys
+from pathlib import Path
+
+root, tmp = map(Path, sys.argv[1:])
+fixture = tmp / "license-fixture"
+manifest = Path(".claude-plugin/plugin.json")
+(fixture / manifest.parent).mkdir(parents=True)
+(fixture / "scripts").mkdir()
+shutil.copy2(root / "scripts/sbom", fixture / "scripts/sbom")
+for folder in ["browser", "native", "hooks", "types"]:
+    (fixture / folder).symlink_to(root / folder, target_is_directory=True)
+(fixture / ".claude-plugin/marketplace.json").symlink_to(root / ".claude-plugin/marketplace.json")
+(fixture / "scripts/schemas").symlink_to(root / "scripts/schemas", target_is_directory=True)
+
+metadata = json.loads((root / manifest).read_text())
+original = json.loads((root / "docs/sbom.cdx.json").read_text())
+vendor = [c for c in original["components"] if c["type"] == "library"]
+for value, field in [("Apache-2.0", "id"), ("FSL-1.1-ALv2", "name"), ("MIT", "id")]:
+    (fixture / manifest).write_text(json.dumps(dict(metadata, license=value)))
+    result = subprocess.check_output([str(fixture / "scripts/sbom"), "--out", "-"])
+    bom = json.loads(result)
+    apps = [bom["metadata"]["component"]] + [c for c in bom["components"] if c["type"] == "application"]
+    for app in apps:
+        if app["licenses"] != [{"license": {field: value}}]:
+            sys.exit(f"FAIL: {app['bom-ref']} does not report the manifest license {value} as {field}")
+    if [c for c in bom["components"] if c["type"] == "library"] != vendor:
+        sys.exit("FAIL: the product license changed third-party metadata")
+    print(f"ok: {value} comes from the manifest for {len(apps)} applications and third-party metadata matches")
+PYTEST
+
+[ "$fail" = 0 ] && echo "SBOMCHECK PASS" || { echo "SBOMCHECK FAIL"; exit 1; }

@@ -1,0 +1,456 @@
+#!/usr/bin/python3 -I
+"""Release baseline for Hushporter: speed, memory and CPU of the installed build and of an optimised build of the
+same source. Writes one JSON file (scripts/bench/baseline-VERSION.json is the committed one) and, with --check, fails
+when a number is past its ceiling in scripts/bench/ceilings.json. docs/BENCHMARKS.md explains every number.
+
+  scripts/bench/baseline [--runs 5] [--soak 600] [--out FILE] [--check] [--quick]
+
+Needs no vault item, no Touch ID and no install. Every key is a made-up random value (BENCH_KEY_n), never printed.
+The gate and spawn numbers come from `swift build -c release -Xswiftc -DDEBUG` of this checkout, built in
+~/.cache/hushporter-repo/bench-opt (never a path install.sh reads): the same optimiser as the installed build, plus the
+debug-only test upstream that sends the gate's requests to a local server instead of the internet. The installed
+binaries give the sizes, the start times, and the memory, CPU and wakeups of the gate and menu bar app already running.
+Run it on power, with nothing heavy running; it takes about 20 minutes with the defaults.
+"""
+import argparse, http.client, json, os, re, secrets, shutil, signal, statistics, subprocess, sys, tempfile, threading, time
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+INST = "/usr/local/libexec/hushporter"
+OPT = os.path.expanduser("~/.cache/hushporter-repo/bench-opt")
+KEYS = 50
+
+
+# ---------------------------------------------------------------- local upstream and approver (a child process)
+def serve(ready):
+    big = (b'{"line":"plain response text with no keys in it"}\n' * 21000)[: 1 << 20]
+    marks, lock = {}, threading.Lock()
+
+    def mark(path, what):
+        m = re.search(r"/held/(\d+)", path)
+        if m:
+            with lock:
+                marks.setdefault(m.group(1), {})[what] = time.monotonic()
+
+    class Up(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *a): pass
+        def send(self, body):
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        def do_GET(self):
+            p = self.path
+            if p.startswith("/held/"): mark(p, "upstream"); return self.send(b'{"ok":true}')
+            if p.startswith("/1mb"): return self.send(big)
+            if p == "/_marks":
+                with lock:
+                    b = json.dumps(marks).encode(); marks.clear()
+                return self.send(b)
+            self.send(b'{"ok":true}')
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0); self.rfile.read(n)
+            self.send(json.dumps({"got": n}).encode())
+
+    class Approver(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *a): pass
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            card = json.loads(self.rfile.read(n))
+            mark(card.get("path", ""), "card")
+            body = json.dumps({"decision": "allow", "digest": card["digest"]}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body); self.wfile.flush()
+            mark(card.get("path", ""), "answer")
+
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 512
+        def handle_error(self, request, address): pass   # a load client hanging up at the end of a run
+    up = Server(("127.0.0.1", 0), Up); ap = Server(("127.0.0.1", 0), Approver)
+    up.daemon_threads = ap.daemon_threads = True
+    threading.Thread(target=ap.serve_forever, daemon=True).start()
+    with open(ready + ".tmp", "w") as f: json.dump({"up": up.server_address[1], "approver": ap.server_address[1]}, f)
+    os.rename(ready + ".tmp", ready)
+    up.serve_forever()
+
+
+# ---------------------------------------------------------------- helpers
+def pct(xs, p):
+    s = sorted(xs)
+    return s[min(len(s) - 1, max(0, int(round(p / 100 * len(s) + 0.5)) - 1))] if s else None
+
+def agg(values):
+    """Median and spread over runs."""
+    v = [x for x in values if x is not None]
+    if not v: return None
+    return {"median": round(statistics.median(v), 3), "min": round(min(v), 3), "max": round(max(v), 3), "runs": [round(x, 3) for x in v]}
+
+def cputime(pid):
+    out = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    if not out: return None
+    secs = 0.0
+    for part in out.split(":"): secs = secs * 60 + float(part)
+    return secs
+
+def rss_mb(pid):
+    out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return round(int(out) / 1024, 2) if out else None
+
+def wall_ms(cmd, env=None, n=1):
+    out = []
+    for _ in range(n):
+        t = time.perf_counter()
+        r = subprocess.run(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        out.append(((time.perf_counter() - t) * 1000, r.returncode))
+    return out
+
+def say(*a): print(*a, file=sys.stderr, flush=True)
+
+
+class Client:
+    def __init__(self, port): self.port = port; self.c = None; self.connects = 0
+    def go(self, method, path, headers, body=None):
+        if self.c is None: self.c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60); self.connects += 1
+        t = time.perf_counter()
+        self.c.request(method, path, body=body, headers=headers)
+        r = self.c.getresponse(); d = r.read()
+        ms = (time.perf_counter() - t) * 1000
+        if r.status != 200: raise RuntimeError(f"{method} {path}: HTTP {r.status} {d[:200]!r}")
+        if r.will_close: self.c.close(); self.c = None
+        return ms, len(d)
+
+
+def load_worker(port, path, header, n, secs, start_at, rate=0.0):
+    """One HTTP/1.1 keep-alive connection, sequential GETs: n of them, or as many as fit in secs (at most rate a second)."""
+    while time.time() < start_at: time.sleep(0.001)
+    cl, h, done, fails = Client(port), ({"Authorization": header} if header else {}), 0, 0
+    stop = start_at + secs if secs else None
+    while (done < n) if not secs else (time.time() < stop):
+        if rate:
+            due = start_at + done / rate
+            if due > time.time(): time.sleep(due - time.time())
+        try: cl.go("GET", path, h); done += 1
+        except Exception: fails += 1; cl.c = None
+        if fails > 100: break
+    print(json.dumps({"done": done, "failed": fails, "end": time.time(), "connects": cl.connects}))
+
+
+def load(port, path, conc, n=None, secs=None, header=None, rate=0):
+    """conc processes (no shared interpreter lock), one keep-alive connection each, started together."""
+    start_at = time.time() + 0.5 + conc * 0.02
+    args = [sys.executable, "-I", os.path.abspath(__file__), "--load", str(port), path, header or "", str((n or 0) // conc), str(secs or 0), repr(start_at), str(rate / conc)]
+    ps = [subprocess.Popen(args, stdout=subprocess.PIPE, text=True) for _ in range(conc)]
+    rows = [json.loads(p.communicate()[0]) for p in ps]
+    done = sum(r["done"] for r in rows)
+    return {"rps": done / (max(r["end"] for r in rows) - start_at), "complete": done, "failed": sum(r["failed"] for r in rows),
+            "connects": sum(r["connects"] for r in rows)}
+
+
+# ---------------------------------------------------------------- sections
+def environment():
+    q = lambda *c: subprocess.run(c, capture_output=True, text=True).stdout.strip()
+    inst = q(INST + "/hushporter", "--version")
+    cd = re.search(r"CDHash=(\w+)", subprocess.run(["codesign", "-dvvv", INST + "/hushporter"], capture_output=True, text=True).stderr)
+    return {"date": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "machine": q("sysctl", "-n", "machdep.cpu.brand_string"),
+            "memory_gb": int(q("sysctl", "-n", "hw.memsize")) >> 30, "macos": q("sw_vers", "-productVersion"),
+            "power": "AC" if "AC Power" in q("pmset", "-g", "batt") else "battery",
+            "installed": inst, "installed_cdhash": cd.group(1) if cd else None,
+            "source": q("git", "-C", REPO, "rev-parse", "--short", "HEAD"),
+            "source_clean": subprocess.run(["git", "-C", REPO, "diff", "--quiet", "HEAD", "--", "native", "egress", "mcp"]).returncode == 0,
+            "swift": q("swift", "--version").splitlines()[0] if q("swift", "--version") else None,
+            "loadavg_start": q("sysctl", "-n", "vm.loadavg").strip("{} "), "cores": int(q("sysctl", "-n", "hw.ncpu"))}
+
+
+def installed_files():
+    files = {}
+    for root, _, names in os.walk(INST):
+        for nm in names:
+            p = os.path.join(root, nm)
+            if not os.path.islink(p): files[os.path.relpath(p, INST)] = os.path.getsize(p)
+    du = int(subprocess.run(["du", "-sk", INST], capture_output=True, text=True).stdout.split()[0])
+    archs = {b: subprocess.run(["lipo", "-archs", os.path.join(INST, b)], capture_output=True, text=True).stdout.strip()
+             for b in ("hushporter", "hushporter-gate", "hushporter-mcp", "hushporter-import-helper") if os.path.exists(os.path.join(INST, b))}
+    main = {k: v for k, v in files.items() if "/" not in k and not k.endswith((".txt", ".js")) and k != "SHA256SUMS"}
+    return {"binaries_bytes": main, "archs": archs, "tree_kb": du, "tree_files": len(files), "files_bytes": files}
+
+
+def start_times(runs, w):
+    hp = INST + "/hushporter"
+    res = {"version_cold": [], "version_warm_p50": [], "status_cold": [], "status_warm_p50": [], "status_rc": None}
+    for i in range(runs):
+        # Cold: the first start of a new copy of the signed binary (a new file, so the kernel validates its code
+        # signature and dyld builds its launch closure again). The page cache cannot be emptied without root.
+        d = os.path.join(w, f"cold{i}"); os.makedirs(d); c = os.path.join(d, "hushporter"); shutil.copy2(hp, c)
+        res["version_cold"].append(wall_ms([c, "--version"])[0][0])
+        c2 = os.path.join(d, "hushporter2"); shutil.copy2(hp, c2)
+        ms, rc = wall_ms([c2, "status"])[0]
+        res["status_cold"].append(ms); res["status_rc"] = rc
+        res["version_warm_p50"].append(pct([m for m, _ in wall_ms([hp, "--version"], n=20)], 50))
+        res["status_warm_p50"].append(pct([m for m, _ in wall_ms([hp, "status"], n=20)], 50))
+    return {k: (agg(v) if isinstance(v, list) else v) for k, v in res.items()}
+
+
+def rusage(pid):
+    """The kernel's counters for one process (proc_pid_rusage, RUSAGE_INFO_V2): wakeups and memory footprint. top's
+    IDLEW column reads 0 here even for a process that wakes 100 times a second, so it is not used."""
+    import ctypes, struct
+    buf = ctypes.create_string_buffer(512)
+    if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(int(pid), 2, buf) != 0: return None
+    u = struct.unpack_from("<16s10Q", buf.raw)
+    return {"wakeups": u[3] + u[4], "footprint_mb": round(u[8] / 1048576, 2)}
+
+
+def live_processes(idle_secs):
+    """The installed menu bar app, broker and gate already running: memory, CPU and wakeups over an idle window. A
+    process that sleeps 10 ms in a loop is the positive control: it must show about 100 wakeups a second."""
+    pg = lambda pat: (subprocess.run(["pgrep", "-f", pat], capture_output=True, text=True).stdout.split() or [None])[0]
+    ctl = subprocess.Popen([sys.executable, "-I", "-c", "import time\nwhile 1: time.sleep(0.01)"])
+    time.sleep(1)
+    procs = {"menu bar app": pg(INST + "/hushporter app"), "broker (hushporter gate)": pg(INST + "/hushporter gate"),
+             "gate": pg(INST + "/hushporter-gate serve"), "control (100 Hz sleeper)": str(ctl.pid)}
+    before = {n: (rusage(p), cputime(p)) for n, p in procs.items() if p}
+    t0 = time.time(); time.sleep(idle_secs); dt = time.time() - t0
+    out = {}
+    for n, p in procs.items():
+        if not p or n not in before or not before[n][0]: out[n] = None; continue
+        (r0, c0), r1, c1 = before[n], rusage(p), cputime(p)
+        out[n] = {"rss_mb": rss_mb(p), "footprint_mb": r1["footprint_mb"], "wakeups_per_s": round((r1["wakeups"] - r0["wakeups"]) / dt, 2),
+                  "cpu_percent": round((c1 - c0) / dt * 100, 3), "window_s": round(dt, 1)}
+    ctl.kill(); ctl.wait()
+    return out
+
+
+def scrub(runs, w):
+    src = os.path.join(REPO, "native/Sources/VaultCore")
+    shutil.copy(os.path.join(REPO, "scripts/bench/scrub.swift"), os.path.join(w, "main.swift"))
+    exe = os.path.join(w, "scrub-bench")
+    subprocess.run(["swiftc", "-O", "-o", exe, f"{src}/Scrub.swift", f"{src}/Shapes.swift", os.path.join(w, "main.swift")],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    rows, over = {}, []
+    for _ in range(runs):
+        r = subprocess.run([exe, str(KEYS), "4"], capture_output=True, text=True)
+        if r.returncode != 0: over.append(r.stdout.strip().splitlines()[-1])
+        for line in r.stdout.splitlines():
+            m = re.match(r"(.{44}) +([\d.]+) ms(?: +([\d.]+) MB/s)?", line)
+            if m: rows.setdefault(m.group(1).strip(), []).append(float(m.group(3) or m.group(2)))
+    res = {k: {"unit": "ms" if k.startswith("build") else "MB/s", **agg(v)} for k, v in rows.items()}
+    t = subprocess.run(["/usr/bin/time", "-l", exe, "24", "4", "nul"], capture_output=True, text=True)
+    m = re.search(r"(\d+)\s+maximum resident set size", t.stderr)
+    nul = {mm.group(1).strip(): float(mm.group(2)) for mm in (re.match(r"(.{44}) +([\d.]+) ms", l) for l in t.stdout.splitlines()) if mm}
+    return {"keys": KEYS, "cases": res, "nul_forms_ms": nul, "nul_peak_rss_mb": round(int(m.group(1)) / 1048576, 1) if m else None,
+            "standin_ceilings": "pass" if not over else over}
+
+
+def handover(runs, w):
+    exe = os.path.join(w, "handover-bench")
+    subprocess.run(["swiftc", "-O", "-o", exe, os.path.join(REPO, "scripts/bench/handover.swift")], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    out = {}
+    for n in (50, 500):
+        rs = []
+        for i in range(runs):
+            d = os.path.join(w, f"kc-{n}-{i}"); os.makedirs(d)
+            r = subprocess.run([exe, str(n), d], capture_output=True, text=True)
+            if r.returncode != 0: raise RuntimeError("handover bench: " + r.stderr.strip())
+            rs.append(json.loads(r.stdout))
+        out[str(n)] = {k: agg([x[k] for x in rs]) for k in ("read_ms", "transport_ms", "write_ms", "delete_ms", "total_ms")}
+        out[str(n)]["verified_every_run"] = all(x["verified"] and x["search_list_unchanged"] for x in rs)
+    return out
+
+
+def spawn_overhead(runs, w):
+    hp = os.path.join(OPT, "native/release/hushporter")
+    env = {**os.environ, "HUSHPORTER_TEST_STATE": os.path.join(w, "spawn-state")}
+    os.makedirs(env["HUSHPORTER_TEST_STATE"], exist_ok=True)
+    claude = sorted((os.path.join(d, f) for d in [os.path.expanduser("~/.local/share/claude/versions")] if os.path.isdir(d)
+                     for f in os.listdir(d)), key=os.path.getmtime)[-1:]
+    targets = [("/usr/bin/true", [])] + [(c, ["--version"]) for c in claude]
+    out = {}
+    for prog, args in targets:
+        label = "small" if prog == "/usr/bin/true" else "large"   # stable keys for ceilings.json; the program is recorded
+        direct, through, rcs = [], [], set()
+        for _ in range(runs):
+            direct.append(pct([m for m, _ in wall_ms([prog] + args, n=10)], 50))
+            r = wall_ms([hp, "check", "--test-spawn", prog] + args, env=env, n=10)
+            rcs |= {rc for _, rc in r}
+            through.append(pct([m for m, _ in r], 50))
+        out[label] = {"program": os.path.basename(prog) if label == "small" else f"Claude Code ({os.path.getsize(prog) >> 20} MB, signed)",
+                      "direct_p50_ms": agg(direct), "through_spawn_p50_ms": agg(through),
+                      "overhead_ms": agg([b - a for a, b in zip(direct, through)]), "exit_codes": sorted(rcs)}
+    return out
+
+
+def gate_section(runs, soak, w, quick):
+    gate = os.path.join(OPT, "egress/release/hushporter-gate")
+    ready = os.path.join(w, "ready.json")
+    srv = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "--serve", ready])
+    for _ in range(100):
+        if os.path.exists(ready): break
+        time.sleep(0.05)
+    ports = json.load(open(ready))
+    gport = ports["up"] + 7 if ports["up"] < 65000 else ports["up"] - 7
+    token = secrets.token_hex(32)
+    lines = [json.dumps({"name": f"BENCH_KEY_{i}", "value": f"benchdummy-{i}-{secrets.token_hex(12 + i % 20)}", "hosts": ["api.example.test"]})
+             for i in range(KEYS)]
+    lines.append(json.dumps({"name": "BENCH_HELD", "value": "benchdummy-held-" + secrets.token_hex(16), "hosts": ["held.example.test"], "approve": True}))
+    lines.append(json.dumps({"approver": f"http://127.0.0.1:{ports['approver']}/card/{token}"}))
+    state = os.path.join(w, "gate-state")
+    env = {**os.environ, "HUSHPORTER_GATE_TEST_UPSTREAM": f"http://127.0.0.1:{ports['up']}"}
+    log = open(os.path.join(w, "gate.log"), "wb")
+    g = subprocess.Popen([gate, "serve", "--port", str(gport), "--state", state], stdin=subprocess.PIPE, stdout=log, stderr=log, env=env)
+    g.stdin.write(("\n".join(lines) + "\n").encode()); g.stdin.close()
+    t0 = time.monotonic()
+    man = os.path.join(state, "manifest.json")
+    while not os.path.exists(man) and time.monotonic() - t0 < 10: time.sleep(0.02)
+    started_ms = (time.monotonic() - t0) * 1000
+    try:
+        ph = {k["name"]: k["placeholder"] for k in json.load(open(man))["keys"]}
+    except Exception:
+        raise RuntimeError("the gate did not start: " + open(os.path.join(w, "gate.log")).read()[-500:])
+    auth = {"Authorization": "Bearer " + ph["BENCH_KEY_0"]}
+    res = {"keys": KEYS, "start_to_manifest_ms": round(started_ms, 1)}
+    time.sleep(2)
+    c0, i0 = cputime(g.pid), time.time(); time.sleep(10 if quick else 30)
+    res["idle"] = {"rss_mb": rss_mb(g.pid), "footprint_mb": rusage(g.pid)["footprint_mb"], "cpu_percent": round((cputime(g.pid) - c0) / (time.time() - i0) * 100, 3)}
+
+    # Latency, one keep-alive connection, sequential. Baseline: the same request straight to the upstream.
+    n_small, n_big = (200, 60) if quick else (1000, 300)
+    body = json.dumps({"items": ["x" * 40] * 22}).encode()[:1024].ljust(1024, b" ")
+    cases = [("GET small", "GET", "/small", None, n_small), ("POST 1 KB JSON", "POST", "/post", body, n_small),
+             ("GET 1 MB (scrubbed)", "GET", "/1mb", None, n_big)]
+    lat = {name: {"direct": {"p50": [], "p95": [], "p99": []}, "gate": {"p50": [], "p95": [], "p99": []}} for name, *_ in cases}
+    hdr_body = {**auth, "Content-Type": "application/json"}
+    conns = {}
+    for _ in range(runs):
+        for name, m, path, b, n in cases:
+            for where, port, prefix in (("direct", ports["up"], ""), ("gate", gport, "/api.example.test")):
+                cl = Client(port)
+                h = hdr_body if b else auth
+                for _ in range(20): cl.go(m, prefix + path, h, b)
+                xs = [cl.go(m, prefix + path, h, b)[0] for _ in range(n)]
+                if where == "gate": conns.setdefault(name, []).append(cl.connects)
+                for p in (50, 95, 99): lat[name][where][f"p{p}"].append(pct(xs, p))
+    res["latency_gate_connections_opened"] = conns
+    res["latency_ms"] = {name: {where: {p: agg(v) for p, v in d.items()} for where, d in sides.items()} for name, sides in lat.items()}
+
+    # Throughput, ab with keep-alive, GET small, 1, 8 and 32 connections.
+    n_ab = 2000 if quick else 10000
+    rps = {}
+    for conc in (1, 8, 32):
+        d, gg, peak, cpu10k, ka = [], [], 0, [], []
+        for _ in range(runs):
+            d.append(load(ports["up"], "/small", conc, n=n_ab)["rps"])
+            stop = threading.Event(); peaks = []
+            def sample():
+                while not stop.is_set(): peaks.append(rss_mb(g.pid) or 0); time.sleep(0.2)
+            th = threading.Thread(target=sample); th.start()
+            ca = cputime(g.pid)
+            r = load(gport, "/api.example.test/small", conc, n=n_ab, header=auth["Authorization"])
+            cb = cputime(g.pid); stop.set(); th.join()
+            if r["failed"]: raise RuntimeError(f"load through the gate: {r}")
+            gg.append(r["rps"]); ka.append(r["connects"]); peak = max([peak] + peaks)
+            cpu10k.append((cb - ca) / r["complete"] * 10000)
+        rps[str(conc)] = {"direct": agg(d), "gate": agg(gg), "gate_cpu_s_per_10k": agg(cpu10k), "gate_peak_rss_mb": peak,
+                          "gate_connections_opened": int(statistics.median(ka))}
+    res["throughput_rps"] = rps
+
+    # Approval to first request: a held key; the stub approver allows at once. Times on one monotonic clock.
+    hdr = {"Authorization": "Bearer " + ph["BENCH_HELD"]}
+    cl = Client(gport); total = []
+    for i in range(20 if quick else 50):
+        total.append(cl.go("GET", f"/held.example.test/held/{i}", hdr)[0])
+    c = http.client.HTTPConnection("127.0.0.1", ports["up"], timeout=10); c.request("GET", "/_marks"); marks = json.loads(c.getresponse().read())
+    a2u = [m["upstream"] - m["answer"] for m in marks.values() if {"upstream", "answer"} <= m.keys()]
+    res["approval"] = {"n": len(a2u), "answer_to_upstream_ms": {p: round(pct(a2u, p) * 1000, 3) for p in (50, 95, 99)} if a2u else None,
+                       "whole_held_request_ms": {p: round(pct(total, p), 3) for p in (50, 95, 99)}}
+
+    # Soak: keep-alive load at 8 connections, memory every 10 s, then memory after 5 s idle.
+    if soak:
+        samples, stop = [], threading.Event()
+        def sample():
+            t = time.monotonic()
+            while not stop.is_set():
+                samples.append((round(time.monotonic() - t, 1), rss_mb(g.pid), rusage(g.pid)["footprint_mb"])); stop.wait(10)
+        th = threading.Thread(target=sample); th.start()
+        ca = cputime(g.pid)
+        # Paced at 300 a second: the gate closes every connection after one response, and each closed connection
+        # holds a local port for 30 s (TIME_WAIT), so a faster soak would run this Mac out of ports, not the gate.
+        r = load(gport, "/api.example.test/small", 8, secs=soak, header=auth["Authorization"], rate=300)
+        cb = cputime(g.pid); stop.set(); th.join(); time.sleep(5)
+        res["soak"] = {"seconds": soak, "requests": r["complete"], "failed": r["failed"], "rps": r["rps"], "connections_opened": r["connects"],
+                       "rss_mb_start": samples[0][1] if samples else None, "rss_mb_max": max(s[1] for s in samples) if samples else None,
+                       "rss_mb_end_of_load": samples[-1][1] if samples else None, "rss_mb_after_idle": rss_mb(g.pid), "footprint_mb_start": samples[0][2] if samples else None,
+                       "footprint_mb_end_of_load": samples[-1][2] if samples else None, "footprint_mb_after_idle": rusage(g.pid)["footprint_mb"],
+                       "cpu_s_per_10k": round((cb - ca) / r["complete"] * 10000, 3) if r["complete"] else None,
+                       "rss_samples": samples}
+    g.send_signal(signal.SIGTERM)
+    try: res["exit_on_sigterm"] = g.wait(10)
+    except subprocess.TimeoutExpired: g.kill(); res["exit_on_sigterm"] = "did not exit in 10 s"
+    srv.kill(); srv.wait()
+    return res
+
+
+def check(result, path):
+    """Each ceiling: a dotted path into the result (a median when the value has one), kind max, min or eq. A ceiling
+    marked optional is skipped when its value is missing (the live section needs the installed app and gate running)."""
+    over = []
+    for dotted, limit in json.load(open(path))["ceilings"].items():
+        v = result
+        # A run in memory has integer keys (percentile 50, 1 connection); a saved one has strings. Match either.
+        for k in dotted.split("."): v = {str(x): y for x, y in v.items()}.get(k) if isinstance(v, dict) else None
+        if isinstance(v, dict): v = v.get("median")
+        kind, lim = limit["kind"], limit["value"]
+        if v is None:
+            if not limit.get("optional"): over.append(f"{dotted}: missing")
+            continue
+        if (kind == "max" and v > lim) or (kind == "min" and v < lim) or (kind == "eq" and v != lim):
+            over.append(f"{dotted}: {v} (ceiling: {kind} {lim})")
+    return over
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--serve": return serve(sys.argv[2])
+    if len(sys.argv) == 9 and sys.argv[1] == "--load":
+        _, _, port, path, header, n, secs, start_at, rate = sys.argv
+        return load_worker(int(port), path, header, int(n), float(secs), float(start_at), float(rate))
+    a = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    a.add_argument("--runs", type=int, default=5); a.add_argument("--soak", type=int, default=600)
+    a.add_argument("--out"); a.add_argument("--check", action="store_true"); a.add_argument("--quick", action="store_true")
+    a.add_argument("--check-file", metavar="JSON", help="only compare a saved result with the ceilings")
+    o = a.parse_args()
+    if o.check_file:
+        over = check(json.load(open(o.check_file)), os.path.join(REPO, "scripts/bench/ceilings.json"))
+        for x in over: print("OVER " + x)
+        print("BASELINE " + ("OVER CEILING: %d" % len(over) if over else "WITHIN CEILINGS"))
+        sys.exit(1 if over else 0)
+    if o.quick: o.runs, o.soak = 1, 30
+    for p in (os.path.join(OPT, "egress/release/hushporter-gate"), os.path.join(OPT, "native/release/hushporter")):
+        if not os.access(p, os.X_OK):
+            sys.exit(f"missing {p}: build it first (docs/BENCHMARKS.md, 'Run it')")
+    w = tempfile.mkdtemp(prefix="hp-baseline.")
+    try:
+        r = {"tool": "scripts/bench/baseline", "runs": o.runs}
+        say("environment"); r["environment"] = environment()
+        say("installed files"); r["installed"] = installed_files()
+        say("start times"); r["start_ms"] = start_times(o.runs, w)
+        say("running menu bar app and gate"); r["live"] = live_processes(10 if o.quick else 30)
+        say("scrubber"); r["scrub"] = scrub(o.runs, w)
+        say("handover"); r["handover"] = handover(o.runs, w)
+        say("spawn"); r["spawn"] = spawn_overhead(o.runs, w)
+        say(f"gate (soak {o.soak} s)"); r["gate"] = gate_section(o.runs, o.soak, w, o.quick)
+    finally:
+        subprocess.run(["pkill", "-f", "--", w + "/"], stderr=subprocess.DEVNULL)
+        shutil.rmtree(w, ignore_errors=True)
+    r["environment"]["loadavg_end"] = subprocess.run(["sysctl", "-n", "vm.loadavg"], capture_output=True, text=True).stdout.strip().strip("{} ")
+    out = o.out or os.path.expanduser(f"~/.cache/hushporter-repo/baseline-{time.strftime('%Y%m%d-%H%M')}.json")
+    with open(out, "w") as f: json.dump(r, f, indent=1, sort_keys=True)
+    say("saved: " + out)
+    if o.check:
+        over = check(r, os.path.join(REPO, "scripts/bench/ceilings.json"))
+        for x in over: print("OVER " + x)
+        print("BASELINE " + ("OVER CEILING: %d" % len(over) if over else "WITHIN CEILINGS"))
+        sys.exit(1 if over else 0)
+
+
+if __name__ == "__main__":
+    main()

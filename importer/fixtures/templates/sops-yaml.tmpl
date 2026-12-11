@@ -1,0 +1,8 @@
+#! fixture sops-yaml (made-up values are filled in at run time)
+api_key: ENC[AES256_GCM,data:{{d1:random:40}},iv:{{v1:random:43}}=,tag:{{g1:random:22}}==,type:str]
+sops:
+    age:
+        - recipient: age1fixture{{r1:random:20}}
+    lastmodified: "2026-01-01T00:00:00Z"
+    mac: ENC[AES256_GCM,data:{{d2:random:40}},iv:{{v2:random:43}}=,tag:{{g2:random:22}}==,type:str]
+    version: 3.9.4

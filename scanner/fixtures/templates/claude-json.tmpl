@@ -1,0 +1,22 @@
+{
+  "numStartups": 12,
+  "mcpServers": {
+    "postgres": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres"],
+      "env": {"PGPASSWORD": "{{j1:password-esc:18|json}}", "PGHOST": "db.internal"}
+    },
+    "linear": {
+      "type": "http",
+      "url": "https://mcp.linear.app/mcp",
+      "headers": {"Authorization": "Bearer {{j2:shape:linear key}}"}
+    }
+  },
+  "projects": {
+    "/Users/fixture/Projects/site": {
+      "mcpServers": {
+        "stripe": {"command": "npx", "env": {"STRIPE_SECRET_KEY": "{{j3:shape:stripe key@sk_live_}}", "STRIPE_ACCOUNT_ID": "acct_fixture"}}
+      }
+    }
+  }
+}

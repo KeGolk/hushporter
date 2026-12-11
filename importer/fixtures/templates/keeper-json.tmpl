@@ -1,0 +1,6 @@
+#! fixture keeper-json (made-up values are filled in at run time)
+{"shared_folders": [], "records": [
+ {"uid": "{{i1:hex:22}}", "title": "{{t1:word}}", "login": "{{u1:email}}", "password": "{{p1:password-esc:20|json}}", "login_url": "https://{{h1:host}}",
+  "notes": "{{n1:note}}", "custom_fields": {"$oneTimeCode::1": "otpauth://totp/x?secret={{o1:base32:32}}", "$text:Account id": "{{a1:digits:8}}"},
+  "folders": [{"folder": "Work"}]}
+]}

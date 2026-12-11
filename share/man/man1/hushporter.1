@@ -1,0 +1,45 @@
+.Dd December 10, 2026
+.Dt HUSHPORTER 1
+.Os
+.Sh NAME
+.Nm hushporter
+.Nd use keys and passwords through a local macOS broker
+.Sh SYNOPSIS
+.Nm
+.Cm help
+.Op Ar command
+.Nm
+.Ar command
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+keeps values in a local vault.
+An agent can use a key through a configured gate or an allowed program.
+Rules determine which hosts and programs may use each key and when the
+owner must approve a request.
+.Sh COMMON COMMANDS
+.Bl -tag -width "help command"
+.It Cm help Ar command
+Show the command's accepted arguments and purpose.
+Use
+.Nm Cm help
+to list all documented commands.
+.It Cm list
+List key names and rules.
+.It Cm status
+Show vault and session status.
+.It Cm gate Ar name ...
+Start a local API gate for the named keys.
+.It Cm run Ar name ... Li -- Ar program Op Ar argument ...
+Run an allowed program with the named keys.
+.It Cm pass status
+Show the current use pass.
+.It Cm lock
+Lock the vault.
+.El
+.Sh EXAMPLES
+Read how key routing works before choosing a command.
+.Bd -literal -offset indent
+hushporter help gate
+hushporter help rule
+.Ed

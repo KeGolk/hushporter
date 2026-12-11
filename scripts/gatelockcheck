@@ -1,0 +1,79 @@
+#!/bin/bash
+# Item 2a of the 2026-11-24 review: a running gate holds its keys in memory and used to go on serving after Lock,
+# sleep or the end of the unlock window. Runs the debug hushporter-gate with a planted test key (never a vault item)
+# against a local test upstream and plays the broker's side of the lock channel (fd 3, a pipe only the broker writes):
+# served; "L" makes the same gate refuse with `locked` (423) and send nothing upstream; a SIGUSR2 from an unrelated
+# process changes nothing (a signal can come from any program running as the user); "U" serves again, same pid; the
+# channel's end locks and stops the gate. GATELOCK_BIN runs another gate binary instead (the control: the 0.5.0-rc.2
+# draft that took SIGUSR2 as the unlock serves after the unrelated signal).
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$here/egress" && swift build -q --product hushporter-gate) || exit 1
+G=${GATELOCK_BIN:-"$here/egress/.build/debug/hushporter-gate"}
+t=$(mktemp -d); trap 'exec 8>&- 2>/dev/null; kill $up $gate 2>/dev/null; wait $up $gate 2>/dev/null; rm -rf "$t"' EXIT
+umask 077
+cat > "$t/up.py" <<'PY'
+import http.server, sys
+hits = open(sys.argv[2], "a")
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        hits.write("hit\n"); hits.flush()
+        self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
+s = http.server.HTTPServer(("127.0.0.1", 0), H); open(sys.argv[1], "w").write(str(s.server_address[1])); s.serve_forever()
+PY
+/usr/bin/python3 -I "$t/up.py" "$t/uport" "$t/hits" & up=$!
+for _ in $(seq 50); do [ -s "$t/uport" ] && break; sleep 0.1; done
+mkfifo "$t/lock"; exec 8<>"$t/lock"   # the broker's write end
+value=$(openssl rand -hex 20)
+rkey=$(openssl rand -hex 32)   # the receipt key, a test one
+lockarg=(--lock-fd 3); [ -n "${GATELOCK_BIN:-}" ] && lockarg=()
+printf '{"name":"LOCKTEST","value":"%s","hosts":["api.example.test"]}\n{"receipts":{"key_hex":"%s"}}\n' "$value" "$rkey" |
+  HUSHPORTER_GATE_TEST_UPSTREAM="http://127.0.0.1:$(cat "$t/uport")" "$G" serve --port 0 --receipt-head-lines --state "$t/state" ${lockarg[@]+"${lockarg[@]}"} 3<"$t/lock" 8>&- > "$t/gate.out" 2>&1 & gate=$!
+for _ in $(seq 100); do grep -q 'listening on' "$t/gate.out" && break; sleep 0.1; done
+port=$(sed -n 's/.*listening on 127.0.0.1:\([0-9]*\).*/\1/p' "$t/gate.out")
+ph=$(/usr/bin/python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(next(k["placeholder"] for k in m["keys"] if k["name"]=="LOCKTEST"))' "$t/state/manifest.json")
+ask() { curl -s -o /dev/null -D "$t/head" -w '%{http_code}' -H "Authorization: Bearer $ph" "http://127.0.0.1:$port/api.example.test/v1/me"; }
+hits() { grep -c hit "$t/hits" 2>/dev/null || echo 0; }
+lock() { if [ -n "${GATELOCK_BIN:-}" ]; then kill -USR1 $gate; else echo L >&8; fi; sleep 0.3; }
+fail=0
+c=$(ask); [ "$c" = 200 ] && echo "ok   unlocked: served" || { echo "FAIL unlocked: $c"; fail=1; }
+before=$(hits); lock
+c=$(ask); after=$(hits)
+if [ "$c" = 423 ] && grep -qi '^sti-refusal: locked' "$t/head" && [ "$after" = "$before" ]; then echo "ok   locked: refused with locked, nothing sent upstream"
+else echo "FAIL locked: $c, upstream hits $before -> $after"; fail=1; fi
+( kill -USR2 $gate ); sleep 0.3    # from another process, as any program running as the user could
+c=$(ask)
+[ "$c" = 423 ] && echo "ok   a SIGUSR2 from another program does not unlock it" || { echo "FAIL a SIGUSR2 from another program left it answering $c"; fail=1; }
+[ -n "${GATELOCK_BIN:-}" ] && { [ $fail = 0 ] && echo "GATELOCKCHECK PASS" || echo "GATELOCKCHECK FAIL"; exit $fail; }
+echo U >&8; sleep 0.3
+c=$(ask); kill -0 $gate 2>/dev/null && alive=1 || alive=0
+[ "$c" = 200 ] && [ $alive = 1 ] && echo "ok   unlocked on the channel: the same gate serves, no restart" || { echo "FAIL after unlock: $c, alive $alive"; fail=1; }
+exec 8>&-
+for _ in $(seq 30); do kill -0 $gate 2>/dev/null || break; sleep 0.1; done
+kill -0 $gate 2>/dev/null && { echo "FAIL the gate went on after its lock channel closed"; fail=1; } || echo "ok   the channel's end stops the gate"
+# SPEC 7.4 and 7.6: a `locked` refusal is written down like any other, and the log still verifies, also for a gate
+# started again on it after the unlock.
+PROTO="$here/protocol/poc/receipts.mjs"
+lasthead() { grep "^$(printf '\036')hushporter-receipts-head {" "$1" | tail -1 | cut -c27- || true; }
+verify_log() { /usr/bin/env node --input-type=module -e "import { verify } from '$PROTO'; import { readFileSync } from 'node:fs'
+  const [p, k, h] = process.argv.slice(1); process.exit(verify(readFileSync(p, 'utf8'), { key: Buffer.from(k, 'hex'), head: JSON.parse(h) }) === -1 ? 0 : 1)" "$1" "$rkey" "$2"; }
+n=$(grep -c '"locked"' "$t/state/receipts.jsonl" 2>/dev/null || echo 0)
+[ "$n" -ge 2 ] && echo "ok   each locked refusal wrote a receipt ($n)" || { echo "FAIL locked refusals in the receipts: $n, expected 2"; fail=1; }
+h=$(lasthead "$t/gate.out")
+[ -n "$h" ] && verify_log "$t/state/receipts.jsonl" "$h" && echo "ok   the receipts, locked lines included, verify under the key and the printed head" || { echo "FAIL the receipts do not verify (head ${h:-none})"; fail=1; }
+rm -f "$t/state/manifest.json"
+exec 9<>"$t/lock"
+printf '{"name":"LOCKTEST","value":"%s","hosts":["api.example.test"]}\n{"receipts":{"key_hex":"%s","head":%s}}\n' "$value" "$rkey" "${h:-null}" |
+  HUSHPORTER_GATE_TEST_UPSTREAM="http://127.0.0.1:$(cat "$t/uport")" "$G" serve --port 0 --receipt-head-lines --state "$t/state" --lock-fd 3 3<"$t/lock" 9>&- > "$t/gate2.out" 2>&1 & gate=$!
+for _ in $(seq 100); do grep -q 'listening on' "$t/gate2.out" && break; kill -0 $gate 2>/dev/null || break; sleep 0.1; done
+port=$(sed -n 's/.*listening on 127.0.0.1:\([0-9]*\).*/\1/p' "$t/gate2.out")
+ph=$(/usr/bin/python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(next(k["placeholder"] for k in m["keys"] if k["name"]=="LOCKTEST"))' "$t/state/manifest.json" 2>/dev/null)
+c=$(ask)
+exec 9>&-
+for _ in $(seq 30); do kill -0 $gate 2>/dev/null || break; sleep 0.1; done
+h2=$(lasthead "$t/gate2.out")
+[ "$c" = 200 ] && [ -n "$h2" ] && verify_log "$t/state/receipts.jsonl" "$h2" && echo "ok   a gate started again on that log serves, and the log still verifies" || { echo "FAIL after the restart: $c, head ${h2:-none}; $(grep -v listening "$t/gate2.out" | head -2)"; fail=1; }
+grep -rqF "$value" "$t/gate.out" "$t/gate2.out" "$t/head" "$t/state/receipts.jsonl" 2>/dev/null && { echo "FAIL the planted value shows in the gate's output or receipts"; fail=1; }
+[ $fail = 0 ] && echo "GATELOCKCHECK PASS" || echo "GATELOCKCHECK FAIL"
+exit $fail

@@ -1,0 +1,883 @@
+{
+  "about": "The fixture corpus: each template is filled with fake values at run time (scanner/tools/check.py --fill DIR) and written to its path under a throwaway HOME. findings lists, per token id, what the scanner must report; it must report nothing else. Token ids that start with n are negatives: their values must give no finding. fileEncoding zsh-meta: the filled file is metafied as zsh writes history.",
+  "version": 1,
+  "files": [
+    {
+      "template": "secrets-openai.tmpl",
+      "path": ".secrets/openai.env",
+      "findings": [
+        {
+          "token": "s1",
+          "kind": "api key",
+          "provider": "OpenAI",
+          "name": "OPENAI_API_KEY",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "s2",
+          "kind": "secret by name",
+          "provider": "OpenAI",
+          "name": "OPENAI_ORG_SECRET",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "zshrc.tmpl",
+      "path": ".zshrc",
+      "findings": [
+        {
+          "token": "z1",
+          "kind": "github token",
+          "provider": "GitHub",
+          "name": "GITHUB_TOKEN",
+          "confidence": "shape",
+          "status": "new"
+        },
+        {
+          "token": "z2",
+          "kind": "api key",
+          "provider": "Anthropic",
+          "name": "ANTHROPIC_API_KEY",
+          "confidence": "shape",
+          "status": "new"
+        },
+        {
+          "token": "z3",
+          "kind": "password",
+          "provider": null,
+          "name": "DB_PASSWORD",
+          "confidence": "name",
+          "status": "new"
+        },
+        {
+          "token": "z4",
+          "kind": "secret by name",
+          "provider": "Cloudflare",
+          "name": "CLOUDFLARE_API_TOKEN",
+          "confidence": "name",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "config-fish.tmpl",
+      "path": ".config/fish/config.fish",
+      "findings": [
+        {
+          "token": "f1",
+          "kind": "hugging face token",
+          "provider": "Hugging Face",
+          "name": "HF_TOKEN",
+          "confidence": "shape",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "claude-settings.tmpl",
+      "path": ".claude/settings.json",
+      "findings": [
+        {
+          "token": "c1",
+          "kind": "github token",
+          "provider": "GitHub",
+          "name": "GITHUB_PERSONAL_ACCESS_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "claude-json.tmpl",
+      "path": ".claude.json",
+      "findings": [
+        {
+          "token": "j1",
+          "kind": "password",
+          "provider": null,
+          "name": "PGPASSWORD",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "j2",
+          "kind": "linear key",
+          "provider": "Linear",
+          "name": "LINEAR_API_KEY",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "j3",
+          "kind": "stripe key",
+          "provider": "Stripe",
+          "name": "STRIPE_SECRET_KEY",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "codex-config.tmpl",
+      "path": ".codex/config.toml",
+      "findings": [
+        {
+          "token": "x1",
+          "kind": "sentry token",
+          "provider": "Sentry",
+          "name": "SENTRY_AUTH_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "x2",
+          "kind": "password",
+          "provider": null,
+          "name": "DB_PASSWORD",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "aws-credentials.tmpl",
+      "path": ".aws/credentials",
+      "findings": [
+        {
+          "token": "a1",
+          "kind": "aws access key id",
+          "provider": "AWS",
+          "name": "AWS_ACCESS_KEY_ID",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "a2",
+          "kind": "aws secret access key",
+          "provider": "AWS",
+          "name": "AWS_SECRET_ACCESS_KEY",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "a3",
+          "kind": "aws access key id",
+          "provider": "AWS",
+          "name": "AWS_ACCESS_KEY_ID_WORK",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "a4",
+          "kind": "aws secret access key",
+          "provider": "AWS",
+          "name": "AWS_SECRET_ACCESS_KEY_WORK",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "aws-config.tmpl",
+      "path": ".aws/config",
+      "findings": []
+    },
+    {
+      "template": "npmrc.tmpl",
+      "path": ".npmrc",
+      "findings": [
+        {
+          "token": "p1",
+          "kind": "npm token",
+          "provider": "npm",
+          "name": "NPM_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "netrc.tmpl",
+      "path": ".netrc",
+      "findings": [
+        {
+          "token": "r1",
+          "kind": "password",
+          "provider": null,
+          "name": "NETRC_API_HEROKU_COM",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "r2",
+          "kind": "password",
+          "provider": null,
+          "name": "NETRC_GIT_HEROKU_COM",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "git-credentials.tmpl",
+      "path": ".git-credentials",
+      "findings": [
+        {
+          "token": "g1",
+          "kind": "github token",
+          "provider": "GitHub",
+          "name": "GITHUB_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "g2",
+          "kind": "password",
+          "provider": null,
+          "name": "GIT_GIT_INTERNAL_TEST",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "docker-config.tmpl",
+      "path": ".docker/config.json",
+      "findings": [
+        {
+          "token": "d1",
+          "kind": "github token",
+          "provider": "GitHub",
+          "name": "GITHUB_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "d2",
+          "kind": "password",
+          "provider": null,
+          "name": "DOCKER_REGISTRY_INTERNAL_TEST",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "docker-config-keychain.tmpl",
+      "path": "Projects/ops/docker-keychain/config.json",
+      "findings": [],
+      "source": "docker"
+    },
+    {
+      "template": "kube-config.tmpl",
+      "path": ".kube/config",
+      "findings": [
+        {
+          "token": "k1",
+          "kind": "jwt",
+          "provider": "JWT",
+          "name": "KUBE_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "k2",
+          "kind": "private key",
+          "provider": "Private key",
+          "name": "KUBE_KEY",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "ssh-id-ed25519.tmpl",
+      "path": ".ssh/id_ed25519",
+      "findings": [
+        {
+          "token": "h1",
+          "kind": "private key",
+          "provider": "Private key",
+          "name": "SSH_KEY_ID_ED25519",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "ssh-id-work.tmpl",
+      "path": ".ssh/id_work",
+      "findings": [
+        {
+          "token": "h2",
+          "kind": "private key",
+          "provider": "Private key",
+          "name": "SSH_KEY_ID_WORK",
+          "confidence": "structured",
+          "status": "protected"
+        }
+      ]
+    },
+    {
+      "template": "project-env.tmpl",
+      "path": "Projects/site/.env",
+      "findings": [
+        {
+          "token": "e1",
+          "kind": "api key",
+          "provider": "OpenAI",
+          "name": "OPENAI_API_KEY",
+          "confidence": "shape",
+          "status": "new"
+        },
+        {
+          "token": "e2",
+          "kind": "stripe key",
+          "provider": "Stripe",
+          "name": "STRIPE_SECRET_KEY",
+          "confidence": "shape",
+          "status": "new"
+        },
+        {
+          "token": "e3",
+          "kind": "stripe key",
+          "provider": "Stripe",
+          "name": "STRIPE_TEST_SECRET_KEY",
+          "confidence": "shape",
+          "status": "testKey"
+        },
+        {
+          "token": "e4",
+          "kind": "password in URL",
+          "provider": null,
+          "name": "DATABASE_URL_PASSWORD",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "e5",
+          "kind": "google oauth token",
+          "provider": "Google OAuth",
+          "name": "GOOGLE_OAUTH_TOKEN",
+          "confidence": "shape",
+          "status": "shortLived"
+        },
+        {
+          "token": "e6",
+          "kind": "secret by name",
+          "provider": null,
+          "name": "JWT_SECRET",
+          "confidence": "name",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "project-dev-vars.tmpl",
+      "path": "Projects/site/.dev.vars",
+      "findings": [
+        {
+          "token": "v1",
+          "kind": "secret by name",
+          "provider": "Resend",
+          "name": "RESEND_API_KEY",
+          "confidence": "name",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "project-readme.tmpl",
+      "path": "Projects/site/README.md",
+      "findings": []
+    },
+    {
+      "template": "project-config-yaml.tmpl",
+      "path": "Projects/api/config.yaml",
+      "findings": [
+        {
+          "token": "y1",
+          "kind": "stripe key",
+          "provider": "Stripe",
+          "name": "STRIPE_SECRET_KEY",
+          "confidence": "shape",
+          "status": "new"
+        },
+        {
+          "token": "y2",
+          "kind": "slack token",
+          "provider": "Slack",
+          "name": "SLACK_BOT_TOKEN",
+          "confidence": "shape",
+          "status": "new"
+        },
+        {
+          "token": "y3",
+          "kind": "secret by name",
+          "provider": null,
+          "name": "JWT_SECRET",
+          "confidence": "name",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "project-settings-json.tmpl",
+      "path": "Projects/api/settings.json",
+      "findings": [
+        {
+          "token": "o1",
+          "kind": "password",
+          "provider": null,
+          "name": "DB_PASSWORD",
+          "confidence": "name",
+          "status": "new"
+        },
+        {
+          "token": "o2",
+          "kind": "mapbox secret token",
+          "provider": "Mapbox",
+          "name": "MAPBOX_SECRET",
+          "confidence": "shape",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "zsh-history.tmpl",
+      "path": ".zsh_history",
+      "fileEncoding": "zsh-meta",
+      "findings": [
+        {
+          "token": "t1",
+          "kind": "github token",
+          "provider": "GitHub",
+          "name": "GITHUB_TOKEN",
+          "confidence": "shape",
+          "status": "new"
+        },
+        {
+          "token": "t2",
+          "kind": "password",
+          "provider": null,
+          "name": "DB_PASSWORD",
+          "confidence": "name",
+          "status": "new"
+        },
+        {
+          "token": "t3",
+          "kind": "openrouter key",
+          "provider": "OpenRouter",
+          "name": "OPENROUTER_API_KEY",
+          "confidence": "shape",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "bash-history.tmpl",
+      "path": ".bash_history",
+      "findings": [
+        {
+          "token": "b1",
+          "kind": "groq key",
+          "provider": "Groq",
+          "name": "GROQ_API_KEY",
+          "confidence": "shape",
+          "status": "new"
+        },
+        {
+          "token": "b2",
+          "kind": "docker hub token",
+          "provider": "Docker Hub",
+          "name": "DOCKER_HUB_TOKEN",
+          "confidence": "shape",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "references-env.tmpl",
+      "path": "Projects/notes/references.env",
+      "findings": []
+    },
+    {
+      "template": "near-misses.tmpl",
+      "path": "Projects/notes/near-misses.txt",
+      "findings": []
+    },
+    {
+      "template": "wrangler.tmpl",
+      "path": "Library/Preferences/.wrangler/config/default.toml",
+      "findings": [
+        {
+          "token": "w1",
+          "kind": "secret by name",
+          "provider": "Cloudflare",
+          "name": "CLOUDFLARE_OAUTH_TOKEN",
+          "confidence": "structured",
+          "status": "shortLived"
+        },
+        {
+          "token": "w2",
+          "kind": "secret by name",
+          "provider": "Cloudflare",
+          "name": "CLOUDFLARE_REFRESH_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "gh-hosts.tmpl",
+      "path": ".config/gh/hosts.yml",
+      "findings": [
+        {
+          "token": "q1",
+          "kind": "github token",
+          "provider": "GitHub OAuth",
+          "name": "GITHUB_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "q2",
+          "kind": "github token",
+          "provider": "GitHub OAuth",
+          "name": "GITHUB_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "terraform.tmpl",
+      "path": ".terraform.d/credentials.tfrc.json",
+      "findings": [
+        {
+          "token": "tf1",
+          "kind": "secret by name",
+          "provider": null,
+          "name": "TF_TOKEN_APP_TERRAFORM_IO",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "fly.tmpl",
+      "path": ".fly/config.yml",
+      "findings": [
+        {
+          "token": "fl1",
+          "kind": "secret by name",
+          "provider": null,
+          "name": "FLY_API_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "stripe-cli.tmpl",
+      "path": ".config/stripe/config.toml",
+      "findings": [
+        {
+          "token": "sc1",
+          "kind": "stripe key",
+          "provider": "Stripe",
+          "name": "STRIPE_CLI_LIVE_KEY",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "sc2",
+          "kind": "stripe key",
+          "provider": "Stripe",
+          "name": "STRIPE_CLI_TEST_KEY",
+          "confidence": "structured",
+          "status": "testKey"
+        }
+      ]
+    },
+    {
+      "template": "supabase-token.tmpl",
+      "path": ".supabase/access-token",
+      "findings": [
+        {
+          "token": "sb1",
+          "kind": "supabase token",
+          "provider": "Supabase",
+          "name": "SUPABASE_ACCESS_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "hf-token.tmpl",
+      "path": ".cache/huggingface/token",
+      "findings": [
+        {
+          "token": "hf1",
+          "kind": "hugging face token",
+          "provider": "Hugging Face",
+          "name": "HF_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "pypirc.tmpl",
+      "path": ".pypirc",
+      "findings": [
+        {
+          "token": "py1",
+          "kind": "pypi token",
+          "provider": "PyPI",
+          "name": "PYPI_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "cargo.tmpl",
+      "path": ".cargo/credentials.toml",
+      "findings": [
+        {
+          "token": "cg1",
+          "kind": "secret by name",
+          "provider": null,
+          "name": "CARGO_REGISTRY_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "yarnrc.tmpl",
+      "path": ".yarnrc.yml",
+      "findings": [
+        {
+          "token": "yr1",
+          "kind": "npm token",
+          "provider": "npm",
+          "name": "NPM_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "composer-auth.tmpl",
+      "path": ".composer/auth.json",
+      "findings": [
+        {
+          "token": "cp1",
+          "kind": "password",
+          "provider": null,
+          "name": "REPO_FIXTURE_TEST_PASSWORD",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "cp2",
+          "kind": "github token",
+          "provider": "GitHub",
+          "name": "GITHUB_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "pip-conf.tmpl",
+      "path": ".config/pip/pip.conf",
+      "findings": [
+        {
+          "token": "pi1",
+          "kind": "password in URL",
+          "provider": null,
+          "name": "INDEX_URL_PASSWORD",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "gcloud-adc.tmpl",
+      "path": ".config/gcloud/application_default_credentials.json",
+      "findings": [
+        {
+          "token": "gc1",
+          "kind": "secret by name",
+          "provider": "Google",
+          "name": "GOOGLE_CLIENT_SECRET",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "gc2",
+          "kind": "secret by name",
+          "provider": "Google",
+          "name": "GOOGLE_REFRESH_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "vercel-auth.tmpl",
+      "path": "Library/Application Support/com.vercel.cli/auth.json",
+      "findings": [
+        {
+          "token": "vc1",
+          "kind": "secret by name",
+          "provider": null,
+          "name": "VERCEL_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "doppler.tmpl",
+      "path": ".doppler/.doppler.yaml",
+      "findings": [
+        {
+          "token": "dp1",
+          "kind": "doppler token",
+          "provider": "Doppler",
+          "name": "DOPPLER_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "claude-desktop.tmpl",
+      "path": "Library/Application Support/Claude/claude_desktop_config.json",
+      "findings": [
+        {
+          "token": "cd1",
+          "kind": "github token",
+          "provider": "GitHub",
+          "name": "GITHUB_PERSONAL_ACCESS_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "vscode-mcp.tmpl",
+      "path": "Library/Application Support/Code/User/mcp.json",
+      "findings": [
+        {
+          "token": "vs1",
+          "kind": "perplexity key",
+          "provider": "Perplexity",
+          "name": "PERPLEXITY_API_KEY",
+          "confidence": "structured",
+          "status": "new"
+        },
+        {
+          "token": "vs2",
+          "kind": "xai key",
+          "provider": "xAI",
+          "name": "XAI_API_KEY",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "zed-settings.tmpl",
+      "path": ".config/zed/settings.json",
+      "findings": [
+        {
+          "token": "zd1",
+          "kind": "password",
+          "provider": null,
+          "name": "PG_PASSWORD",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "gemini-settings.tmpl",
+      "path": ".gemini/settings.json",
+      "findings": [
+        {
+          "token": "gm1",
+          "kind": "secret by name",
+          "provider": null,
+          "name": "BRAVE_API_KEY",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "cursor-mcp.tmpl",
+      "path": ".cursor/mcp.json",
+      "findings": [
+        {
+          "token": "cu1",
+          "kind": "supabase token",
+          "provider": "Supabase",
+          "name": "SUPABASE_ACCESS_TOKEN",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "aider.tmpl",
+      "path": ".aider.conf.yml",
+      "findings": [
+        {
+          "token": "ad1",
+          "kind": "api key",
+          "provider": "Anthropic",
+          "name": "ANTHROPIC_API_KEY",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "gradle.tmpl",
+      "path": ".gradle/gradle.properties",
+      "findings": [
+        {
+          "token": "gr1",
+          "kind": "password",
+          "provider": null,
+          "name": "MAVEN_PASSWORD",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    },
+    {
+      "template": "maven-settings.tmpl",
+      "path": ".m2/settings.xml",
+      "findings": [
+        {
+          "token": "mv1",
+          "kind": "password",
+          "provider": null,
+          "name": "MAVEN_PASSWORD",
+          "confidence": "structured",
+          "status": "new"
+        }
+      ]
+    }
+  ]
+}

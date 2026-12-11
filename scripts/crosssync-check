@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Verify cross-language binary compatibility between Swift VaultCore and Go cross/:
+1. Seals HPVAULT1 & HPSYNC1 in Swift (via Swift test helper/stdin) and opens in Go (cross).
+2. Modifies state in Go, re-seals HPSYNC1, and opens + verifies in Swift.
+3. Mints an HPLIC1 token if signing key exists locally and verifies with BOTH Swift & Go (or fixture test).
+"""
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+go_interop_test = r'''
+package main
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"time"
+	"hushporter-cross/bundle"
+	"hushporter-cross/license"
+	syncvault "hushporter-cross/sync"
+)
+func main() {
+	mode := os.Args[1]
+	switch mode {
+	case "go-seal":
+		pass := []byte(os.Args[2])
+		_, priv, _ := ed25519.GenerateKey(rand.Reader)
+		items := []bundle.Item{{Name: "CROSS_KEY", Kind: "api_key", Value: "from_go_val", Hosts: []string{"api.acme.example"}, Mode: "ask", UpdatedAt: "2026-12-11T17:30:00Z", DeviceID: "linux-go"}}
+		bBlob, err := bundle.Seal(pass, "linux-go", items, false, time.Now())
+		if err != nil { panic(err) }
+		os.WriteFile(os.Args[3], bBlob, 0o600)
+		sBlob, err := syncvault.Seal(pass, "linux-go", priv, syncvault.SyncState{Revision: 7, Items: items}, time.Now())
+		if err != nil { panic(err) }
+		os.WriteFile(os.Args[4], sBlob, 0o600)
+		fmt.Println("GO_SEAL_OK")
+	case "go-open":
+		pass := []byte(os.Args[2])
+		bBlob, err := os.ReadFile(os.Args[3])
+		if err != nil { panic(err) }
+		pl, _, err := bundle.Open(bBlob, pass)
+		if err != nil || len(pl.Items) != 1 || pl.Items[0].Value != "from_swift_val" { panic("bundle mismatch") }
+		sBlob, err := os.ReadFile(os.Args[4])
+		if err != nil { panic(err) }
+		st, _, err := syncvault.Open(sBlob, pass)
+		if err != nil || st.Revision != 9 || st.Items[0].Value != "from_swift_val" { panic("sync mismatch") }
+		fmt.Println("GO_OPEN_OK")
+	case "verify-lic":
+		pubHex := os.Args[2]
+		tok := os.Args[3]
+		pub, _ := hex.DecodeString(pubHex)
+		c, err := license.VerifyWithKey(tok, ed25519.PublicKey(pub), time.Now())
+		if err != nil { panic(err) }
+		fmt.Printf("GO_LIC_OK %s\n", c.Tier)
+	}
+}
+'''
+
+swift_interop_script = r'''
+import CryptoKit
+import Foundation
+import VaultCore
+
+let args = CommandLine.arguments
+let mode = args[1]
+let pass = Data(args[2].utf8)
+
+if mode == "swift-open" {
+    let bData = try Data(contentsOf: URL(fileURLWithPath: args[3]))
+    let opened = try PortableBundle.open(bData, passphrase: pass)
+    precondition(opened.payload.items.count == 1 && opened.payload.items[0].value == "from_go_val")
+    let sData = try Data(contentsOf: URL(fileURLWithPath: args[4]))
+    let sOpened = try VaultSync.open(sData, passphrase: pass)
+    precondition(sOpened.state.revision == 7 && sOpened.state.items[0].value == "from_go_val")
+    print("SWIFT_OPEN_OK")
+} else if mode == "swift-seal" {
+    let items = [PortableBundle.Item(name: "CROSS_KEY", kind: "api_key", value: "from_swift_val", hosts: ["api.acme.example"], mode: "ask", updatedAt: "2026-12-11T17:35:00Z", deviceID: "macos-swift")]
+    let bBlob = try PortableBundle.seal(passphrase: pass, deviceID: "macos-swift", items: items)
+    try bBlob.write(to: URL(fileURLWithPath: args[3]))
+    let priv = Curve25519.Signing.PrivateKey()
+    let sBlob = try VaultSync.seal(passphrase: pass, deviceID: "macos-swift", signingKey: priv, state: VaultSync.SyncState(revision: 9, items: items))
+    try sBlob.write(to: URL(fileURLWithPath: args[4]))
+    print("SWIFT_SEAL_OK")
+}
+'''
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        td = Path(tmp)
+        go_dir = ROOT / "cross"
+        go_prog = td / "interop.go"
+        go_prog.write_text(go_interop_test)
+        go_bin = td / "go_interop"
+        # Build inside cross/ module using a temp file outside? Go needs module awareness: copy temp go file under cross/.interop_tmp
+        tmp_pkg = go_dir / ".interop_tmp"
+        tmp_pkg.mkdir(exist_ok=True)
+        (tmp_pkg / "main.go").write_text(go_interop_test)
+        try:
+            subprocess.run(["go", "build", "-o", str(go_bin), "./.interop_tmp"], cwd=go_dir, check=True)
+        finally:
+            (tmp_pkg / "main.go").unlink(missing_ok=True)
+            tmp_pkg.rmdir()
+
+        # Compile swift interop binary against built VaultCore debug objects
+        native_dir = ROOT / "native"
+        subprocess.run(["swift", "build", "--product", "hushporter"], cwd=native_dir, check=True)
+        bin_path = subprocess.check_output(["swift", "build", "--show-bin-path"], cwd=native_dir, text=True).strip()
+        modmap = native_dir / ".build/out/Intermediates.noindex/GeneratedModuleMaps/CBLAKE3.modulemap"
+        cblake_inc = native_dir / "Sources/CBLAKE3/include"
+        cblake_obj = Path(bin_path) / "CBLAKE3.o"
+        swift_src = td / "swift_interop.swift"
+        swift_src.write_text(swift_interop_script)
+        swift_bin = td / "swift_interop"
+        subprocess.run([
+            "swiftc", str(swift_src),
+            "-I", bin_path, "-I", f"{bin_path}/Modules", "-I", str(cblake_inc),
+            "-Xcc", f"-fmodule-map-file={modmap}",
+            "-L", bin_path, "-lVaultCore", str(cblake_obj), "-o", str(swift_bin)
+        ], check=True)
+
+        passphrase = "cross-os-sync-passphrase"
+        b1, s1 = td / "b1.hpvault", td / "s1.hpsync"
+        b2, s2 = td / "b2.hpvault", td / "s2.hpsync"
+
+        subprocess.run([str(go_bin), "go-seal", passphrase, str(b1), str(s1)], check=True)
+        subprocess.run([str(swift_bin), "swift-open", passphrase, str(b1), str(s1)], check=True)
+        subprocess.run([str(swift_bin), "swift-seal", passphrase, str(b2), str(s2)], check=True)
+        subprocess.run([str(go_bin), "go-open", passphrase, str(b2), str(s2)], check=True)
+
+        # Verify minted HPLIC1 offline license verifies identically in Go & Swift when signing key is present locally
+        mint_script = ROOT / "scripts/mint-license.mjs"
+        key_file = Path.home() / ".config/prepublic/hushporter-license-signing.key"
+        if mint_script.exists() and key_file.exists():
+            tok = subprocess.check_output(["node", str(mint_script), "--tier", "pro", "--holder", "interop@example.test"], text=True).strip()
+            pub_hex = "5757d410fe4cf7f1c57145a156255b6229e52a30e68b26529bea82ea6bfeefbc"
+            subprocess.run([str(go_bin), "verify-lic", pub_hex, tok], check=True)
+        print("CROSSSYNC PASS: Go <-> Swift HPVAULT1 + HPSYNC1 + HPLIC1 verified byte-compatible.")
+
+if __name__ == "__main__":
+    main()

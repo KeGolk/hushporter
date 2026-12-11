@@ -1,0 +1,48 @@
+#!/bin/bash
+# M20: tests install.sh's write_sums and scripts/release-hashes on fake files in a temp folder. The function is cut
+# out of install.sh between its markers, so this runs the real code. Needs no build, no sudo, no vault.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+fail=0
+ok() { echo "ok: $*"; }
+bad() { echo "FAIL: $*"; fail=1; }
+
+eval "$(sed -n '/^# --- write_sums begin/,/^# --- write_sums end/p' "$here/install.sh")"
+type write_sums >/dev/null 2>&1 || { echo "FAIL: write_sums not found in install.sh"; exit 1; }
+
+# A fake install image: binaries, a mod folder, a name that sorts differently in locale order than byte order.
+img="$t/image"; mkdir -p "$img/mod/hooks" "$img/browser/chrome"
+printf 'binary one' > "$img/hushporter"; printf 'binary two' > "$img/hushporter-gate"
+printf 'js' > "$img/zxcvbn.js"; printf 'hook' > "$img/mod/hooks/register.tsx"; printf '{}' > "$img/browser/chrome/manifest.json"
+printf 'upper' > "$img/Zed"
+write_sums "$img" "$t/SUMS" || bad "write_sums failed"
+n=$(wc -l < "$t/SUMS" | tr -d ' ')
+[ "$n" = 6 ] && ok "6 files listed" || bad "expected 6 lines, got $n"
+(cd "$img" && shasum -a 256 -c "$t/SUMS" >/dev/null 2>&1) && ok "shasum -c passes on the image" || bad "shasum -c failed on the image"
+awk '{print $2}' "$t/SUMS" | LC_ALL=C sort -c 2>/dev/null && ok "paths are in byte order" || bad "paths not sorted"
+grep -q '^[0-9a-f]\{64\}  mod/hooks/register.tsx$' "$t/SUMS" && ok "relative paths, sha256 format" || bad "line format"
+write_sums "$img" "$t/SUMS2"; cmp -s "$t/SUMS" "$t/SUMS2" && ok "deterministic" || bad "two runs differ"
+
+# Positive control: a changed byte must fail the check.
+printf 'binary onX' > "$img/hushporter"
+(cd "$img" && shasum -a 256 -c "$t/SUMS" >/dev/null 2>&1) && bad "a changed file still passed" || ok "a changed file fails shasum -c"
+printf 'binary one' > "$img/hushporter"
+
+# An existing SHA256SUMS in the image is not listed in itself.
+cp "$t/SUMS" "$img/SHA256SUMS"; write_sums "$img" "$t/SUMS3"
+grep -q 'SHA256SUMS' "$t/SUMS3" && bad "SHA256SUMS listed itself" || ok "SHA256SUMS does not list itself"
+# Failure cases leave nothing behind.
+write_sums "$t/nope" "$t/X" 2>/dev/null && bad "missing folder succeeded" || ok "missing folder fails"
+mkdir "$t/empty"; write_sums "$t/empty" "$t/E" 2>/dev/null && bad "empty folder succeeded" || { [ ! -e "$t/E" ] && [ ! -e "$t/E.tmp" ] && ok "empty folder fails and leaves nothing"; }
+
+# release-hashes on the same files.
+rel="$t/rel"; mkdir "$rel"; printf 'a' > "$rel/b.zip"; printf 'b' > "$rel/a.pkg"
+"$here/scripts/release-hashes" "$rel" >/dev/null && ok "release-hashes ran" || bad "release-hashes failed"
+cp "$rel/SHA256SUMS" "$t/first"; "$here/scripts/release-hashes" "$rel" >/dev/null
+cmp -s "$t/first" "$rel/SHA256SUMS" && ok "release-hashes twice gives the same bytes" || bad "release-hashes not deterministic"
+[ "$(awk '{print $2}' "$rel/SHA256SUMS" | tr '\n' ' ')" = "a.pkg b.zip " ] && ok "release-hashes lists a.pkg then b.zip only" || bad "release-hashes list"
+[ "$(stat -f %Lp "$rel/SHA256SUMS" 2>/dev/null || stat -c %a "$rel/SHA256SUMS")" = 644 ] && ok "mode 0644" || bad "mode"
+(cd "$rel" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1) && ok "release SHA256SUMS verifies" || bad "release verify"
+
+[ "$fail" = 0 ] && echo "SUMSCHECK PASS" || { echo "SUMSCHECK FAIL"; exit 1; }

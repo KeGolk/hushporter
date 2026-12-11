@@ -1,0 +1,13 @@
+#! fixture safeincloud-xml (made-up values are filled in at run time)
+<?xml version="1.0" encoding="utf-8"?>
+<database>
+ <card title="{{t1:word}}" id="1" symbol="web" color="blue" star="false">
+  <field name="Login" type="login" autofill="username">{{u1:email}}</field>
+  <field name="Password" type="password" autofill="current-password">{{p1:password-esc:20|xml}}</field>
+  <field name="Website" type="website">https://{{h1:host}}</field>
+  <field name="One-time password" type="one_time_password">{{o1:base32:32}}</field>
+  <notes>{{n1:note}}</notes>
+ </card>
+ <card title="Template" id="2" template="true"><field name="Login" type="login"></field></card>
+ <card title="{{t2:word}}" id="3" type="note"><notes>{{n2:note}}</notes></card>
+</database>

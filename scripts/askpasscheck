@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Every script in scripts/ that runs ssh, ssh-add, ssh-keygen, scp, sftp, sudo, or git with the network or signing
+clears the askpass programs first, so it can never wait on the installed build's real panel (2026-12-09: sshcheck's
+`ssh-add -x` asked the installed build for a passphrase through the owner's SSH_ASKPASS and waited ten minutes).
+
+Shell scripts: the line `unset SSH_ASKPASS SUDO_ASKPASS GIT_ASKPASS; export SSH_ASKPASS_REQUIRE=never` comes before the
+first such command. Python and node scripts: the file names SSH_ASKPASS_REQUIRE (it builds a cleared environment).
+A script that means to show a real askpass panel says so with a line `# askpass-panels: on purpose (WHY)`.
+Run with --selftest for the positive control: a planted script without the line must fail, one with it must pass."""
+import os, re, sys, tempfile
+
+CLEAR = re.compile(r"^\s*unset\s+(?=[^;]*\bSSH_ASKPASS\b)(?=[^;]*\bSUDO_ASKPASS\b)(?=[^;]*\bGIT_ASKPASS\b)[^;]*;\s*export\s+SSH_ASKPASS_REQUIRE=never\b")
+SH_CMD = re.compile(r"(?<![\w./$-])(?:/usr/bin/)?(ssh|ssh-add|ssh-keygen|scp|sftp|sudo)(?![\w-])"
+                    r"|(?<![\w.-])(?:/usr/bin/)?git\b(?:\s+-C\s+\S+)?\s+(commit|tag|push|fetch|clone|pull|ls-remote|submodule)\b"
+                    r"|/usr/bin/git\b|\bssh://")
+OTHER_CMD = re.compile(r"""["'](ssh|ssh-add|ssh-keygen|scp|sftp|sudo)["']\s*[,\]]"""
+                       r"""|["']git["']\s*,[^\]]*["'](commit|tag|push|fetch|clone|pull|ls-remote)["']""")
+QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+OPT_OUT = re.compile(r"^\s*#\s*askpass-panels:\s*on purpose\b")
+
+
+def problems(path):
+    try:
+        text = open(path, encoding="utf-8").read()
+    except (UnicodeDecodeError, IsADirectoryError):
+        return []
+    lines = text.split("\n")
+    if any(OPT_OUT.match(l) for l in lines):
+        return []
+    shell = lines[0].startswith("#!") and ("bash" in lines[0] or lines[0].rstrip().endswith("/sh"))
+    if shell:
+        cleared_at = next((i for i, l in enumerate(lines) if CLEAR.match(l)), None)
+        for i, l in enumerate(lines):
+            code = l.split(" #")[0] if not l.lstrip().startswith("#") else ""
+            if SH_CMD.search(QUOTED.sub("''", code)):
+                if cleared_at is None or cleared_at > i:
+                    return [f"{path}:{i + 1}: runs {SH_CMD.search(QUOTED.sub(chr(39) * 2, code)).group(0).strip()} "
+                            "before clearing SSH_ASKPASS, SUDO_ASKPASS and GIT_ASKPASS"]
+                return []
+        return []
+    for i, l in enumerate(lines):
+        if not l.lstrip().startswith(("#", "//")) and OTHER_CMD.search(l) and "SSH_ASKPASS_REQUIRE" not in text:
+            return [f"{path}:{i + 1}: runs ssh, sudo or networked git without a cleared askpass environment"]
+    return []
+
+
+def scan(folder, skip):
+    out, seen = [], 0
+    for root, _, files in os.walk(folder):
+        for f in sorted(files):
+            p = os.path.join(root, f)
+            if os.path.abspath(p) == skip:
+                continue
+            found = problems(p)
+            out += found
+            code = "\n".join(l for l in open(p, errors="ignore").read().split("\n") if not l.lstrip().startswith(("#", "//")))
+            seen += bool(SH_CMD.search(QUOTED.sub("''", code)) or OTHER_CMD.search(code))
+    return out, seen
+
+
+def selftest():
+    bad = "#!/bin/bash\nset -u\nssh-add -x </dev/null\n"
+    late = "#!/bin/bash\nssh-add -l\nunset SSH_ASKPASS SUDO_ASKPASS GIT_ASKPASS; export SSH_ASKPASS_REQUIRE=never\n"
+    good = "#!/bin/bash\nset -u\nunset SSH_ASKPASS SUDO_ASKPASS GIT_ASKPASS; export SSH_ASKPASS_REQUIRE=never\nssh-add -x </dev/null\n"
+    partial = "#!/bin/bash\nunset SSH_ASKPASS; export SSH_ASKPASS_REQUIRE=never\nsudo -A true\n"
+    quoted = "#!/bin/bash\necho \"is not sudo, ssh or git\"\n\"$B\" ssh-agent --upstream x\n"
+    git = "#!/bin/bash\nG=/usr/bin/git\n"
+    py = "import subprocess\nsubprocess.run([\"ssh\", \"host\"])\n"
+    cases = [(bad, 1), (late, 1), (good, 0), (partial, 1), (quoted, 0), (git, 1), (py, 1)]
+    ok = True
+    with tempfile.TemporaryDirectory() as d:
+        for n, (body, want) in enumerate(cases):
+            p = os.path.join(d, f"case{n}")
+            open(p, "w").write(body)
+            got = len(problems(p))
+            if got != want:
+                print(f"FAIL selftest case {n}: {got} problem(s), want {want}")
+                ok = False
+    print("ok   selftest: planted scripts are judged right" if ok else "ASKPASSCHECK SELFTEST FAIL")
+    return ok
+
+
+if __name__ == "__main__":
+    here = os.path.dirname(os.path.abspath(__file__))
+    ok = selftest()
+    found, seen = scan(here, os.path.abspath(__file__))
+    for f in found:
+        print("FAIL " + f)
+    if seen < 4:
+        print(f"FAIL only {seen} script(s) run ssh, sudo or networked git: the patterns no longer match")
+        ok = False
+    print(f"ok   {seen} script(s) run ssh, sudo or networked git; all clear the askpass programs first" if not found else "")
+    print("ASKPASSCHECK PASS" if ok and not found else "ASKPASSCHECK FAIL")
+    sys.exit(0 if ok and not found else 1)

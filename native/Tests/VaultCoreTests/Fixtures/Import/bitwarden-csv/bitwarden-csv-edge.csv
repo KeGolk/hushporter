@@ -1,0 +1,8 @@
+﻿folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+Work,1,login,Example,,,0,"https://a.example.test,https://b.example.test",dee,fixture-bwcsv-pw-1,JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
+,0,note,Бележка,"fixture-bwcsv-note-1
+second line, with comma",,0,,,,
+,0,card,A card,,,0,,,,
+,0,login,Empty,,,0,,,,
+,0,login,Dup,,,0,https://dup.example.test,dup,fixture-bwcsv-pw-2,
+,0,login,Dup,,,0,https://dup.example.test,dup,fixture-bwcsv-pw-2,

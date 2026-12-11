@@ -1,0 +1,68 @@
+#!/bin/bash
+# SIGTERM stops a wrapped program for sure (2026-10-29: `kill` did not end `hushporter gate`, which lived on with its
+# child). Runs Spawn.run around test programs with no keys; needs no vault item and no Touch ID. Every case runs twice:
+# on the debug build and on an optimised one (release, with the DEBUG test hooks compiled in, in its own scratch folder
+# outside the repo). 2026-12-09: the optimiser released Spawn.run's signal sources right after set-up, so the installed
+# releases ignored SIGTERM while this check, on the debug build only, passed. The panel case shows a small panel for
+# about a second, once per build.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+opt="$HOME/.cache/hushporter-repo/termcheck-opt"
+(cd "$here/native" && swift build -q) || exit 1
+(cd "$here/native" && swift build -q -c release -Xswiftc -DDEBUG --scratch-path "$opt/native") || exit 1
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+export HUSHPORTER_TEST_STATE="$t/state"
+export HUSHPORTER_TEST_PANELS_OK=1   # shows real panels on purpose (above); PanelGuard refuses them in any other test run
+fail=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fail=1; }
+# waitfor PID SECONDS: the exit code of PID, or 124 after killing it once it outlives SECONDS. A wrapper that swallows
+# SIGTERM (the optimised builds before the fix) must fail the check, not hang it.
+alive() { local st; st=$(ps -o stat= -p "$1" 2>/dev/null); [ -n "$st" ] && [ "${st#Z}" = "$st" ]; }
+waitfor() { local i; for ((i = 0; i < $2 * 10; i++)); do alive "$1" || break; sleep 0.1; done
+  if alive "$1"; then kill -9 "$1" 2>/dev/null; wait "$1" 2>/dev/null; return 124; fi; wait "$1"; }
+
+spawn_cases() {
+B=$1 L=$2
+# A child that ignores SIGTERM is killed after the grace, and the wrapper exits 143 (it used to wait for the child).
+"$B" spawn-selftest /bin/sh -c "echo \$\$ > '$t/child.$L'; trap '' TERM; while :; do sleep 1; done" & W=$!
+for _ in $(seq 30); do [ -s "$t/child.$L" ] && break; sleep 0.1; done
+C=$(cat "$t/child.$L"); s=$(date +%s); kill -TERM $W; waitfor $W 12; rc=$?; took=$(( $(date +%s) - s ))
+[ "$rc" = 143 ] && [ "$took" -le 8 ] && ok "$L: a child that ignores SIGTERM is killed after the grace (exit $rc, $took s)" || bad "$L: wrapper exit $rc after $took s"
+kill -0 "$C" 2>/dev/null && { bad "$L: the child $C is still running"; kill -9 "$C"; } || ok "$L: the child is gone"
+
+# A child that exits on SIGTERM ends the wrapper at once, with 143.
+"$B" spawn-selftest /bin/sleep 30 & W=$!; sleep 1; s=$(date +%s); kill -TERM $W; waitfor $W 12; rc=$?; took=$(( $(date +%s) - s ))
+[ "$rc" = 143 ] && [ "$took" -le 2 ] && ok "$L: a child that exits on SIGTERM ends the wrapper at once (exit $rc)" || bad "$L: plain child: exit $rc after $took s"
+
+# SIGTERM while the panel waits: cancelled, written down, and the program never starts.
+"$B" panel-then-spawn /usr/bin/touch "$t/started.$L" > "$t/out.$L" 2>&1 & W=$!
+for _ in $(seq 50); do grep -q '^waiting pid' "$t/out.$L" && break; sleep 0.1; done
+sleep 1; kill -TERM $W; waitfor $W 12; rc=$?
+[ "$rc" = 143 ] && grep -q '^cancelled' "$t/out.$L" && ok "$L: SIGTERM during the panel cancels it (exit $rc)" || bad "$L: panel case: exit $rc, $(tr '\n' ' ' < "$t/out.$L")"
+[ ! -e "$t/started.$L" ] && ok "$L: the program never started" || bad "$L: the program started after a SIGTERM during the panel"
+}
+spawn_cases "$here/native/.build/debug/hushporter" debug
+spawn_cases "$opt/native/release/hushporter" optimised
+
+# The gate itself: SIGTERM stops it accepting and it exits 143 (C30). A made-up value, never printed.
+(cd "$here/egress" && swift build -q --product hushporter-gate) || exit 1
+(cd "$here/egress" && swift build -q -c release -Xswiftc -DDEBUG --product hushporter-gate --scratch-path "$opt/egress") || exit 1
+gate_case() {
+G=$1 L=$2
+v=$(openssl rand -hex 16)
+printf '{"name":"TERM_KEY","value":"%s","hosts":["api.example.test"]}\n' "$v" > "$t/grant.$L"; v=""
+mkdir -m 700 "$t/gate.$L"
+"$G" serve --port 0 --state "$t/gate.$L" < "$t/grant.$L" > "$t/gate.out.$L" 2>&1 & W=$!
+for _ in $(seq 50); do grep -q 'listening on' "$t/gate.out.$L" && break; sleep 0.1; done
+port=$(sed -n 's/.*listening on [0-9.]*:\([0-9]*\),.*/\1/p' "$t/gate.out.$L")
+s=$(date +%s); kill -TERM $W; sleep 0.3
+curl -s -o /dev/null -m 2 "http://127.0.0.1:$port/api.example.test/x" && bad "$L: the gate still accepted after SIGTERM" || ok "$L: the gate accepts no new connection after SIGTERM"
+waitfor $W 12; rc=$?; took=$(( $(date +%s) - s ))
+[ "$rc" = 143 ] && [ "$took" -le 3 ] && ok "$L: the gate exits 143 after SIGTERM ($took s)" || bad "$L: gate exit $rc after $took s"
+}
+gate_case "$here/egress/.build/debug/hushporter-gate" debug
+gate_case "$opt/egress/release/hushporter-gate" optimised
+
+[ $fail = 0 ] && echo "TERMCHECK PASS" || echo "TERMCHECK FAIL"
+exit $fail

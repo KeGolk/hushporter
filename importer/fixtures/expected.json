@@ -1,0 +1,1701 @@
+{
+ "about": "One entry per fixture (import spec section 19). `detect` is what sniffing must return: exactly that format, or nothing for formats reached by route or by the user's choice. `items` lists what the parser must give, in any order; `$id` is the made-up value of that template token, and one-time codes are compared as their base32 secret. `skippedCount` is how many source items are left out and counted on the review panel. `items: null` means the format is encrypted and only its sniff is checked here; Swift tests cover the rest (section 19.3).",
+ "fixtures": [
+  {
+   "id": "apple-csv",
+   "format": "apple-csv",
+   "path": "apple.csv",
+   "detect": [
+    "apple-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1/login"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "notes": "$n1",
+      "otp": "$o1"
+     }
+    },
+    {
+     "type": "login",
+     "title": "$t2",
+     "urls": [
+      "https://$h2"
+     ],
+     "fields": {
+      "username": "$u2",
+      "password": "$p2",
+      "notes": "Line one\nline two $n2"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "apple-csv.tmpl"
+  },
+  {
+   "id": "chrome-csv",
+   "format": "chrome-csv",
+   "path": "chrome.csv",
+   "detect": [
+    "chrome-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$h1",
+     "urls": [
+      "https://$h1/"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1"
+     }
+    },
+    {
+     "type": "login",
+     "title": "$h2",
+     "urls": [
+      "https://$h2/signin"
+     ],
+     "fields": {
+      "username": "$u2",
+      "password": "$p2",
+      "notes": "$n2"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "chrome-csv.tmpl"
+  },
+  {
+   "id": "firefox-csv",
+   "format": "firefox-csv",
+   "path": "firefox.csv",
+   "detect": [
+    "firefox-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$h1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1"
+     }
+    }
+   ],
+   "skippedCount": 1,
+   "template": "firefox-csv.tmpl"
+  },
+  {
+   "id": "bitwarden-csv",
+   "format": "bitwarden-csv",
+   "path": "bitwarden.csv",
+   "detect": [
+    "bitwarden-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "tags": [
+      "Work"
+     ]
+    },
+    {
+     "type": "note",
+     "title": "$t2",
+     "urls": [],
+     "fields": {
+      "notes": "$n2"
+     }
+    }
+   ],
+   "skippedCount": 1,
+   "template": "bitwarden-csv.tmpl"
+  },
+  {
+   "id": "bitwarden-json",
+   "format": "bitwarden-json",
+   "path": "bitwarden.json",
+   "detect": [
+    "bitwarden-json"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "custom": {
+      "token": "$k1"
+     },
+     "tags": [
+      "Work"
+     ]
+    },
+    {
+     "type": "note",
+     "title": "$t2",
+     "urls": [],
+     "fields": {
+      "notes": "$n2"
+     }
+    }
+   ],
+   "skippedCount": 1,
+   "template": "bitwarden-json.tmpl"
+  },
+  {
+   "id": "bitwarden-encrypted-marker",
+   "format": "bitwarden-encrypted",
+   "path": "bitwarden-protected.json",
+   "detect": [
+    "bitwarden-encrypted"
+   ],
+   "items": null,
+   "skippedCount": 0,
+   "template": "bitwarden-encrypted-marker.tmpl"
+  },
+  {
+   "id": "onepux",
+   "format": "onepux",
+   "path": "export.zip",
+   "detect": [
+    "onepux"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "tags": [
+      "web",
+      "Private"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "$t2",
+     "urls": [],
+     "fields": {
+      "key": "$k2"
+     },
+     "tags": [
+      "Private"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "pack": "zip",
+   "entries": {
+    "export.attributes": "onepux-attrs.tmpl",
+    "export.data": "onepux-data.tmpl"
+   }
+  },
+  {
+   "id": "onepassword-csv",
+   "format": "onepassword-csv",
+   "path": "1password.csv",
+   "detect": [
+    "onepassword-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "tags": [
+      "Work"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "onepassword-csv.tmpl"
+  },
+  {
+   "id": "op-item-login",
+   "format": "onepassword-op",
+   "path": "op-item-login.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "tags": [
+      "dev"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "op-item-login.tmpl"
+  },
+  {
+   "id": "op-item-api",
+   "format": "onepassword-op",
+   "path": "op-item-api.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "$t1",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     },
+     "custom": {
+      "hostname": "api.$h1"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "op-item-api.tmpl"
+  },
+  {
+   "id": "op-environment",
+   "format": "onepassword-environment",
+   "path": "op-environment.env",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "API_BASE",
+     "urls": [],
+     "fields": {
+      "key": "https://api.$h1"
+     }
+    },
+    {
+     "type": "apiCredential",
+     "title": "STRIPE_SECRET_KEY",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     }
+    },
+    {
+     "type": "apiCredential",
+     "title": "OPENAI_API_KEY",
+     "urls": [],
+     "fields": {
+      "key": "$k2"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "op-environment.tmpl"
+  },
+  {
+   "id": "onepif",
+   "format": "onepif",
+   "path": "data.1pif.txt",
+   "detect": [
+    "onepif"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "notes": "$n1"
+     }
+    },
+    {
+     "type": "note",
+     "title": "$t2",
+     "urls": [],
+     "fields": {
+      "notes": "$n2"
+     }
+    }
+   ],
+   "skippedCount": 1,
+   "template": "onepif.tmpl"
+  },
+  {
+   "id": "lastpass-csv",
+   "format": "lastpass-csv",
+   "path": "lastpass.csv",
+   "detect": [
+    "lastpass-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "tags": [
+      "Work/Dev"
+     ]
+    },
+    {
+     "type": "note",
+     "title": "$t2",
+     "urls": [],
+     "fields": {
+      "notes": "$n2"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "lastpass-csv.tmpl"
+  },
+  {
+   "id": "dash-lane-zip",
+   "format": "dashlane-zip",
+   "path": "dl-export.zip",
+   "detect": [
+    "dashlane-zip"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "custom": {
+      "Username 2": "$u2"
+     },
+     "tags": [
+      "Finance"
+     ]
+    },
+    {
+     "type": "note",
+     "title": "$t2",
+     "urls": [],
+     "fields": {
+      "notes": "$n2"
+     }
+    }
+   ],
+   "skippedCount": 1,
+   "pack": "zip",
+   "entries": {
+    "credentials.csv": "dash-lane-credentials.tmpl",
+    "securenotes.csv": "dash-lane-notes.tmpl",
+    "payments.csv": "dash-lane-payments.tmpl"
+   },
+   "note": "payments.csv is skipped until cards land (spec 16.5); then this expects a card"
+  },
+  {
+   "id": "dash-lane-credentials",
+   "format": "dashlane-credentials-csv",
+   "path": "credentials.csv",
+   "detect": [
+    "dashlane-credentials-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "custom": {
+      "Username 2": "$u2"
+     },
+     "tags": [
+      "Finance"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "dash-lane-credentials.tmpl"
+  },
+  {
+   "id": "nordpass-csv",
+   "format": "nordpass-csv",
+   "path": "nordpass.csv",
+   "detect": [
+    "nordpass-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1",
+      "https://$h2"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "notes": "$n1"
+     },
+     "tags": [
+      "Work"
+     ]
+    },
+    {
+     "type": "note",
+     "title": "$t2",
+     "urls": [],
+     "fields": {
+      "notes": "$n2"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "nordpass-csv.tmpl"
+  },
+  {
+   "id": "keeper-json",
+   "format": "keeper-json",
+   "path": "keeper.json",
+   "detect": [
+    "keeper-json"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "custom": {
+      "Account id": "$a1"
+     },
+     "tags": [
+      "Work"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "keeper-json.tmpl"
+  },
+  {
+   "id": "keeper-csv",
+   "format": "keeper-csv",
+   "path": "keeper.csv",
+   "detect": [],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "notes": "$n1"
+     },
+     "custom": {
+      "Account id": "$a1"
+     },
+     "tags": [
+      "Work"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "keeper-csv.tmpl"
+  },
+  {
+   "id": "proton-vault-json",
+   "format": "proton-pass-json",
+   "path": "pp.json",
+   "detect": [
+    "proton-pass-json"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1/"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "custom": {
+      "Recovery code": "$r1"
+     },
+     "tags": [
+      "Personal"
+     ]
+    }
+   ],
+   "skippedCount": 2,
+   "template": "proton-vault-json.tmpl"
+  },
+  {
+   "id": "proton-vault-zip",
+   "format": "proton-pass-zip",
+   "path": "pp.zip",
+   "detect": [
+    "proton-pass-zip"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1/"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "custom": {
+      "Recovery code": "$r1"
+     },
+     "tags": [
+      "Personal"
+     ]
+    }
+   ],
+   "skippedCount": 2,
+   "pack": "zip",
+   "entries": {
+    "Proton Pass/data.json": "proton-vault-data.tmpl"
+   }
+  },
+  {
+   "id": "roboform-csv",
+   "format": "roboform-csv",
+   "path": "roboform.csv",
+   "detect": [
+    "roboform-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "notes": "$n1"
+     },
+     "tags": [
+      "Work"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "roboform-csv.tmpl"
+  },
+  {
+   "id": "enpass-json",
+   "format": "enpass-json",
+   "path": "enpass.json",
+   "detect": [
+    "enpass-json"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "custom": {
+      "Security answer": "$a1"
+     },
+     "tags": [
+      "Work"
+     ]
+    }
+   ],
+   "skippedCount": 1,
+   "template": "enpass-json.tmpl"
+  },
+  {
+   "id": "kdbx-marker",
+   "format": "keepass-kdbx",
+   "path": "kp-database-magic.bin",
+   "detect": [
+    "keepass-kdbx"
+   ],
+   "items": null,
+   "skippedCount": 0,
+   "pack": "magic"
+  },
+  {
+   "id": "keepass-xml",
+   "format": "keepass-xml",
+   "path": "keepass.xml",
+   "detect": [
+    "keepass-xml"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "custom": {
+      "PIN": "$a1"
+     },
+     "tags": [
+      "Work"
+     ]
+    }
+   ],
+   "skippedCount": 1,
+   "template": "keepass-xml.tmpl"
+  },
+  {
+   "id": "keepassxc-csv",
+   "format": "keepassxc-csv",
+   "path": "keepassxc.csv",
+   "detect": [
+    "keepassxc-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "tags": [
+      "Work"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "keepassxc-csv.tmpl"
+  },
+  {
+   "id": "zoho-vault-csv",
+   "format": "zoho-vault-csv",
+   "path": "zoho.csv",
+   "detect": [
+    "zoho-vault-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "custom": {
+      "Account id": "$a1"
+     },
+     "tags": [
+      "Work"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "zoho-vault-csv.tmpl"
+  },
+  {
+   "id": "psono-json",
+   "format": "psono-json",
+   "path": "psono.json",
+   "detect": [
+    "psono-json"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "notes": "$n1"
+     },
+     "tags": [
+      "Work"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "GITHUB_TOKEN",
+     "urls": [],
+     "fields": {
+      "key": "$k2"
+     },
+     "tags": [
+      "$t2"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "API_HOST",
+     "urls": [],
+     "fields": {
+      "key": "api.$h2"
+     },
+     "tags": [
+      "$t2"
+     ]
+    },
+    {
+     "type": "login",
+     "title": "$t3",
+     "urls": [],
+     "fields": {
+      "otp": "$o3"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "psono-json.tmpl"
+  },
+  {
+   "id": "safeincloud-xml",
+   "format": "safeincloud-xml",
+   "path": "safeincloud.xml",
+   "detect": [
+    "safeincloud-xml"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     }
+    },
+    {
+     "type": "note",
+     "title": "$t2",
+     "urls": [],
+     "fields": {
+      "notes": "$n2"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "safeincloud-xml.tmpl"
+  },
+  {
+   "id": "pwsafe-xml",
+   "format": "pwsafe-xml",
+   "path": "pwsafe.xml",
+   "detect": [
+    "pwsafe-xml"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "notes": "First\n$n1"
+     },
+     "custom": {
+      "Email": "$e1"
+     },
+     "tags": [
+      "Work/Dev"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "pwsafe-xml.tmpl"
+  },
+  {
+   "id": "kaspersky-txt",
+   "format": "kaspersky-txt",
+   "path": "kaspersky.txt",
+   "detect": [
+    "kaspersky-txt"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1: Main",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "notes": "$n1"
+     }
+    },
+    {
+     "type": "login",
+     "title": "$t2",
+     "urls": [],
+     "fields": {
+      "username": "$u2",
+      "password": "$p2"
+     }
+    },
+    {
+     "type": "note",
+     "title": "$t3",
+     "urls": [],
+     "fields": {
+      "notes": "$n3"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "kaspersky-txt.tmpl"
+  },
+  {
+   "id": "msecure-csv",
+   "format": "msecure-csv",
+   "path": "msecure.csv",
+   "detect": [],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "notes": "$n1"
+     },
+     "tags": [
+      "Work"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "msecure-csv.tmpl"
+  },
+  {
+   "id": "avira-csv",
+   "format": "avira-csv",
+   "path": "avira.csv",
+   "detect": [
+    "avira-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "avira-csv.tmpl"
+  },
+  {
+   "id": "codebook-csv",
+   "format": "codebook-csv",
+   "path": "codebook.csv",
+   "detect": [
+    "codebook-csv"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "$n1"
+     },
+     "tags": [
+      "Work"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "codebook-csv.tmpl"
+  },
+  {
+   "id": "generic-csv-serbian",
+   "format": "generic-csv",
+   "path": "lozinke.csv",
+   "detect": [],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "notes": "$n1"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "generic-csv-serbian.tmpl"
+  },
+  {
+   "id": "gauth-migration",
+   "format": "gauth-migration",
+   "path": "gauth-transfer.txt",
+   "detect": [
+    "gauth-migration"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [],
+     "fields": {
+      "username": "$u1",
+      "otp": "$o1"
+     }
+    },
+    {
+     "type": "login",
+     "title": "$t2",
+     "urls": [],
+     "fields": {
+      "username": "$u2",
+      "otp": "$o2"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "pack": "gauth",
+   "template": "gauth-migration.tmpl"
+  },
+  {
+   "id": "otpauth-list",
+   "format": "otpauth-list",
+   "path": "ente-codes.txt",
+   "detect": [
+    "otpauth-list"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [],
+     "fields": {
+      "username": "$u1",
+      "otp": "$o1"
+     }
+    },
+    {
+     "type": "login",
+     "title": "$t2",
+     "urls": [],
+     "fields": {
+      "username": "$u2",
+      "otp": "$o2"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "otpauth-list.tmpl"
+  },
+  {
+   "id": "twofas-json",
+   "format": "twofas-json",
+   "path": "backup.2fas",
+   "detect": [
+    "twofas-json"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [],
+     "fields": {
+      "username": "$u1",
+      "otp": "$o1"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "twofas-json.tmpl"
+  },
+  {
+   "id": "aegis-json",
+   "format": "aegis-json",
+   "path": "aegis-export.json",
+   "detect": [
+    "aegis-json"
+   ],
+   "items": [
+    {
+     "type": "login",
+     "title": "$t1",
+     "urls": [],
+     "fields": {
+      "username": "$u1",
+      "otp": "$o1",
+      "notes": "$n1"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "aegis-json.tmpl"
+  },
+  {
+   "id": "aegis-encrypted-marker",
+   "format": "aegis-json",
+   "path": "aegis-encrypted.json",
+   "detect": [
+    "aegis-json"
+   ],
+   "items": [],
+   "skippedCount": 1,
+   "template": "aegis-encrypted-marker.tmpl"
+  },
+  {
+   "id": "doppler-json",
+   "format": "doppler-json",
+   "path": "doppler.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "DATABASE_URL",
+     "urls": [],
+     "fields": {
+      "key": "postgres://app:$p1@db.$h1:5432/app"
+     }
+    },
+    {
+     "type": "apiCredential",
+     "title": "STRIPE_SECRET_KEY",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "doppler-json.tmpl"
+  },
+  {
+   "id": "infisical-json",
+   "format": "infisical-json",
+   "path": "infisical.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "OPENAI_API_KEY",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     }
+    },
+    {
+     "type": "apiCredential",
+     "title": "SESSION_SECRET",
+     "urls": [],
+     "fields": {
+      "key": "$k2"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "infisical-json.tmpl"
+  },
+  {
+   "id": "vault-kv2-json",
+   "format": "vault-kv-json",
+   "path": "vault-kv2.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "GITHUB_TOKEN",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     }
+    },
+    {
+     "type": "apiCredential",
+     "title": "DB_PASSWORD",
+     "urls": [],
+     "fields": {
+      "key": "$p1"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "vault-kv2-json.tmpl"
+  },
+  {
+   "id": "vault-kv1-json",
+   "format": "vault-kv-json",
+   "path": "vault-kv1.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "API_KEY",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "vault-kv1-json.tmpl"
+  },
+  {
+   "id": "aws-sm-json",
+   "format": "aws-secretsmanager-json",
+   "path": "aws-sm.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "DB_PASSWORD",
+     "urls": [],
+     "fields": {
+      "key": "$p1"
+     },
+     "tags": [
+      "fixture/app"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "SENDGRID_API_KEY",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     },
+     "tags": [
+      "fixture/app"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "aws-sm-json.tmpl"
+  },
+  {
+   "id": "aws-sm-plain",
+   "format": "aws-secretsmanager-json",
+   "path": "aws-sm-plain.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "token",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "aws-sm-plain.tmpl"
+  },
+  {
+   "id": "aws-ssm-json",
+   "format": "aws-ssm-json",
+   "path": "aws-ssm.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "SLACK_BOT_TOKEN",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     },
+     "tags": [
+      "/fixture/prod"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "DB_PASSWORD",
+     "urls": [],
+     "fields": {
+      "key": "$p1"
+     },
+     "tags": [
+      "/fixture/prod"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "aws-ssm-json.tmpl"
+  },
+  {
+   "id": "azure-kv-json",
+   "format": "azure-keyvault-json",
+   "path": "azure-kv.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "payments-api-key",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "azure-kv-json.tmpl"
+  },
+  {
+   "id": "bws-json",
+   "format": "bws-json",
+   "path": "bws.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "ANTHROPIC_API_KEY",
+     "urls": [],
+     "fields": {
+      "key": "$k1",
+      "notes": "agent key"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "bws-json.tmpl"
+  },
+  {
+   "id": "heroku-config-json",
+   "format": "heroku-config-json",
+   "path": "heroku.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "DATABASE_URL",
+     "urls": [],
+     "fields": {
+      "key": "postgres://u:$p1@ec2.$h1:5432/d"
+     }
+    },
+    {
+     "type": "apiCredential",
+     "title": "REDIS_URL",
+     "urls": [],
+     "fields": {
+      "key": "rediss://:$p2@ec2.$h2:6380"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "template": "heroku-config-json.tmpl"
+  },
+  {
+   "id": "pass-entry",
+   "format": "pass-entry",
+   "path": "pass-show.txt",
+   "detect": [],
+   "items": [
+    {
+     "type": "login",
+     "title": "fixture/entry",
+     "urls": [
+      "https://$h1"
+     ],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "otp": "$o1",
+      "notes": "Free text $n1"
+     },
+     "custom": {
+      "recovery": "$r1"
+     }
+    }
+   ],
+   "skippedCount": 0,
+   "parseExtra": {
+    "_name": "fixture/entry"
+   },
+   "template": "pass-entry.tmpl"
+  },
+  {
+   "id": "sops-yaml",
+   "format": "sops-file",
+   "path": "secrets.enc.yaml",
+   "detect": [
+    "sops-file"
+   ],
+   "items": [],
+   "skippedCount": 1,
+   "template": "sops-yaml.tmpl"
+  },
+  {
+   "id": "dotenvx-env",
+   "format": "dotenvx-file",
+   "path": "dotenvx.env",
+   "detect": [
+    "dotenvx-file"
+   ],
+   "items": [],
+   "skippedCount": 1,
+   "template": "dotenvx-env.tmpl"
+  },
+  {
+   "id": "postman-env",
+   "format": "postman-environment",
+   "path": "fixture.postman_environment.json",
+   "detect": [
+    "postman-environment"
+   ],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "apiKey",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     },
+     "tags": [
+      "Fixture Prod"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "client_secret",
+     "urls": [],
+     "fields": {
+      "key": "$k2"
+     },
+     "tags": [
+      "Fixture Prod"
+     ]
+    }
+   ],
+   "skippedCount": 1,
+   "template": "postman-env.tmpl"
+  },
+  {
+   "id": "postman-collection",
+   "format": "postman-collection",
+   "path": "fixture.postman_collection.json",
+   "detect": [
+    "postman-collection"
+   ],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "Fixture API bearer token",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     },
+     "tags": [
+      "Fixture API"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "X-Api-Key",
+     "urls": [],
+     "fields": {
+      "key": "$k2"
+     },
+     "tags": [
+      "Fixture API"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "webhook_secret",
+     "urls": [],
+     "fields": {
+      "key": "$k3"
+     },
+     "tags": [
+      "Fixture API"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "postman-collection.tmpl"
+  },
+  {
+   "id": "insomnia-v4",
+   "format": "insomnia-v4",
+   "path": "insomnia.json",
+   "detect": [
+    "insomnia-v4"
+   ],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "api_token",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     },
+     "tags": [
+      "Base Environment"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "List bearer token",
+     "urls": [],
+     "fields": {
+      "key": "$k2"
+     }
+    }
+   ],
+   "skippedCount": 1,
+   "template": "insomnia-v4.tmpl"
+  },
+  {
+   "id": "bruno-env",
+   "format": "bruno-env",
+   "path": "prod.bru",
+   "detect": [
+    "bruno-env"
+   ],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "apiKey",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     }
+    }
+   ],
+   "skippedCount": 2,
+   "template": "bruno-env.tmpl"
+  },
+  {
+   "id": "jetbrains-http-env",
+   "format": "jetbrains-http-env",
+   "path": "http-client.private.env.json",
+   "detect": [],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "token",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     },
+     "tags": [
+      "dev"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "token",
+     "urls": [],
+     "fields": {
+      "key": "$k2"
+     },
+     "tags": [
+      "prod"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "client_secret",
+     "urls": [],
+     "fields": {
+      "key": "$k3"
+     },
+     "tags": [
+      "prod"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "jetbrains-http-env.tmpl"
+  },
+  {
+   "id": "k8s-secret",
+   "format": "k8s-secret",
+   "path": "secret.yaml",
+   "detect": [
+    "k8s-secret"
+   ],
+   "items": [
+    {
+     "type": "apiCredential",
+     "title": "DB_PASSWORD",
+     "urls": [],
+     "fields": {
+      "key": "$p1"
+     },
+     "tags": [
+      "fixture-app"
+     ]
+    },
+    {
+     "type": "apiCredential",
+     "title": "API_TOKEN",
+     "urls": [],
+     "fields": {
+      "key": "$k1"
+     },
+     "tags": [
+      "fixture-app"
+     ]
+    }
+   ],
+   "skippedCount": 0,
+   "template": "k8s-secret.tmpl"
+  },
+  {
+   "id": "filezilla-xml",
+   "format": "filezilla-xml",
+   "path": "sitemanager.xml",
+   "detect": [
+    "filezilla-xml"
+   ],
+   "items": [
+    {
+     "type": "server",
+     "title": "$t1",
+     "urls": [],
+     "fields": {
+      "username": "$u1",
+      "password": "$p1",
+      "host": "ftp.$h1",
+      "port": "22"
+     },
+     "custom": {
+      "Protocol": "sftp"
+     }
+    }
+   ],
+   "skippedCount": 1,
+   "template": "filezilla-xml.tmpl"
+  }
+ ]
+}

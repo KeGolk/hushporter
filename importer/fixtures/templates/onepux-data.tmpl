@@ -1,0 +1,12 @@
+#! fixture onepux-data (made-up values are filled in at run time)
+{"accounts": [{"attrs": {"accountName": "Fixture", "name": "Fixture"}, "vaults": [{"attrs": {"uuid": "{{v1:hex:26}}", "name": "Private"}, "items": [
+  {"uuid": "{{i1:hex:26}}", "favIndex": 0, "createdAt": 1767225600, "updatedAt": 1767225600, "state": "active", "categoryUuid": "001",
+   "overview": {"title": "{{t1:word}}", "url": "https://{{h1:host}}", "urls": [{"label": "", "url": "https://{{h1}}"}], "tags": ["web"]},
+   "details": {"loginFields": [{"value": "{{u1:email}}", "name": "username", "fieldType": "T", "designation": "username"},
+                               {"value": "{{p1:password-esc:20|json}}", "name": "password", "fieldType": "P", "designation": "password"}],
+               "notesPlain": "{{n1:note}}",
+               "sections": [{"title": "", "fields": [{"title": "one-time password", "id": "TOTP_x", "value": {"totp": "otpauth://totp/x?secret={{o1:base32:32}}"}}]}]}},
+  {"uuid": "{{i2:hex:26}}", "createdAt": 1767225600, "updatedAt": 1767225600, "state": "active", "categoryUuid": "112",
+   "overview": {"title": "{{t2:word}}"},
+   "details": {"sections": [{"title": "", "fields": [{"title": "credential", "id": "credential", "value": {"concealed": "{{k2:shape:api key@sk-proj-}}"}}]}]}}
+]}]}]}

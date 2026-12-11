@@ -1,0 +1,12 @@
+[default]
+region = eu-central-1
+output = json
+
+[profile sso-dev]
+sso_start_url = https://fixture.awsapps.com/start
+sso_region = eu-central-1
+sso_account_id = 000000000000
+sso_role_name = Developer
+
+[profile vaulted]
+credential_process = /usr/local/libexec/hushporter/hushporter run AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY -- aws-creds

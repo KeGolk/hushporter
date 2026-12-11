@@ -1,0 +1,7 @@
+#!/bin/sh
+# Scanner catalog and fixture corpus (scanner/README.md): parity with the Swift source, the corpus, no shapes in the
+# repo, and the generated Swift file up to date. Values are fakes made at run time; nothing is printed but names.
+set -eu
+cd "$(dirname "$0")/.."
+python3 -I scanner/tools/check.py
+python3 -I scanner/tools/gen_swift.py --check

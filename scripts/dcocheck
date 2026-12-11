@@ -1,0 +1,22 @@
+#!/bin/bash
+# M20: Developer Certificate of Origin check. Fails when a commit in RANGE has no "Signed-off-by: Name <email>" line
+# that matches its author's name and email (git commit -s adds it). Merge commits are skipped.
+# Usage: scripts/dcocheck RANGE        e.g. scripts/dcocheck origin/main..HEAD
+# It checks only the range you give it, never old history, and is not part of scripts/local-ci.
+set -u
+[ $# -eq 1 ] && [ "$1" != "-h" ] && [ "$1" != "--help" ] || { echo "usage: scripts/dcocheck RANGE   (for example origin/main..HEAD)" >&2; exit 2; }
+repo=${DCOCHECK_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
+commits=$(git -C "$repo" rev-list --no-merges "$1") || { echo "dcocheck: bad range '$1'" >&2; exit 2; }
+[ -n "$commits" ] || { echo "dcocheck: no commits in $1"; exit 0; }
+fail=0; n=0
+for c in $commits; do
+  n=$((n + 1))
+  want="Signed-off-by: $(git -C "$repo" log -1 --format='%an <%ae>' "$c")"
+  if git -C "$repo" log -1 --format=%B "$c" | grep -qxF -- "$want"; then :
+  else
+    echo "FAIL: $(git -C "$repo" log -1 --format='%h %s' "$c") has no line '$want'"
+    fail=1
+  fi
+done
+[ "$fail" = 0 ] && { echo "DCO PASS: $n commit(s) in $1 signed off"; exit 0; }
+echo "DCO FAIL: sign off with: git commit --amend -s   (for several commits: git rebase --signoff BASE, where BASE is the commit before yours)"; exit 1

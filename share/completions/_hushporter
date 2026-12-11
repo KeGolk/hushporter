@@ -1,0 +1,14 @@
+#compdef hushporter
+# Complete command names without starting the broker.
+local -a commands
+commands=(
+  add agents api app audit backup browser bw check claude
+  connect doctor export export-bitwarden fill find forget gate generate handover has
+  help honeytoken hours import incident integrations license list lock mark mcp pass pg put
+  receipts receive recovery relay rename restore rule run scan scope scrub
+  setup snapshot ssh-agent ssh-ca ssh-cert status store sync team uninstall unlock
+  update
+)
+if (( CURRENT == 2 )) || { (( CURRENT == 3 )) && [[ ${words[2]} == help ]] }; then
+  _wanted commands expl 'Hushporter command' compadd -a commands
+fi

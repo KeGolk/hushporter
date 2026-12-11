@@ -1,0 +1,221 @@
+{
+ "version": "1.17.0",
+ "userId": "fixture-user",
+ "encrypted": false,
+ "vaults": {
+  "v1": {
+   "name": "Лично",
+   "items": [
+    {
+     "itemId": "id-Пример",
+     "shareId": "s1",
+     "state": 1,
+     "pinned": false,
+     "aliasEmail": null,
+     "contentFormatVersion": 6,
+     "createTime": 1700000000,
+     "modifyTime": 1700000500,
+     "data": {
+      "metadata": {
+       "name": "Пример",
+       "note": "fixture-proton-note-1\nsecond, line",
+       "itemUuid": "uuid-Пример"
+      },
+      "extraFields": [
+       {
+        "fieldName": "api key",
+        "type": "hidden",
+        "data": {
+         "content": "ghp_fixtureFIXTURE0123456789fixtureFIXTU"
+        }
+       },
+       {
+        "fieldName": "Security answer",
+        "type": "text",
+        "data": {
+         "content": "fixture-proton-answer-1"
+        }
+       }
+      ],
+      "type": "login",
+      "content": {
+       "itemEmail": "pp@example.test",
+       "itemUsername": "pp",
+       "password": "fixture-proton-pw-1",
+       "urls": [
+        "https://pp.example.test",
+        "https://pp2.example.test"
+       ],
+       "totpUri": "otpauth://totp/Ex:pp?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+       "passkeys": []
+      }
+     }
+    },
+    {
+     "itemId": "id-Trashed",
+     "shareId": "s1",
+     "state": 2,
+     "pinned": false,
+     "aliasEmail": null,
+     "contentFormatVersion": 6,
+     "createTime": 1700000000,
+     "modifyTime": 1700000500,
+     "data": {
+      "metadata": {
+       "name": "Trashed",
+       "note": "",
+       "itemUuid": "uuid-Trashed"
+      },
+      "extraFields": [],
+      "type": "login",
+      "content": {
+       "itemEmail": "",
+       "itemUsername": "t",
+       "password": "fixture-proton-pw-2",
+       "urls": [],
+       "totpUri": "",
+       "passkeys": []
+      }
+     }
+    },
+    {
+     "itemId": "id-Dup",
+     "shareId": "s1",
+     "state": 1,
+     "pinned": false,
+     "aliasEmail": null,
+     "contentFormatVersion": 6,
+     "createTime": 1700000000,
+     "modifyTime": 1700000500,
+     "data": {
+      "metadata": {
+       "name": "Dup",
+       "note": "",
+       "itemUuid": "uuid-Dup"
+      },
+      "extraFields": [],
+      "type": "login",
+      "content": {
+       "itemEmail": "",
+       "itemUsername": "d",
+       "password": "fixture-proton-pw-3",
+       "urls": [
+        "https://dup.example.test"
+       ],
+       "totpUri": "",
+       "passkeys": []
+      }
+     }
+    },
+    {
+     "itemId": "id-Dup",
+     "shareId": "s1",
+     "state": 1,
+     "pinned": false,
+     "aliasEmail": null,
+     "contentFormatVersion": 6,
+     "createTime": 1700000000,
+     "modifyTime": 1700000500,
+     "data": {
+      "metadata": {
+       "name": "Dup",
+       "note": "",
+       "itemUuid": "uuid-Dup"
+      },
+      "extraFields": [],
+      "type": "login",
+      "content": {
+       "itemEmail": "",
+       "itemUsername": "d",
+       "password": "fixture-proton-pw-3",
+       "urls": [
+        "https://dup.example.test"
+       ],
+       "totpUri": "",
+       "passkeys": []
+      }
+     }
+    },
+    {
+     "itemId": "id-Empty",
+     "shareId": "s1",
+     "state": 1,
+     "pinned": false,
+     "aliasEmail": null,
+     "contentFormatVersion": 6,
+     "createTime": 1700000000,
+     "modifyTime": 1700000500,
+     "data": {
+      "metadata": {
+       "name": "Empty",
+       "note": "",
+       "itemUuid": "uuid-Empty"
+      },
+      "extraFields": [],
+      "type": "login",
+      "content": {
+       "itemEmail": "",
+       "itemUsername": "",
+       "password": "",
+       "urls": [],
+       "totpUri": "",
+       "passkeys": []
+      }
+     }
+    },
+    {
+     "itemId": "n1",
+     "state": 1,
+     "createTime": 1700000000,
+     "modifyTime": 1700000000,
+     "data": {
+      "metadata": {
+       "name": "Note, \"quoted\"",
+       "note": "fixture-proton-note-2\nline two"
+      },
+      "extraFields": [],
+      "type": "note",
+      "content": {}
+     }
+    },
+    {
+     "itemId": "c1",
+     "state": 1,
+     "createTime": 1700000000,
+     "modifyTime": 1700000000,
+     "data": {
+      "metadata": {
+       "name": "Card",
+       "note": ""
+      },
+      "extraFields": [],
+      "type": "creditCard",
+      "content": {
+       "cardholderName": "A Holder",
+       "cardType": 0,
+       "number": "4111111111111111",
+       "verificationNumber": "fixture-cvv-123",
+       "expirationDate": "2030-12",
+       "pin": "fixture-pin-1"
+      }
+     }
+    },
+    {
+     "itemId": "a1",
+     "state": 1,
+     "createTime": 1700000000,
+     "modifyTime": 1700000000,
+     "data": {
+      "metadata": {
+       "name": "Alias",
+       "note": ""
+      },
+      "extraFields": [],
+      "type": "alias",
+      "content": {}
+     }
+    }
+   ]
+  }
+ }
+}

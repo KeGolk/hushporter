@@ -1,0 +1,23 @@
+#! fixture keepass-xml (made-up values are filled in at run time)
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<KeePassFile>
+ <Meta><Generator>KeePass</Generator><DatabaseName>Fixture</DatabaseName></Meta>
+ <Root>
+  <Group><Name>Fixture</Name>
+   <Group><Name>Work</Name>
+    <Entry><UUID>{{i1:random:22}}</UUID>
+     <String><Key>Title</Key><Value>{{t1:word}}</Value></String>
+     <String><Key>UserName</Key><Value>{{u1:email}}</Value></String>
+     <String><Key>Password</Key><Value ProtectInMemory="True">{{p1:password-esc:20|xml}}</Value></String>
+     <String><Key>URL</Key><Value>https://{{h1:host}}</Value></String>
+     <String><Key>Notes</Key><Value>{{n1:note}}</Value></String>
+     <String><Key>otp</Key><Value>otpauth://totp/x?secret={{o1:base32:32}}</Value></String>
+     <String><Key>PIN</Key><Value ProtectInMemory="True">{{a1:digits:6}}</Value></String>
+    </Entry>
+   </Group>
+   <Group><Name>Recycle Bin</Name>
+    <Entry><String><Key>Title</Key><Value>{{t2:word}}</Value></String><String><Key>Password</Key><Value>{{p2:password:12}}</Value></String></Entry>
+   </Group>
+  </Group>
+ </Root>
+</KeePassFile>

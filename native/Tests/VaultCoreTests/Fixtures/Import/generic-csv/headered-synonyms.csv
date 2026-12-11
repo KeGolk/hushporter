@@ -1,0 +1,5 @@
+﻿Site Name,Web Address,User Name,Pwd,Remarks
+Пример,example.test,gen@example.test,fixture-gen-pw-1,"fixture-gen-note-1, with comma"
+Dup,dup.example.test,d,fixture-gen-pw-2,
+Dup,dup.example.test,d,fixture-gen-pw-2,
+,,,,

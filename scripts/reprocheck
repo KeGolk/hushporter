@@ -1,0 +1,57 @@
+#!/bin/bash
+# Compare the four unsigned release executables from two clean copies of one commit.
+set -euo pipefail
+if [[ $# -gt 1 || ${1:-} == --help ]]; then
+    echo 'usage: scripts/reprocheck [commit]'
+    [[ $# -le 1 ]] && exit 0
+    exit 2
+fi
+unset SSH_ASKPASS SUDO_ASKPASS GIT_ASKPASS
+export SSH_ASKPASS_REQUIRE=never GIT_TERMINAL_PROMPT=0
+repo=$(cd "$(dirname "$0")/.." && pwd -P)
+commit=$(git -C "$repo" rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
+# Swift emits the original filename length in some runtime closure diagnostics. Use a fixed-length root.
+work=$(mktemp -d /private/tmp/hushporter-repro.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+export LC_ALL=C
+
+build() {
+    local tree=$1 item package product binary
+    mkdir -p "$tree"
+    git -C "$repo" archive "$commit" | tar -x -C "$tree"
+    local flags=(-c release -j 2 --cache-path "$tree/.swiftpm-cache"
+        -Xswiftc -file-prefix-map -Xswiftc "$tree=/hushporter"
+        -Xcc "-ffile-prefix-map=$tree=/hushporter"
+        -Xlinker -S -Xlinker -no_adhoc_codesign)
+    for item in "${products[@]}"; do
+        package=${item%/*}
+        product=${item##*/}
+        swift build --package-path "$tree/$package" --product "$product" "${flags[@]}"
+        binary="$tree/$package/.build/release/$product"
+        otool -l "$binary" > "$work/load-commands"
+        if grep -q 'cmd LC_CODE_SIGNATURE' "$work/load-commands"; then
+            echo "Unexpected signature in $product" >&2
+            return 1
+        fi
+    done
+}
+
+products=(native/hushporter native/hushporter-import-helper egress/hushporter-gate mcp/hushporter-mcp)
+echo "Commit $commit"
+swift --version
+xcrun --sdk macosx --show-sdk-version
+build "$work/build-a"
+build "$work/build-b"
+
+different=0
+for item in "${products[@]}"; do
+    path="${item%/*}/.build/release/${item##*/}"
+    if ! cmp -s "$work/build-a/$path" "$work/build-b/$path"; then
+        echo "Builds differ for ${item##*/}" >&2
+        different=1
+        continue
+    fi
+    digest=$(shasum -a 256 "$work/build-a/$path")
+    printf '%s  %s\n' "${digest%% *}" "${item##*/}"
+done
+exit "$different"

@@ -1,0 +1,36 @@
+# gitleaks settings for this repository: the default rules, plus files whose matches were each checked by hand and
+# hold no real value (2026-12-09). Each entry names its rule and its file only, so the same rule anywhere else, and
+# any other rule in these files, still fails. .gitleaksignore pins older single findings by commit.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Chrome extension public key: fixes the extension id; public by design"
+targetRules = ["generic-api-key"]
+paths = ['''browser/chrome/manifest\.json$''', '''native/Sources/hushporter/BrowserCommand\.swift$''']
+
+[[allowlists]]
+description = "Type names read as values (receipt signing key, HPKE recipient key)"
+targetRules = ["generic-api-key"]
+paths = ['''egress/Sources/GateCore/Receipts\.swift$''', '''native/Sources/VaultCore/Recovery/RecoveryKeys\.swift$''']
+
+[[allowlists]]
+description = "Grant chain test vectors signed with test keys"
+targetRules = ["jwt"]
+paths = ['''egress/Tests/GateCoreTests/GrantChainTests\.swift$''']
+
+[[allowlists]]
+description = "Stand-in case C33: the RFC 6455 sample Sec-WebSocket-Key nonce"
+targetRules = ["generic-api-key"]
+paths = ['''conformance/cases\.mjs$''']
+
+[[allowlists]]
+description = "Stand-in SPEC.md example synthetic stand-in token (sti1_MAPS_KEY_...)"
+targetRules = ["generic-api-key"]
+paths = ['''^protocol/SPEC\.md$''']
+regexes = ['''sti1_[A-Z][A-Z0-9_]*_[A-Za-z0-9._-]+''']
+
+[[allowlists]]
+description = "Import fixtures: made-up logins and tokens (the ghp_ checksums are invalid)"
+targetRules = ["generic-api-key", "github-pat"]
+paths = ['''native/Tests/VaultCoreTests/Fixtures/Import/''']
