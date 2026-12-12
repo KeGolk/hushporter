@@ -8,27 +8,28 @@ public enum CurlArgs {
 
     /// Options that take a value (the next argument, or the rest of a short cluster), from `curl --help all` (8.7.1).
     /// An option missing here reads as a flag, so its value is checked as a URL and asks: the safe way to be wrong.
-    static let shortValue: Set<Character> = ["E", "C", "b", "c", "d", "D", "F", "P", "H", "m", "o", "U", "Q", "r", "e", "X", "Y", "y", "t", "z", "T", "u", "A", "w"]
+    static let shortValue: Set<Character> = ["E", "C", "b", "c", "d", "F", "P", "H", "m", "U", "Q", "r", "e", "X", "Y", "y", "t", "z", "T", "u", "A"]
     static let longValue: Set<String> = [
-        "alt-svc", "aws-sigv4", "cacert", "capath", "cert", "cert-type", "ciphers", "connect-timeout", "continue-at",
+        "alt-svc", "aws-sigv4", "cert", "cert-type", "ciphers", "connect-timeout", "continue-at",
         "cookie", "cookie-jar", "create-file-mode", "crlfile", "curves", "data", "data-ascii", "data-binary", "data-raw",
-        "data-urlencode", "delegation", "dns-interface", "dns-ipv4-addr", "dns-ipv6-addr", "dump-header", "egd-file",
+        "data-urlencode", "delegation", "dns-interface", "dns-ipv4-addr", "dns-ipv6-addr", "egd-file",
         "etag-compare", "etag-save", "expect100-timeout", "form", "form-string", "ftp-account", "ftp-alternative-to-user",
         "ftp-method", "ftp-port", "ftp-ssl-ccc-mode", "happy-eyeballs-timeout-ms", "haproxy-clientip", "header",
         "hostpubmd5", "hostpubsha256", "hsts", "interface", "json", "keepalive-time", "key", "key-type", "krb",
         "limit-rate", "local-port", "login-options", "mail-auth", "mail-from", "mail-rcpt", "max-filesize", "max-redirs",
-        "max-time", "netrc-file", "noproxy", "oauth2-bearer", "output", "output-dir", "parallel-max", "pass",
+        "max-time", "netrc-file", "noproxy", "oauth2-bearer", "output-dir", "parallel-max", "pass",
         "pinnedpubkey", "proto", "proto-default", "proto-redir", "pubkey", "quote", "random-file", "range", "rate",
         "referer", "request", "request-target", "retry", "retry-delay", "retry-max-time", "sasl-authzid", "service-name",
         "speed-limit", "speed-time", "telnet-option", "tftp-blksize", "time-cond", "tls-max", "tls13-ciphers",
         "tlsauthtype", "tlspassword", "tlsuser", "trace-config", "upload-file", "url-query", "user", "user-agent",
-        "variable", "write-out",
+        "variable",
     ]
-    /// Send the request through another host or socket, read options from a file, drop the TLS check, run several
-    /// requests, or write the request itself (headers and all) to a file.
-    static let shortRisky: Set<Character> = ["x", "K", "k", ":"]
+    /// Send the request through another host or socket, read options from a file, drop or override TLS trust, follow
+    /// redirects, run several requests, or write headers/body/output to an unscrubbed file (`CRIT-08`).
+    static let shortRisky: Set<Character> = ["x", "K", "k", ":", "L", "o", "D", "w"]
     static let longRisky: Set<String> = [
-        "proxy", "preproxy", "config", "connect-to", "resolve", "insecure", "proxy-insecure", "location-trusted",
+        "proxy", "preproxy", "config", "connect-to", "resolve", "insecure", "proxy-insecure", "location", "location-trusted",
+        "cacert", "capath", "output", "dump-header", "write-out",
         "doh-url", "doh-insecure", "unix-socket", "abstract-unix-socket", "next", "dns-servers", "ipfs-gateway", "engine",
         "trace", "trace-ascii", "libcurl", "stderr",
     ]
@@ -76,19 +77,15 @@ public enum CurlArgs {
         return .hosts(hosts)
     }
 
-    /// The host of a URL as curl reads it: scheme in any case, none means http. Globs ({a,b}, [1-9]), percent signs,
-    /// backslashes, user info (`@`), spaces and non-ASCII are refused rather than guessed at.
+    /// The host of a URL as curl reads it: explicit HTTPS scheme only (any case). Plaintext HTTP, schemeless URLs,
+    /// globs ({a,b}, [1-9]), percent signs, backslashes, user info (`@`), spaces and non-ASCII are refused (`CRIT-08`).
     static func host(_ raw: String) -> String? {
         guard !raw.isEmpty, raw.unicodeScalars.allSatisfy({ $0.isASCII && $0.value > 0x20 && $0.value < 0x7F }),
               !raw.contains(where: { "{}[]\\%@".contains($0) }) else { return nil }
-        var s = raw
-        if let r = s.range(of: "://") {
-            let scheme = s[..<r.lowerBound].lowercased()
-            guard scheme == "http" || scheme == "https" else { return nil }
-            s = scheme + s[r.lowerBound...]
-        } else {
-            s = "http://" + s
-        }
+        guard let r = raw.range(of: "://") else { return nil }
+        let scheme = raw[..<r.lowerBound].lowercased()
+        guard scheme == "https" else { return nil }
+        let s = scheme + raw[r.lowerBound...]
         guard let c = URLComponents(string: s), let h = c.host, !h.isEmpty, c.user == nil, c.password == nil else { return nil }
         var host = h.lowercased()
         if host.hasSuffix(".") { host.removeLast() }

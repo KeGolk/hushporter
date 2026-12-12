@@ -126,8 +126,23 @@ func Seal(passphrase []byte, deviceID string, privKey ed25519.PrivateKey, state 
 	return body.Bytes(), nil
 }
 
-// Open verifies the Ed25519 trailer signature over SHA-256(body) and decrypts HPSYNC1.
-func Open(raw []byte, passphrase []byte) (*SyncState, *SyncHeader, error) {
+// OpenOptions specifies mandatory peer pinning and anti-downgrade bounds (`CRIT-05`).
+type OpenOptions struct {
+	TrustedPeers []ed25519.PublicKey
+	MinRevision  int
+}
+
+// Open verifies the Ed25519 signature against pinned trustedPeers and decrypts HPSYNC1.
+func Open(raw []byte, passphrase []byte, trustedPeers []ed25519.PublicKey) (*SyncState, *SyncHeader, error) {
+	return OpenWithOptions(raw, passphrase, OpenOptions{TrustedPeers: trustedPeers})
+}
+
+// OpenWithOptions verifies pinned Ed25519 peer trust, header format, signature,
+// AES-256-GCM payload, header/payload revision equality, and minimum revision (`CRIT-05`).
+func OpenWithOptions(raw []byte, passphrase []byte, opts OpenOptions) (*SyncState, *SyncHeader, error) {
+	if len(opts.TrustedPeers) == 0 {
+		return nil, nil, errors.New("HPSYNC1 requires at least one pinned trusted peer key")
+	}
 	if !bytes.HasPrefix(raw, []byte(Magic)) || len(raw) < len(Magic)+4+16+SignatureSize {
 		return nil, nil, errors.New("not a Hushporter sync archive (HPSYNC1)")
 	}
@@ -147,8 +162,21 @@ func Open(raw []byte, passphrase []byte) (*SyncState, *SyncHeader, error) {
 	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
 		return nil, nil, err
 	}
+	if hdr.Format != FormatName || hdr.Revision < 0 {
+		return nil, nil, errors.New("invalid HPSYNC1 header format or revision")
+	}
 	if len(hdr.DevicePubKey) != ed25519.PublicKeySize {
 		return nil, nil, errors.New("missing sync device public key")
+	}
+	trusted := false
+	for _, peer := range opts.TrustedPeers {
+		if len(peer) == ed25519.PublicKeySize && bytes.Equal(peer, hdr.DevicePubKey) {
+			trusted = true
+			break
+		}
+	}
+	if !trusted {
+		return nil, nil, errors.New("HPSYNC1 signer is not in trustedPeers")
 	}
 	digest := sha256.Sum256(body)
 	if !ed25519.Verify(ed25519.PublicKey(hdr.DevicePubKey), digest[:], sig) {
@@ -181,6 +209,12 @@ func Open(raw []byte, passphrase []byte) (*SyncState, *SyncHeader, error) {
 	if err := json.Unmarshal(plain, &st); err != nil {
 		return nil, nil, bundle.ErrDecrypt
 	}
+	if st.Revision != hdr.Revision {
+		return nil, nil, errors.New("HPSYNC1 header/payload revision mismatch")
+	}
+	if st.Revision < opts.MinRevision {
+		return nil, nil, fmt.Errorf("HPSYNC1 downgrade rejected: remote revision %d < local minimum %d", st.Revision, opts.MinRevision)
+	}
 	return &st, &hdr, nil
 }
 
@@ -197,8 +231,8 @@ func Merge(localRev int, local []bundle.Item, remoteRev int, remote []bundle.Ite
 	for _, rem := range remote {
 		loc, exists := byName[rem.Name]
 		if !exists {
-			// New key rules from another device require confirmation if mode is automatic or hosts exist.
-			if len(rem.Hosts) > 0 && rem.Mode == "automatic" {
+			// CRIT-05: quarantine ANY new automatic (or unset default) non-deleted key, even with empty hosts.
+			if !rem.Deleted && (rem.Mode == "automatic" || rem.Mode == "") {
 				safe := rem
 				safe.Mode = "ask"
 				byName[rem.Name] = safe
@@ -265,7 +299,15 @@ func isNewer(a, b bundle.Item) bool {
 }
 
 func widensRule(loc, rem bundle.Item) bool {
-	if loc.Mode != "automatic" && rem.Mode == "automatic" {
+	if rem.Deleted {
+		return false
+	}
+	locAuto := loc.Mode == "automatic"
+	remAuto := rem.Mode == "automatic" || rem.Mode == ""
+	if !locAuto && remAuto {
+		return true
+	}
+	if len(loc.Hosts) > 0 && len(rem.Hosts) == 0 {
 		return true
 	}
 	have := make(map[string]bool, len(loc.Hosts))
@@ -280,8 +322,34 @@ func widensRule(loc, rem bundle.Item) bool {
 	return false
 }
 
+func isolatedGit(dir string, args ...string) *exec.Cmd {
+	base := []string{
+		"-C", dir,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "protocol.ext.allow=never",
+		"-c", "protocol.file.allow=never",
+		"-c", "http.sslVerify=true",
+	}
+	cmd := exec.Command("git", append(base, args...)...)
+	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}
+	for _, k := range []string{"PATH", "HOME", "USER", "SYSTEMROOT", "WINDIR", "USERPROFILE", "SSH_AUTH_SOCK"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	cmd.Env = env
+	return cmd
+}
+
 // Push writes sealed bytes to file://, git://, or https:// sync target.
 func Push(target string, blob []byte, bearerToken string) error {
+	if strings.HasPrefix(target, "hushporter-cloud://") {
+		return errors.New("managed cloud sync (hushporter-cloud://) is launching in Hushporter v2.0; use file://, git://, or https://")
+	}
+	if strings.HasPrefix(target, "http://") {
+		return errors.New("plaintext http:// sync target refused; use https://, file://, or git://")
+	}
 	if strings.HasPrefix(target, "git://") {
 		dir := strings.TrimPrefix(target, "git://")
 		p := filepath.Join(dir, "vault.hpsync")
@@ -295,14 +363,14 @@ func Push(target string, blob []byte, bearerToken string) error {
 			{"add", "vault.hpsync"},
 			{"commit", "-m", "hushporter: sync encrypted vault envelope", "--allow-empty"},
 		} {
-			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			cmd := isolatedGit(dir, args...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				return fmt.Errorf("git sync commit: %s (%w)", string(out), err)
 			}
 		}
 		return nil
 	}
-	if strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
+	if strings.HasPrefix(target, "https://") {
 		req, err := http.NewRequest(http.MethodPut, target, bytes.NewReader(blob))
 		if err != nil {
 			return err
@@ -334,12 +402,22 @@ func Push(target string, blob []byte, bearerToken string) error {
 
 // Pull fetches sealed bytes from file://, git://, or https:// sync target.
 func Pull(target string, bearerToken string) ([]byte, error) {
+	if strings.HasPrefix(target, "hushporter-cloud://") {
+		return nil, errors.New("managed cloud sync (hushporter-cloud://) is launching in Hushporter v2.0; use file://, git://, or https://")
+	}
+	if strings.HasPrefix(target, "http://") {
+		return nil, errors.New("plaintext http:// sync target refused; use https://, file://, or git://")
+	}
 	if strings.HasPrefix(target, "git://") {
 		dir := strings.TrimPrefix(target, "git://")
-		_ = exec.Command("git", "-C", dir, "pull", "--ff-only").Run()
+		if remOut, err := isolatedGit(dir, "remote").Output(); err == nil && len(bytes.TrimSpace(remOut)) > 0 {
+			if out, err := isolatedGit(dir, "pull", "--ff-only").CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("git sync pull: %s (%w)", string(out), err)
+			}
+		}
 		return os.ReadFile(filepath.Join(dir, "vault.hpsync"))
 	}
-	if strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
+	if strings.HasPrefix(target, "https://") {
 		req, err := http.NewRequest(http.MethodGet, target, nil)
 		if err != nil {
 			return nil, err

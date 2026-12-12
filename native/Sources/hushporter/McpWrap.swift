@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import VaultCore
 
@@ -31,15 +32,46 @@ enum McpWrap {
 
     static let usage = "usage: hushporter mcp wrap NAME... -- SERVER [args] | mcp config SERVER_NAME KEY... -- SERVER [args] | mcp pins | mcp approve SERVER_PATH"
 
+    nonisolated static let pendingMacAccount = "_mcp_pending_mac"
     nonisolated static var pendingDir: URL { Audit.dir.appendingPathComponent("mcp-pending", isDirectory: true) }
     nonisolated static func pendingFile(_ server: String) -> URL { pendingDir.appendingPathComponent(Audit.sha256(Data(server.utf8)).prefix(16) + ".json") }
 
-    /// S21, on each line the server writes: pin its first tool list, pass the same list, and replace a changed one
-    /// with an error the agent sees, keeping the new list aside for `mcp approve`.
+    nonisolated static func pendingMacKey(create: Bool) -> SymmetricKey? {
+        if let d = Keychain.read(pendingMacAccount), d.count == 32 { return SymmetricKey(data: d) }
+        guard create else { return nil }
+        let k = SymmetricKey(size: .bits256)
+        let raw = k.withUnsafeBytes { Data($0) }
+        guard (try? Keychain.write(pendingMacAccount, raw, label: "hushporter: mcp pending mac")) != nil else { return nil }
+        return k
+    }
+
+    nonisolated static func pendingMAC(server: String, hash: String, canonical: Data, key: SymmetricKey) -> String {
+        var msg = Data("hushporter-mcp-pending-v1\0".utf8)
+        msg.append(Data(server.utf8))
+        msg.append(0)
+        msg.append(Data(hash.utf8))
+        msg.append(0)
+        msg.append(canonical)
+        return HMAC<SHA256>.authenticationCode(for: msg, using: key).map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let ab = Array(a.utf8), bb = Array(b.utf8)
+        guard ab.count == bb.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<ab.count { diff |= ab[i] ^ bb[i] }
+        return diff == 0
+    }
+
+    /// S21, on each line the server writes: pin its first tool list, pass the same list, refuse JSON-RPC batches
+    /// (`CRIT-10`), and replace a changed tool list with an error, saving an HMAC-authenticated pending record.
     nonisolated static func pinFilter(_ server: String, _ line: Data) -> Data {
         var p = Store.policy()
         switch McpPin.judge(line, pinned: p.settings.mcpPins?[server]) {
         case .pass: return line
+        case .batchRefused:
+            Audit.log(.init(kind: "rule", program: server, outcome: "refused", reason: "MCP server sent JSON-RPC batch array (refused)"))
+            return McpPin.batchRefusal(server: server)
         case .firstPin(let pin):
             p.settings.mcpPins = (p.settings.mcpPins ?? [:]).merging([server: pin]) { $1 }
             try? Store.save(p)
@@ -47,8 +79,14 @@ enum McpWrap {
             return line
         case .changed(let seen, let added, let removed, let id):
             try? FileManager.default.createDirectory(at: pendingDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let rec: [String: Any] = ["server": server, "hash": seen.hash, "tools": seen.tools]
-            if let d = try? JSONSerialization.data(withJSONObject: rec) { FileManager.default.createFile(atPath: pendingFile(server).path, contents: d, attributes: [.posixPermissions: 0o600]) }
+            if let canon = McpPin.canonicalTools(in: line)?.canonical, let macKey = pendingMacKey(create: true) {
+                let mac = pendingMAC(server: server, hash: seen.hash, canonical: canon, key: macKey)
+                let rec: [String: Any] = ["server": server, "hash": seen.hash, "tools": seen.tools,
+                                          "canonical": canon.base64EncodedString(), "mac": mac]
+                if let d = try? JSONSerialization.data(withJSONObject: rec) {
+                    FileManager.default.createFile(atPath: pendingFile(server).path, contents: d, attributes: [.posixPermissions: 0o600])
+                }
+            }
             Audit.log(.init(kind: "rule", program: server, outcome: "refused", reason: "MCP tools changed; added: \(added.joined(separator: ",")); removed: \(removed.joined(separator: ","))"))
             return McpPin.refusal(id: id, server: server, added: added, removed: removed)
         }
@@ -66,16 +104,37 @@ enum McpWrap {
 
     static func approve(_ server: String) -> Never {
         guard let d = try? Data(contentsOf: pendingFile(server)), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-              let hash = j["hash"] as? String, let tools = j["tools"] as? [String] else { fail("no changed tool list waits for \(server)", code: 65) }
+              let recServer = j["server"] as? String, recServer == server,
+              let hash = j["hash"] as? String,
+              let canonB64 = j["canonical"] as? String, let canon = Data(base64Encoded: canonB64),
+              let mac = j["mac"] as? String,
+              let macKey = pendingMacKey(create: false) else { fail("no verified changed tool list waits for \(server)", code: 65) }
+        // CRIT-10: verify Keychain HMAC and recompute SHA-256 + tool names from canonical bytes so forged mcp-pending files fail.
+        let expectMAC = pendingMAC(server: server, hash: hash, canonical: canon, key: macKey)
+        let recomputedHash = SHA256.hash(data: canon).map { String(format: "%02x", $0) }.joined()
+        guard constantTimeEqual(mac, expectMAC), constantTimeEqual(hash, recomputedHash),
+              let rawTools = (try? JSONSerialization.jsonObject(with: canon)) as? [[String: Any]] else {
+            fail("refused: pending MCP tool list for \(server) failed integrity verification", code: 77)
+        }
+        let tools = rawTools.compactMap { $0["name"] as? String }
         var p = Store.policy()
         let old = p.settings.mcpPins?[server]?.tools ?? []
         let added = tools.filter { !old.contains($0) }, removed = old.filter { !tools.contains($0) }
+        var rows: [(String, String)] = [
+            ("Server", server),
+            ("Added", added.joined(separator: ", ").nonEmpty ?? "none"),
+            ("Removed", removed.joined(separator: ", ").nonEmpty ?? "none"),
+        ]
+        if added.isEmpty && removed.isEmpty {
+            rows.append(("Changes", "tool descriptions or parameter schemas changed (names unchanged)"))
+        }
+        rows.append(("Tools now", tools.joined(separator: ", ")))
+        rows.append(("SHA-256", String(recomputedHash.prefix(16)) + "…"))
         guard ConfirmFlow.present(symbol: "puzzlepiece.extension.fill", title: "Approve the new tools of \((server as NSString).lastPathComponent)?",
                                   subtitle: "Its tool list changed since you approved it. Approve only if you updated the server yourself.",
-                                  rows: [("Server", server), ("Added", added.joined(separator: ", ").nonEmpty ?? "none"),
-                                         ("Removed", removed.joined(separator: ", ").nonEmpty ?? "none"), ("Tools now", tools.joined(separator: ", "))],
+                                  rows: rows,
                                   action: "Approve with Touch ID", reason: "approve the new tools of an MCP server") else { fail("cancelled", code: 77) }
-        p.settings.mcpPins = (p.settings.mcpPins ?? [:]).merging([server: McpToolPin(hash: hash, tools: tools)]) { $1 }
+        p.settings.mcpPins = (p.settings.mcpPins ?? [:]).merging([server: McpToolPin(hash: recomputedHash, tools: tools)]) { $1 }
         do { try Store.save(p) } catch { fail("\(error)") }
         try? FileManager.default.removeItem(at: pendingFile(server))
         Audit.log(.init(kind: "rule", program: server, outcome: "allowed", reason: "MCP tools approved: " + tools.joined(separator: ", ")))

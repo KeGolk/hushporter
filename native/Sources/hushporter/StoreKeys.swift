@@ -14,9 +14,17 @@ final class KeychainStoreKeys: StoreKeySource {
     }
 
     func rootKey() throws -> SymmetricKey {
-        if let d = Keychain.read(Self.rootAccount), d.count == 32 { return SymmetricKey(data: d) }
-        // Never replace a root key that exists but cannot be read (another build's item): the store would be lost.
-        guard Keychain.read(Self.counterAccount) == nil else { throw StoreError.badFile("store root key unreadable by this build") }
+        // CRIT-06: distinguish missing vs refused so another build's unreadable root key is NEVER overwritten.
+        switch Keychain.stored(Self.rootAccount) {
+        case .value(let d) where d.count == 32: return SymmetricKey(data: d)
+        case .value: throw StoreError.badFile("store root key has invalid length")
+        case .refused: throw StoreError.badFile("store root key unreadable by this build")
+        case .missing: break
+        }
+        switch Keychain.stored(Self.counterAccount) {
+        case .missing: break
+        case .value, .refused: throw StoreError.badFile("store root key missing while store counter exists")
+        }
         let k = SymmetricKey(size: .bits256)
         try Keychain.write(Self.rootAccount, k.withUnsafeBytes { Data($0) }, label: "hushporter: store key")
         return k

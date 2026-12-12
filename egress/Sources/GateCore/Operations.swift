@@ -10,10 +10,19 @@ public struct ApiOperation: Codable, Equatable, Sendable {
     public var policy: String
     public init(method: String, path: String, policy: String) { self.method = method.uppercased(); self.path = path; self.policy = policy }
 
+    private static func normalizeSegments(_ raw: String) -> [String] {
+        var pathPart = String(raw.split(separator: "?", maxSplits: 1).first ?? "")
+        while pathPart.count > 1 && pathPart.hasSuffix("/") { pathPart.removeLast() }
+        return pathPart.split(separator: "/", omittingEmptySubsequences: false).map { seg in
+            let s = String(seg)
+            return (s.removingPercentEncoding ?? s).lowercased()
+        }
+    }
+
     public func matches(method m: String, path p: String) -> Bool {
         guard m.uppercased() == method else { return false }
-        let want = path.split(separator: "/", omittingEmptySubsequences: false)
-        let got = String(p.split(separator: "?", maxSplits: 1).first ?? "").split(separator: "/", omittingEmptySubsequences: false)
+        let want = Self.normalizeSegments(path)
+        let got = Self.normalizeSegments(p)
         guard want.count == got.count else { return false }
         return zip(want, got).allSatisfy { w, g in
             w.hasPrefix("{") && w.hasSuffix("}") ? !g.isEmpty : w == g

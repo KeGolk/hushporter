@@ -42,7 +42,7 @@ struct EcosystemSyncLicenseTests {
 
         let signingKey = Curve25519.Signing.PrivateKey()
         let syncBlob = try VaultSync.seal(passphrase: pass, deviceID: "mac", signingKey: signingKey, state: VaultSync.SyncState(revision: 2, items: items))
-        let syncOpened = try VaultSync.open(syncBlob, passphrase: pass)
+        let syncOpened = try VaultSync.open(syncBlob, passphrase: pass, trustedPeers: [signingKey.publicKey.rawRepresentation])
         #expect(syncOpened.state.revision == 2 && syncOpened.header.deviceID == "mac")
 
         let wideningRemote = [

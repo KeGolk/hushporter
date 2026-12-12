@@ -17,6 +17,8 @@ import (
 	"unsafe"
 
 	"hushporter-cross/internal/rootonly"
+
+	"golang.org/x/sys/windows"
 )
 
 var ErrCanceled = errors.New("canceled")
@@ -24,9 +26,9 @@ var ErrCanceled = errors.New("canceled")
 const timeout = 2 * time.Minute
 
 var (
-	user32DLL     = syscall.NewLazyDLL("user32.dll")
-	creduiDLL     = syscall.NewLazyDLL("credui.dll")
-	ole32DLL      = syscall.NewLazyDLL("ole32.dll")
+	user32DLL     = windows.NewLazySystemDLL("user32.dll")
+	creduiDLL     = windows.NewLazySystemDLL("credui.dll")
+	ole32DLL      = windows.NewLazySystemDLL("ole32.dll")
 	messageBoxW   = user32DLL.NewProc("MessageBoxW")
 	credUIPrompt  = creduiDLL.NewProc("CredUIPromptForWindowsCredentialsW")
 	credUnpack    = creduiDLL.NewProc("CredUnPackAuthenticationBufferW")
@@ -107,7 +109,7 @@ func getPinCredUI(title, message string) ([]byte, error) {
 		pszCaptionText: tPtr,
 	}
 	var authPkg uint32
-	var outBuf uintptr
+	var outBuf *byte
 	var outSize uint32
 	var save int32
 	r, _, _ := credUIPrompt.Call(
@@ -123,30 +125,35 @@ func getPinCredUI(title, message string) ([]byte, error) {
 	if r == 1223 { // ERROR_CANCELLED
 		return nil, ErrCanceled
 	}
-	if r != 0 || outBuf == 0 {
+	if r != 0 || outBuf == nil {
 		return nil, errors.New("Windows security prompt failed")
 	}
-	defer coTaskMemFree.Call(outBuf)
+	defer func() {
+		if outSize > 0 {
+			clear(unsafe.Slice(outBuf, outSize))
+		}
+		coTaskMemFree.Call(uintptr(unsafe.Pointer(outBuf)))
+	}()
 
-	userLen := uint32(128)
-	domLen := uint32(128)
-	pwLen := uint32(512)
+	userLen := uint32(256)
+	domLen := uint32(256)
+	pwLen := uint32(4096)
 	userBuf := make([]uint16, userLen)
 	domBuf := make([]uint16, domLen)
 	pwBuf := make([]uint16, pwLen)
+	defer func() {
+		clear(userBuf)
+		clear(domBuf)
+		clear(pwBuf)
+	}()
 	ok, _, _ := credUnpack.Call(
 		0,
-		outBuf,
+		uintptr(unsafe.Pointer(outBuf)),
 		uintptr(outSize),
 		uintptr(unsafe.Pointer(&userBuf[0])), uintptr(unsafe.Pointer(&userLen)),
 		uintptr(unsafe.Pointer(&domBuf[0])), uintptr(unsafe.Pointer(&domLen)),
 		uintptr(unsafe.Pointer(&pwBuf[0])), uintptr(unsafe.Pointer(&pwLen)),
 	)
-	defer func() {
-		for i := range pwBuf {
-			pwBuf[i] = 0
-		}
-	}()
 	if ok == 0 {
 		return nil, errors.New("could not unpack Windows credential buffer")
 	}
@@ -160,6 +167,16 @@ func getPinCredUI(title, message string) ([]byte, error) {
 
 func startAssuan(bin, title string) (*exec.Cmd, io.WriteCloser, *bufio.Reader, error) {
 	cmd := exec.Command(bin)
+	var cleanEnv []string
+	for _, k := range []string{"SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"} {
+		if v, ok := os.LookupEnv(k); ok {
+			cleanEnv = append(cleanEnv, k+"="+v)
+		}
+	}
+	if sr := os.Getenv("SYSTEMROOT"); sr != "" {
+		cleanEnv = append(cleanEnv, "PATH="+filepath.Join(sr, "System32"))
+	}
+	cmd.Env = cleanEnv
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, nil, nil, err
@@ -171,7 +188,7 @@ func startAssuan(bin, title string) (*exec.Cmd, io.WriteCloser, *bufio.Reader, e
 	if err := cmd.Start(); err != nil {
 		return nil, nil, nil, err
 	}
-	br := bufio.NewReader(out)
+	br := bufio.NewReaderSize(out, 64*1024)
 	timer := time.AfterFunc(timeout, func() { _ = cmd.Process.Kill() })
 	go func() { _ = cmd.Wait(); timer.Stop() }()
 	if _, err := readAssuan(br); err != nil {
@@ -221,7 +238,26 @@ func readAssuan(br *bufio.Reader) ([]byte, error) {
 }
 
 func escapeAssuan(s string) string {
-	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '%':
+			b.WriteString("%25")
+		case r == '\r':
+			b.WriteString("%0D")
+		case r == '\n':
+			b.WriteString("%0A")
+		case r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+		case r == 0x2028 || r == 0x2029 || r == 0x061c || r == 0x200e || r == 0x200f ||
+			(r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069):
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func unescapeAssuan(dst, src []byte) ([]byte, error) {

@@ -22,8 +22,26 @@ enum ApiCommand {
             guard let hosts = p.keys[a[2]]?.hosts, hosts.contains(t.host) else { fail("\(ApiTools.Failure.hostNotBound(a[2], t.host))", code: 65) }
             var r = p.keys[a[2]]!
             r.gate = r.gate ?? GateRule()
-            // Adding rules only narrows: reads stay as they were, writes start to ask. No Touch ID needed.
-            r.gate!.operations = t.operations(keeping: r.gate!.operations ?? [])
+            let existingOps = r.gate!.operations ?? []
+            let nextOps = t.operations(keeping: existingOps)
+            // HIGH-12: if an imported allow/ask rule could shadow or overlap an existing block/ask rule for the same
+            // method (e.g., adding a concrete path alongside a blocked template), require explicit Touch ID confirmation.
+            let rank = ["block": 0, "ask": 1, "allow": 2]
+            let existingRestricted = existingOps.filter { (rank[$0.policy] ?? 2) < 2 }
+            let added = nextOps.dropFirst(existingOps.count)
+            let weakens = added.contains { op in
+                let newRank = rank[op.policy] ?? 2
+                return existingRestricted.contains { ex in
+                    ex.method.uppercased() == op.method.uppercased() && newRank > (rank[ex.policy] ?? 0) && pathsOverlap(ex.path, op.path)
+                }
+            }
+            if weakens {
+                guard ConfirmFlow.present(symbol: "checklist", title: "Import \(a[1]) operations alongside stricter rules?",
+                                          subtitle: "\(a[2]) already has ask/block operation rules that overlap imported paths.",
+                                          rows: [("Key", a[2]), ("API", a[1]), ("Operations", "\(t.tools.count)")],
+                                          action: "Confirm with Touch ID", reason: "import overlapping API operations for \(a[2])") else { fail("cancelled", code: 77) }
+            }
+            r.gate!.operations = nextOps
             p.keys[a[2]] = r
             save(p, t, "import \(a[1]) \(a[2]) \(t.tools.count) operations")
             let asks = t.tools.filter { !ApiTools.reads.contains($0.method) }.count
@@ -82,6 +100,22 @@ enum ApiCommand {
     }
 
     static func valid(_ api: String) -> Bool { api.range(of: "^[a-z][a-z0-9-]{0,31}$", options: .regularExpression) != nil }
+
+    /// Conservative segment-wise overlap check between two OpenAPI path templates (a `{param}` matches any segment).
+    static func pathsOverlap(_ a: String, _ b: String) -> Bool {
+        let norm = { (p: String) -> [String] in
+            let s = p.lowercased().split(separator: "/").map(String.init)
+            return s
+        }
+        let sa = norm(a), sb = norm(b)
+        guard sa.count == sb.count else { return false }
+        for (x, y) in zip(sa, sb) {
+            let xVar = x.hasPrefix("{") && x.hasSuffix("}")
+            let yVar = y.hasPrefix("{") && y.hasSuffix("}")
+            if !xVar && !yVar && x != y { return false }
+        }
+        return true
+    }
 
     static func load(_ api: String) -> ApiTools {
         guard valid(api), let d = FileManager.default.contents(atPath: file(api).path),

@@ -57,11 +57,11 @@ func VerifyWithKey(token string, pub ed25519.PublicKey, now time.Time) (*Claims,
 	if len(parts) != 2 {
 		return nil, errors.New("malformed HPLIC1 license token")
 	}
-	payloadRaw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	payloadRaw, err := base64.RawURLEncoding.Strict().DecodeString(parts[0])
 	if err != nil {
 		return nil, errors.New("corrupt HPLIC1 payload encoding")
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	sig, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return nil, errors.New("corrupt HPLIC1 signature")
 	}
@@ -72,9 +72,24 @@ func VerifyWithKey(token string, pub ed25519.PublicKey, now time.Time) (*Claims,
 	if err := json.Unmarshal(payloadRaw, &c); err != nil || c.V != 1 || c.ID == "" {
 		return nil, errors.New("invalid HPLIC1 claims")
 	}
+	switch c.Tier {
+	case "community", "pro", "team":
+	default:
+		return nil, errors.New("invalid HPLIC1 license tier")
+	}
+	if c.Seats < 1 {
+		return nil, errors.New("invalid HPLIC1 seat count")
+	}
+	issued, err := time.Parse(time.RFC3339, c.IssuedAt)
+	if err != nil {
+		return nil, errors.New("invalid HPLIC1 issuedAt date")
+	}
 	exp, err := time.Parse(time.RFC3339, c.ExpiresAt)
 	if err != nil {
 		return nil, errors.New("invalid HPLIC1 expiration date")
+	}
+	if issued.UTC().After(exp.UTC()) || issued.UTC().After(now.UTC().Add(5*time.Minute)) {
+		return nil, errors.New("invalid HPLIC1 issue/expiry window")
 	}
 	if now.UTC().After(exp.UTC()) {
 		return nil, fmt.Errorf("license %s expired on %s", c.ID, c.ExpiresAt)
@@ -87,7 +102,12 @@ func (c *Claims) AllowsFeature(featureID string) bool {
 		return false
 	}
 	if c.Tier == "team" {
-		return true
+		for _, pf := range PaidFeatures {
+			if pf.ID == featureID {
+				return true
+			}
+		}
+		return false
 	}
 	for _, f := range c.Features {
 		if f == featureID {

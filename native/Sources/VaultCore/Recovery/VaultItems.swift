@@ -34,6 +34,7 @@ public enum VaultItems {
         Account(name: "_backup_state", backedUp: false, how: "per Mac state of the backup places"),
         Account(name: "_incident", backedUp: false, how: "progress of an incident on this device"),
         Account(name: "_sync_ed25519", backedUp: false, how: "per-device sync Ed25519 signing key; never backed up"),
+        Account(name: "_mcp_pending_mac", backedUp: false, how: "per-Mac HMAC key authenticating pending MCP tool-pin updates; never backed up"),
     ]
 
     /// Accounts named by a prefix: a full pass's sealed copies of the values it replaced or forgot

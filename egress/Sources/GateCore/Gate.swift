@@ -407,6 +407,9 @@ public final class Gate: @unchecked Sendable {
             return .refuse(status: 400, reason: "\(r.method) is never forwarded", code: "bad-request")
         }
         if ["GET", "HEAD"].contains(r.method), !r.body.isEmpty { return .refuse(status: 400, reason: "a body on \(r.method)", code: "bad-request") }
+        if r.headers.filter({ $0.0.lowercased() == "content-type" }).count > 1 {
+            return .refuse(status: 400, reason: "Content-Type is sent more than once", code: "bad-request")
+        }
         // A port is another origin, even the default one: the host is the bound name and nothing else.
         if r.host.contains(":") { return .refuse(status: 403, reason: "\(r.host) is another origin than the bound host", code: "host-not-bound") }
         guard let host = HostName.normalize(r.host) else { return .refuse(status: 400, reason: "bad host", code: "bad-host") }
@@ -458,7 +461,7 @@ public final class Gate: @unchecked Sendable {
             }
         }
         if let auth = r.headers.first(where: { $0.0.lowercased() == "authorization" })?.1, auth.hasPrefix("AWS4-HMAC-SHA256") {
-            return sigv4(r, host: host, auth: auth, now: now)
+            return sigv4(r, host: host, auth: auth, links: links, now: now)
         }
         if r.path.contains("X-Amz-Signature") { return .refuse(status: 403, reason: "presigned URLs are not supported") }
         // Two handles in one request, wherever they are: refused before which header holds which is looked at.
@@ -497,6 +500,9 @@ public final class Gate: @unchecked Sendable {
                     return .refuse(status: 403, reason: "\(name) is a Basic login as \(u) with the handle as the password", code: "site-shape")
                 }
                 guard used == nil else { return .refuse(status: 403, reason: "more than one placeholder", code: "one-handle") }
+                guard r.headers.filter({ $0.0.lowercased() == "authorization" }).count == 1 else {
+                    return .refuse(status: 403, reason: "a second Authorization header next to \(name)'s Basic login; send one", code: "site-shape")
+                }
                 if let refused = admit(g, r, host: host, links: links, now: now) { return refused }
                 out[k] = "Basic " + Data("\(u):\(g.value)".utf8).base64EncodedString()
                 used = g
@@ -763,25 +769,83 @@ public final class Gate: @unchecked Sendable {
         return nil
     }
 
+    static func phpFieldName(_ raw: String) -> String {
+        var n = raw
+        while let first = n.first, first.isWhitespace { n.removeFirst() }
+        if let open = n.firstIndex(of: "["), open > n.startIndex, n[open...].contains("]") {
+            n = String(n[..<open])
+        }
+        return n.map { ($0 == " " || $0 == "." || $0 == "[") ? "_" : $0 }
+            .map(String.init).joined().trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func tolerantPercentDecode(_ s: String) -> String {
+        let bytes = Array(s.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        func hex(_ b: UInt8) -> UInt8? {
+            switch b {
+            case 0x30...0x39: b - 0x30
+            case 0x41...0x46: b - 0x41 + 10
+            case 0x61...0x66: b - 0x61 + 10
+            default: nil
+            }
+        }
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == 0x25, i + 2 < bytes.count, let hi = hex(bytes[i + 1]), let lo = hex(bytes[i + 2]) {
+                out.append((hi << 4) | lo)
+                i += 3
+            } else {
+                out.append(bytes[i])
+                i += 1
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    static func jsonHasMethodKey(_ v: Any, depth: Int = 0) -> Bool {
+        if depth > 64 { return true }
+        if let dict = v as? [String: Any] {
+            for (k, x) in dict {
+                if phpFieldName(k) == "_method" || jsonHasMethodKey(x, depth: depth + 1) { return true }
+            }
+        } else if let arr = v as? [Any] {
+            for x in arr where jsonHasMethodKey(x, depth: depth + 1) { return true }
+        }
+        return false
+    }
+
     static func overridesMethod(headers: [(String, String)], path: String, body: Data) -> Bool {
         if unreadableBody(headers) != nil { return true }
         // Bytes that are not UTF-8 cannot be read for an override either (a "JSON" body that is binary).
         if String(data: body, encoding: .utf8) == nil { return true }
-        let names: Set<String> = ["x-http-method-override", "x-http-method", "x-method-override", "x-original-http-method", "x-method"]
-        if headers.contains(where: { names.contains($0.0.lowercased()) }) { return true }
+        if headers.contains(where: { let n = $0.0.lowercased(); return n.contains("method") && n != "access-control-request-method" }) { return true }
         let query = path.split(separator: "?", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+        let cleanBody = body.filter { $0 != 0 }
+        let bodyText = String(decoding: cleanBody, as: UTF8.self)
         // Multipart field names a server may decode to _method: RFC 2231 forms (name*=, name*0=) are never read
         // here, so they count as an override; a quoted name is checked like a form field.
         if headers.contains(where: { $0.0.lowercased() == "content-type" && $0.1.lowercased().contains("multipart/") }) {
-            let b = String(decoding: body.filter { $0 != 0 }, as: UTF8.self).lowercased()
+            let b = bodyText.lowercased()
             if b.range(of: #"content-disposition:[^\r\n]*\bname\*"#, options: .regularExpression) != nil { return true }
             if b.range(of: #"\bname\s*=\s*"[\s.\[_+]*method""#, options: .regularExpression) != nil { return true }
         }
+        // Parse JSON bodies (original and NUL-stripped) to catch all JSON Unicode escapes (\u006d, etc.).
+        for candidate in [body, cleanBody] where !candidate.isEmpty {
+            let trimmed = String(decoding: candidate, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+                if let parsed = try? JSONSerialization.jsonObject(with: candidate, options: []), jsonHasMethodKey(parsed) {
+                    return true
+                }
+            }
+        }
         // NULs dropped: UTF-16 ASCII is valid UTF-8 with a NUL after each letter, and _method hid between them.
-        let fields = (query + "&" + String(decoding: body.filter { $0 != 0 }, as: UTF8.self)).lowercased()
+        let fields = (query + "&" + bodyText).lowercased()
         if ["_method=", "%5fmethod=", "\"_method\"", "\\u005fmethod", "name=_method"].contains(where: { fields.contains($0) }) { return true }
         // PHP turns a leading space, dot or bracket in a field name into _ (".method", "+.method", "[method", "%2Emethod").
-        let decoded = (fields.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? fields)
+        // Tolerant percent-decoding ensures a lone `%` elsewhere never disables decoding of `%2emethod`.
+        let decoded = tolerantPercentDecode(fields.replacingOccurrences(of: "+", with: " "))
         return decoded.range(of: #"(^|[&;?"{,\s])[\s.\[_]+method\s*("\s*:|=)"#, options: .regularExpression) != nil
     }
 
@@ -837,18 +901,43 @@ public final class Gate: @unchecked Sendable {
         return .forward(headers: out, grant: g.name)
     }
 
-    func sigv4(_ r: Request, host: String, auth: String, now: Date) -> Decision {
+    func sigv4(_ r: Request, host: String, auth: String, links: [GrantChain.Link]?, now: Date) -> Decision {
         guard let p = SigV4.parse(auth) else { return .refuse(status: 403, reason: "bad AWS Authorization", code: "site-shape") }
         guard let g = grants.values.first(where: { $0.signer == "sigv4" && $0.accessKeyId == p.accessKey }) else {
             return .refuse(status: 403, reason: "AWS access key id is not bound", code: "unknown-handle")
         }
-        guard g.hosts.contains(host) else { return .refuse(status: 403, reason: "\(g.name) is not bound to \(host)", code: "not-bound-here") }
-        if let e = g.expiresAt, now >= e { return .refuse(status: 403, reason: "\(g.name) grant expired", code: "expired") }
-        if let why = Gate.outOfScope(r, g) { return Gate.scopeRefusal(why) }
-        if GrantChain.denied(r.path, g.denyPaths) { return .refuse(status: 403, reason: "\(g.name) is never used on this path (its deny_paths)", code: "out-of-scope") }
+        let lower = { (n: String) in r.headers.filter { $0.0.lowercased() == n } }
+        guard lower("authorization").count == 1 else {
+            return .refuse(status: 403, reason: "\(g.name): send one Authorization", code: "site-shape")
+        }
+        guard lower("x-amz-security-token").isEmpty else {
+            return .refuse(status: 403, reason: "\(g.name): a session token is not taken", code: "site-shape")
+        }
+        if lower("x-amz-content-sha256").contains(where: { $0.1.lowercased().hasPrefix("streaming-") }) {
+            return .refuse(status: 415, reason: "\(g.name): a chunk-signed body cannot be signed again", code: "encoded-body")
+        }
+        if let s = g.sigv4Site, (p.region != s.region || p.service != s.service) {
+            return .refuse(status: 403, reason: "\(g.name): this key signs for \(s.region) \(s.service)", code: "site-shape")
+        }
+        if r.path.contains("X-Amz-Signature") || r.path.lowercased().contains("x-amz-signature") {
+            return .refuse(status: 403, reason: "presigned URLs are not supported", code: "site-shape")
+        }
+        if let refused = admit(g, r, host: host, links: links, now: now) { return refused }
+        let drop: Set<String> = ["authorization", "proxy-authorization", "x-amz-content-sha256", "x-amz-security-token", "range", "if-range"]
         var h: [String: String] = [:]
-        for (k, v) in r.headers where !["authorization", "proxy-authorization"].contains(k.lowercased()) { h[k] = v }
-        guard let signed = SigV4.authorization(method: r.method, host: host, path: r.path, headers: h, signed: p.signed, body: r.body,
+        for (k, v) in r.headers where !drop.contains(k.lowercased()) && !k.lowercased().hasPrefix("sti-") && !(links != nil && k.lowercased() == "dpop") {
+            h[k] = v
+        }
+        // Never trust caller-supplied X-Amz-Content-SHA256: recompute from the actual request body.
+        if p.service == "s3" || !lower("x-amz-content-sha256").isEmpty {
+            h["X-Amz-Content-SHA256"] = SigV4.sha256(r.body)
+        }
+        var signedNames = p.signed
+        if h["X-Amz-Content-SHA256"] != nil && !signedNames.contains("x-amz-content-sha256") {
+            signedNames.append("x-amz-content-sha256")
+            signedNames.sort()
+        }
+        guard let signed = SigV4.authorization(method: r.method, host: host, path: r.path, headers: h, signed: signedNames, body: r.body,
                                                accessKey: p.accessKey, secret: g.value, region: p.region, service: p.service) else {
             return .refuse(status: 403, reason: "\(g.name): cannot re-sign (streaming body, missing x-amz-date or unsigned host)", code: "site-shape")
         }

@@ -116,31 +116,43 @@ enum ExportBundleCommand {
 
 @MainActor
 enum SyncCommand {
-    struct Config: Codable { var target: String; var deviceID: String; var pubKey: Data; var revision: Int }
+    struct Config: Codable {
+        var target: String
+        var deviceID: String
+        var pubKey: Data
+        var revision: Int
+        var trustedPeers: [Data]?
+        var pinnedPeers: [Data] {
+            let list = trustedPeers ?? []
+            return list.contains(pubKey) ? list : [pubKey] + list
+        }
+    }
     static var cfgFile: URL { Audit.dir.appendingPathComponent("sync.json") }
     static let signingKeyAccount = "_sync_ed25519"
 
     static func run(_ args: [String]) -> Never {
         guard let sub = args.first else {
-            fail("usage: hushporter sync init --target DIR|URL | status | push | pull", code: 64)
+            fail("usage: hushporter sync init --target DIR|URL | trust BASE64_PUBKEY | status | push | pull", code: 64)
         }
         if sub == "init" {
             guard let tIdx = args.firstIndex(of: "--target"), tIdx + 1 < args.count else {
-                fail("usage: hushporter sync init --target file://DIR|git://DIR|https://URL|hushporter-cloud://vault", code: 64)
+                fail("usage: hushporter sync init --target file://DIR|git://DIR", code: 64)
             }
             let target = args[tIdx + 1]
             if target.hasPrefix("hushporter-cloud://") {
-                enforcePaidFeature("managed-cloud-sync")
+                fail("managed cloud sync (hushporter-cloud://) is launching in Hushporter v2.0; use file:// or git:// targets today", code: 69)
             }
             let priv = Curve25519.Signing.PrivateKey()
             do { try Store.put(signingKeyAccount, priv.rawRepresentation.base64EncodedString()) } catch { fail("\(error)") }
             let dev = Host.current().localizedName ?? "mac"
-            let cfg = Config(target: target, deviceID: dev, pubKey: priv.publicKey.rawRepresentation, revision: 0)
+            let pub = priv.publicKey.rawRepresentation
+            let cfg = Config(target: target, deviceID: dev, pubKey: pub, revision: 0, trustedPeers: [pub])
             guard let data = try? JSONEncoder().encode(cfg),
                   FileManager.default.createFile(atPath: cfgFile.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
                 fail("cannot save sync config", code: 74)
             }
             print("sync initialized for \(dev) targeting \(target)")
+            print("device pubkey (pin on other devices with `hushporter sync trust`): \(pub.base64EncodedString())")
             exit(0)
         }
         guard let cfgData = try? Data(contentsOf: cfgFile),
@@ -148,11 +160,27 @@ enum SyncCommand {
             fail("sync not configured; run hushporter sync init --target ...", code: 65)
         }
         if cfg.target.hasPrefix("hushporter-cloud://") {
-            enforcePaidFeature("managed-cloud-sync")
+            fail("managed cloud sync (hushporter-cloud://) is launching in Hushporter v2.0; use file:// or git:// targets today", code: 69)
         }
         switch sub {
+        case "trust" where args.count == 2:
+            guard let peerKey = Data(base64Encoded: args[1]), peerKey.count == 32,
+                  (try? Curve25519.Signing.PublicKey(rawRepresentation: peerKey)) != nil else {
+                fail("invalid Ed25519 peer public key (expected 32-byte base64)", code: 64)
+            }
+            guard Auth.confirm("trust sync peer \(Team.fingerprint(peerKey))") else { fail("cancelled", code: 77) }
+            var peers = cfg.pinnedPeers
+            if !peers.contains(peerKey) { peers.append(peerKey) }
+            cfg.trustedPeers = peers
+            guard let updated = try? JSONEncoder().encode(cfg),
+                  FileManager.default.createFile(atPath: cfgFile.path, contents: updated, attributes: [.posixPermissions: 0o600]) else {
+                fail("cannot update sync config", code: 74)
+            }
+            Audit.log(.init(kind: "rule", key: "sync", outcome: "allowed", reason: "trusted peer \(Team.fingerprint(peerKey))"))
+            print("trusted sync peer \(Team.fingerprint(peerKey)) (\(peers.count) pinned peer(s))")
+            exit(0)
         case "status":
-            print("device: \(cfg.deviceID)\ntarget: \(cfg.target)\nrevision: \(cfg.revision)")
+            print("device: \(cfg.deviceID)\ntarget: \(cfg.target)\nrevision: \(cfg.revision)\npubkey: \(cfg.pubKey.base64EncodedString())\ntrusted_peers: \(cfg.pinnedPeers.count)")
             exit(0)
         case "push":
             guard let rawKey = Store.value(signingKeyAccount).flatMap({ Data(base64Encoded: $0) }),
@@ -190,11 +218,31 @@ enum SyncCommand {
             }
             let srcDir = cfg.target.replacingOccurrences(of: "file://", with: "").replacingOccurrences(of: "git://", with: "")
             let inURL = URL(fileURLWithPath: (srcDir as NSString).expandingTildeInPath).appendingPathComponent("vault.hpsync")
-            guard let blob = try? Data(contentsOf: inURL),
-                  let opened = try? VaultSync.open(blob, passphrase: Data(pw.utf8)) else {
-                fail("cannot read or verify HPSYNC1 at \(inURL.path)", code: 65)
+            guard let blob = try? Data(contentsOf: inURL) else {
+                fail("cannot read HPSYNC1 at \(inURL.path)", code: 65)
             }
-            print("verified HPSYNC1 revision \(opened.state.revision) from \(opened.header.deviceID): \(opened.state.items.count) item(s)")
+            let opened: (state: VaultSync.SyncState, header: VaultSync.Header)
+            do {
+                opened = try VaultSync.open(blob, passphrase: Data(pw.utf8), trustedPeers: cfg.pinnedPeers, minRevision: cfg.revision)
+            } catch {
+                fail("HPSYNC1 verification failed: \(error)", code: 65)
+            }
+            let pol = Store.policy()
+            let ts = ISO8601DateFormatter().string(from: Date())
+            var localItems: [PortableBundle.Item] = []
+            for (name, rule) in pol.keys.sorted(by: { $0.key < $1.key }) where !name.hasPrefix("_") {
+                localItems.append(PortableBundle.Item(
+                    name: name, kind: rule.login != nil ? "password" : "api_key",
+                    value: Store.value(name), hosts: rule.hosts.sorted(), mode: rule.mode.rawValue,
+                    note: rule.note, updatedAt: ts, deviceID: cfg.deviceID
+                ))
+            }
+            let merged = VaultSync.merge(localRevision: cfg.revision, local: localItems, remoteRevision: opened.state.revision, remote: opened.state.items)
+            cfg.revision = opened.state.revision
+            if let updatedCfg = try? JSONEncoder().encode(cfg) {
+                _ = FileManager.default.createFile(atPath: cfgFile.path, contents: updatedCfg, attributes: [.posixPermissions: 0o600])
+            }
+            print("verified HPSYNC1 revision \(opened.state.revision) from \(opened.header.deviceID): \(merged.merged.count) item(s), \(merged.updatedCount) updated, \(merged.pendingApprovals.count) rule widening(s) held for approval")
             exit(0)
         default:
             fail("unknown sync command \(sub)", code: 64)

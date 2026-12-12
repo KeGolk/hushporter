@@ -11,7 +11,7 @@ import (
 )
 
 func TestSyncSealOpenPushPullAndRuleWideningSafety(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestSyncSealOpenPushPullAndRuleWideningSafety(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _, err := Open(pulled, pass)
+	st, _, err := Open(pulled, pass, []ed25519.PublicKey{pub})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,39 +5,60 @@
 const HOST = "com.hushporter.fill";
 let port = null;
 
-function hostOf(site) {
+function originOf(site) {
   try {
     const u = new URL(site);
-    return u.protocol === "https:" && !u.username && !u.password ? u.hostname.toLowerCase() : null;
+    if (u.protocol !== "https:" || u.username || u.password) return null;
+    return u.origin.toLowerCase();
   } catch { return null; }
 }
 
-// The same rule as Hushporter's own check (LoginFill.pageMatches): the login's host or a subdomain, HTTPS only.
+// CRIT-07: exact HTTPS origin (scheme + host + port) match by default; no wildcard subdomain sharing.
 function matches(pageURL, site) {
-  const want = hostOf(site);
+  const want = originOf(site);
   if (!want) return false;
   try {
     const u = new URL(pageURL);
-    const h = u.hostname.toLowerCase();
-    return u.protocol === "https:" && (h === want || h.endsWith("." + want));
+    return u.protocol === "https:" && u.origin.toLowerCase() === want;
   } catch { return false; }
 }
 
 // Runs inside the page. Sets values the way a person typing would, so the page's own scripts see them.
-// The tab can navigate between the check above and this script, so the page checks its own address first (H2).
-function fillPage(want, username, password, otp) {
-  const h = location.hostname.toLowerCase();
-  if (location.protocol !== "https:" || !want || (h !== want && !h.endsWith("." + want))) return [];
-  const visible = el => el && el.offsetParent !== null && !el.disabled && !el.readOnly;
+// The tab can navigate between the check above and this script, so the page checks its own exact origin first (CRIT-07).
+function fillPage(wantOrigin, username, password, otp) {
+  if (location.protocol !== "https:" || !wantOrigin || location.origin.toLowerCase() !== wantOrigin) return [];
+  const isActuallyVisible = el => {
+    if (!el || el.offsetParent === null || el.disabled || el.readOnly) return false;
+    const cs = getComputedStyle(el);
+    if (cs.visibility !== "visible" || cs.display === "none" || parseFloat(cs.opacity) < 0.2) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 16 || r.height < 12) return false;
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return false;
+    const stack = document.elementsFromPoint(cx, cy);
+    if (!stack.length || (stack[0] !== el && !el.contains(stack[0]) && !stack[0].contains(el))) return false;
+    return true;
+  };
+  const formSameOrigin = el => {
+    const form = el.form;
+    if (!form) return true;
+    const rawAction = form.getAttribute("action");
+    if (!rawAction) return true;
+    try {
+      const target = new URL(rawAction, location.href);
+      return target.protocol === "https:" && target.origin.toLowerCase() === wantOrigin;
+    } catch { return false; }
+  };
   const set = (el, v) => {
     const proto = Object.getPrototypeOf(el);
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, v);
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const inputs = [...document.querySelectorAll("input")].filter(visible);
+  const inputs = [...document.querySelectorAll("input")].filter(el => isActuallyVisible(el) && formSameOrigin(el));
   const pw = inputs.find(i => i.type === "password");
-  const code = inputs.find(i => i.autocomplete === "one-time-code" || /otp|totp|2fa|one.?time|verification|code/i.test(i.name + " " + i.id));
+  // CRIT-07: restrict TOTP fill strictly to explicit autocomplete="one-time-code" inputs.
+  const code = inputs.find(i => (i.autocomplete || "").toLowerCase() === "one-time-code");
   let user = inputs.find(i => i.autocomplete === "username" || i.autocomplete === "email");
   if (!user && pw) {
     const before = inputs.slice(0, inputs.indexOf(pw)).filter(i => ["text", "email", "tel", ""].includes(i.type));
@@ -56,13 +77,17 @@ async function onRequest(msg, from) {
   const answer = extra => { try { from.postMessage({ id: msg.id, ...extra }); } catch { /* the host is gone */ } };
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab || !tab.url) return answer({ ok: false, why: "no tab is in front" });
-  const origin = (() => { try { return new URL(tab.url).origin; } catch { return "unknown"; } })();
-  if (!matches(tab.url, msg.site)) return answer({ ok: false, origin, why: `the front tab is ${origin}, not ${msg.site}` });
+  const wantOrigin = originOf(msg.site);
+  if (!wantOrigin || !matches(tab.url, msg.site)) {
+    // CRIT-07: do NOT leak the front tab's actual origin on mismatch.
+    return answer({ ok: false, why: `the front tab does not match ${wantOrigin || msg.site}` });
+  }
+  const origin = wantOrigin;
   try {
     // Main frame only: a login form in a frame from another site never gets the values.
-    const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, func: fillPage, args: [hostOf(msg.site), msg.username || "", msg.password || "", msg.otp || ""] });
+    const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, func: fillPage, args: [wantOrigin, msg.username || "", msg.password || "", msg.otp || ""] });
     const filled = r && Array.isArray(r.result) ? r.result : [];
-    answer(filled.length ? { ok: true, origin, filled } : { ok: false, origin, why: "no login fields on this page" });
+    answer(filled.length ? { ok: true, origin, filled } : { ok: false, origin, why: "no eligible same-origin login fields on this page" });
   } catch (e) {
     answer({ ok: false, origin, why: "could not fill this page" });
   }

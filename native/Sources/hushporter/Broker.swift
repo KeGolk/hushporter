@@ -374,7 +374,8 @@ enum Spawn {
         // program (git, psql, ...) gets only the variables on its list: a denylist let GIT_EDITOR, GIT_EXTERNAL_DIFF
         // and BROWSER run a program with the key (2026-10-29).
         let caller = ProcessInfo.processInfo.environment
-        let dirs = [Program.foundIn(args0, path: caller["PATH"] ?? "/usr/bin:/bin"), (program as NSString).deletingLastPathComponent].compactMap { $0 }
+        // CRIT-08: never add caller's symlink directory to child PATH; only the real target binary's directory.
+        let dirs = [(program as NSString).deletingLastPathComponent]
         // X4 (SPEC 7.8): built for every program, not only the listed ones: a filter let EDITOR, PAGER and BROWSER
         // through to any other bound program. The log names only the steering variables among those left out.
         var (env, stripped) = SafeEnv.built(caller, name: name, dirs: dirs, allow: allow)

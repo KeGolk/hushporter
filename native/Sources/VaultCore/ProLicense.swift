@@ -21,8 +21,11 @@ public enum ProLicense {
             self.seats = seats; self.issuedAt = issuedAt; self.expiresAt = expiresAt; self.features = features
         }
 
+        public static let validTiers: Set<String> = ["community", "pro", "team"]
+        public static let teamAllowedFeatures: Set<String> = Set(ProFeatures.all.map(\.id))
+
         public func allows(feature id: String) -> Bool {
-            if tier == "team" { return true }
+            if tier == "team" && Self.teamAllowedFeatures.contains(id) { return true }
             return features.contains(id)
         }
     }
@@ -41,10 +44,22 @@ public enum ProLicense {
     }
 
     public static func decodeBase64URL(_ s: String) -> Data? {
+        guard !s.isEmpty else { return nil }
+        // HIGH-12: strict unpadded base64url alphabet only (reject +, /, =, whitespace, and non-canonical trailing bits).
+        for b in s.utf8 {
+            let ok = (65...90).contains(b) || (97...122).contains(b) || (48...57).contains(b) || b == 45 || b == 95
+            if !ok { return nil }
+        }
+        let rem = s.count % 4
+        if rem == 1 { return nil }
         var b64 = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        let rem = b64.count % 4
         if rem > 0 { b64 += String(repeating: "=", count: 4 - rem) }
-        return Data(base64Encoded: b64)
+        guard let decoded = Data(base64Encoded: b64) else { return nil }
+        let reencoded = decoded.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return reencoded == s ? decoded : nil
     }
 
     static func dataFromHex(_ hex: String) -> Data? {
@@ -79,9 +94,16 @@ public enum ProLicense {
               sig.count == 64 else { throw Failure.badFormat }
 
         guard publicKey.isValidSignature(sig, for: payloadRaw) else { throw Failure.badSignature }
+        let iso = ISO8601DateFormatter()
         guard let claims = try? JSONDecoder().decode(Claims.self, from: payloadRaw),
-              claims.v == 1, !claims.id.isEmpty,
-              let exp = ISO8601DateFormatter().date(from: claims.expiresAt) else {
+              claims.v == 1,
+              !claims.id.isEmpty,
+              Claims.validTiers.contains(claims.tier),
+              claims.seats >= 1,
+              let issued = iso.date(from: claims.issuedAt),
+              let exp = iso.date(from: claims.expiresAt),
+              issued <= exp,
+              issued <= now.addingTimeInterval(300) else {
             throw Failure.badFormat
         }
         if now > exp { throw Failure.expired(claims.expiresAt) }

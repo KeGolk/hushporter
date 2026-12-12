@@ -45,7 +45,8 @@ export const LEAKS: ReadonlyArray<[RegExp, string]> = [
   [/\becho\b[^|;&]*\|\s*sudo\s+(?:-\S+\s+)*-S\b/, 'pipes a password into sudo'],
   [/\b(?:cat|head|tail|less|more|bat|grep|rg|ag|awk|sed|strings|xxd|hexdump|od|base64|cut|sort|nl|tac|jq|plutil|diff|cp|scp|rsync|curl)\b[^|;&]*(?:~|\$HOME|\/Users\/[^/\s]+)\/\.secrets\b/, 'prints or copies a plain-text secrets file'],
   // N2: a private SSH key file. Agents sign through the guarded agent socket (`hushporter ssh-agent`), never read the key.
-  [/\b(?:cat|head|tail|less|more|bat|grep|rg|ag|awk|sed|strings|xxd|hexdump|od|base64|cut|sort|nl|tac|cp|scp|rsync|curl|tar|zip)\b[^|;&]*\.ssh\/(?!known_hosts\b|config\b|authorized_keys\b)[^\s/;&|'"]+(?<!\.pub)(?=$|[\s;&|'"])/, 'prints or copies a private SSH key'],
+  [/\b(?:cat|head|tail|less|more|bat|grep|rg|ag|awk|sed|strings|xxd|hexdump|od|base64|cut|sort|nl|tac|cp|scp|rsync|curl|tar|zip|python\d*|node|perl|ruby|ln|dd|mv|tee|openssl)\b[^|;&]*\.ssh\/(?!known_hosts(?:\.old)?\b|config\b|authorized_keys\b)[^\s;&|'"]+(?<!\.pub)(?=$|[\s;&|'"])/, 'prints or copies a private SSH key'],
+  [/(?:\$\(\s*<|<\s*)(?:[^\s|;&'"]*\/)?\.ssh\/(?!known_hosts(?:\.old)?\b|config\b|authorized_keys\b)[^\s|;&)'"]+(?<!\.pub)(?=$|[\s|;&)'"])/, 'prints or copies a private SSH key'],
   // rclone keeps cloud tokens in plain text in its config, and prints them. `(?<![\w.-])rclone\s` is the program as a
   // command word, not a part of a path or of `rclone.conf`. Every `config` subcommand prints the config or changes it
   // by hand but the ones named here; `config` alone is the interactive editor, `config string` is `show` in one line.
@@ -66,9 +67,11 @@ export const isRcloneConfPath = (path: string) => RCLONE_FILE.test(path) || /(?:
 /** A Read of a plain-text secrets file puts every value in it into the transcript. APFS ignores case. */
 export const isSecretsPath = (path: string) => /(?:^|\/)\.secrets(?:\/|$)/i.test(path) || isRcloneConfPath(path)
 
-/** N2: a private key in ~/.ssh: anything there but public keys, known_hosts, config and authorized_keys. */
-export const isSSHKeyPath = (path: string) =>
-  /(?:^|\/)\.ssh\/[^/]+$/i.test(path) && !/\/(?:known_hosts(?:\.old)?|config|authorized_keys|[^/]+\.pub)$/i.test(path)
+/** N2: a private key in ~/.ssh (including subdirectories): anything there but public keys, known_hosts, config and authorized_keys. */
+export const isSSHKeyPath = (path: string) => {
+  const clean = path.replace(/\/+$/, '')
+  return /(?:^|\/)\.ssh\/.+$/i.test(clean) && !/(?:^|\/)\.ssh\/(?:known_hosts(?:\.old)?|config|authorized_keys)$/i.test(clean) && !/\.pub$/i.test(clean)
+}
 
 // The plain-text folder in any spelling a shell accepts: quoted, any case, or a glob like `.sec*` or `.s?crets`.
 // Matched on the raw command, so `sh -c '...'`, `cd ~/.secrets && cat k` and `ln -s` all count. The lasting fix is an
@@ -361,6 +364,74 @@ function reachesRcloneConf(command: string): boolean {
 const RCLONE_WRITES = /(?<![\w.-])rclone\s[^|;&\n]*?(?<=\s)config\s+(?:-\S+\s+)*(?:create|update|reconnect|unset)(?=\s|$)((?:[^|;&\n]|&(?=>)|(?<=>)&)*)/g
 const TO_NULL = /(?:^|[^\d&>])1?>>?\s*\/dev\/null(?=\s|$)|&>>?\s*\/dev\/null(?=\s|$)|>&\s*\/dev\/null(?=\s|$)/
 
+const STDOUT_REDIR = /(?:^|[^\d&>])(1?>>?|&>>?|>&)\s*(\S+)/g
+
+function rcloneWriteOnlyToNull(tail: string, after: string): boolean {
+  if (/\s(?:-h|--help)(?=\s|$)/.test(tail)) return true
+  // CRIT-11: zsh MULTIOS tees stdout to both >/dev/null and any pipe or second stdout redirect.
+  if (after.trimStart().startsWith('|')) return false
+  let count = 0
+  for (const r of tail.matchAll(STDOUT_REDIR)) {
+    count++
+    if (r[2] !== '/dev/null') return false
+  }
+  return count > 0
+}
+
+/** CRIT-11: de-quoted per-segment inspection defeats quote-splitting (e.g. `pb""paste`, `sec""urity`, `cat ~/.sec""rets/k`). */
+function dequotedLeakOf(command: string): string | undefined {
+  const joined = command.replace(/\\\n/g, '')
+  const src = SOURCE.exec(command)
+  const allowSource = Boolean(src && !DUMPS.test(src[1]))
+  const allowImport = IMPORT.test(command)
+  for (const seg of shellWords(joined, '~')) {
+    const words = seg.map(w => (w === undefined ? '' : unescapeGlob(w)))
+    let p = 0
+    while (p < words.length && BEFORE_PROGRAM.test(words[p] ?? '')) p++
+    const baseAt = (idx: number) => (words[idx] ?? '').split('/').pop() ?? ''
+    if (baseAt(p) === 'hushporter' && words[p + 1] === 'run') {
+      const d = words.indexOf('--', p + 2)
+      if (d > 0) p = d + 1
+    }
+    const prog = baseAt(p)
+    const progLower = prog.toLowerCase()
+    const rest = words.slice(p + 1)
+
+    if (progLower === 'pbpaste') return 'reads the clipboard, where the user may have just copied a key'
+    if (progLower === 'screencapture' || progLower === 'screencaptureui') return 'captures the screen, where the vault may be showing a value'
+    if (progLower === 'shortcuts' && (rest[0] ?? '').toLowerCase() === 'run') return 'captures the screen, where the vault may be showing a value'
+    if (words.some(w => /Screenshot\.app/i.test(w))) return 'captures the screen, where the vault may be showing a value'
+    if (progLower === 'git' && (rest[0] ?? '').startsWith('credential') && rest.slice(1).some(w => w === 'fill' || w === 'get')) {
+      return 'prints a stored git password or token'
+    }
+    if (progLower === 'security') {
+      const sub = rest[0] ?? ''
+      if ((sub === 'find-generic-password' || sub === 'find-internet-password') && rest.some(w => /^-[A-Za-z]*[wg]/.test(w))) return 'prints keychain secrets'
+      if (sub === 'dump-keychain' && rest.some(w => /^-[A-Za-z]*d/.test(w))) return 'prints keychain secrets'
+      if (sub === 'export') return 'prints keychain secrets'
+      if (/^(?:(?:find|delete|add)-(?:generic|internet)-password|dump-keychain|export|import|set-generic-password-partition-list)$/.test(sub) && /hushporter|askpass-vault/.test(joined)) {
+        return 'touches the vault directly'
+      }
+    }
+    if (progLower === 'rclone') {
+      const reconstructed = words.slice(p).join(' ')
+      for (const [re, why] of LEAKS) if (re.test(reconstructed)) return why
+    }
+    for (const rawW of words) {
+      const val = rawW.includes('=') && !rawW.startsWith('/') ? rawW.slice(rawW.indexOf('=') + 1) : rawW
+      if (!allowImport && !allowSource && /(?:^|\/)\.secrets(?:\/|$)/i.test(val)) return 'reaches a plain-text secrets file'
+      if (isSSHKeyPath(val) && !['ssh', 'scp', 'sftp', 'ssh-add', 'ls', 'stat', 'chmod'].includes(progLower)) {
+        return 'prints or copies a private SSH key'
+      }
+      // Interpreter inline code (python3 -c ".../.ssh/id_ed25519...", node -e "...")
+      if (/^(?:python\d*|node|perl|ruby|sh|bash|zsh|osascript|swift)$/.test(progLower) && /\.ssh\/(?!known_hosts(?:\.old)?\b|config\b|authorized_keys\b)[^\s'"`\\]+(?<!\.pub)/i.test(rawW)) {
+        return 'prints or copies a private SSH key'
+      }
+    }
+  }
+  return undefined
+}
+
 /** Judged with quoted text blanked, so `grep "git credential fill" docs` is not a leak; the vault name counts quoted too. */
 export function leakOf(command: string): string | undefined {
   if (SECRETS_DIR.test(command) && !IMPORT.test(command)) {
@@ -371,7 +442,8 @@ export function leakOf(command: string): string | undefined {
   // A backslash at a line's end joins the next line to the same command (`rclone config \` then `show`).
   const bare = command.replace(/\\\n/g, '').replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, '""')
   for (const m of bare.matchAll(RCLONE_WRITES)) {
-    if (!TO_NULL.test(m[1]) && !/\s(?:-h|--help)(?=\s|$)/.test(m[1])) return 'prints the rclone remote it writes, token included (add `>/dev/null` to it)'
+    const after = bare.slice((m.index ?? 0) + m[0].length)
+    if (!rcloneWriteOnlyToNull(m[1], after)) return 'prints the rclone remote it writes, token included (add `>/dev/null` to it)'
   }
   if (/\bpbpaste\b/.test(bare) || CLIPBOARD.test(command)) return 'reads the clipboard, where the user may have just copied a key'
   // M11 (H6): a screen capture can catch a value the vault window shows while it is held, and macOS 15 ScreenCaptureKit
@@ -381,7 +453,7 @@ export function leakOf(command: string): string | undefined {
   for (const [re, why] of LEAKS) if (re.test(bare)) return why
   // Item commands only: `security find-identity` or `list-keychains` next to the vault's path is not a read.
   if (/\bsecurity\s+(?:(?:find|delete|add)-(?:generic|internet)-password|dump-keychain|export|import|set-generic-password-partition-list)\b/.test(bare) && /hushporter|askpass-vault/.test(command)) return 'touches the vault directly'
-  return undefined
+  return dequotedLeakOf(command)
 }
 
 /** S17: key shapes a person might paste into a prompt, with the vault name to offer for each (null: remove only). */
@@ -748,6 +820,15 @@ export const register: Register = on => {
         // names it was judged by leakOf); the files the command resolves to show it.
         const conf = rcloneNames(e.command) === 0 ? files.paths.find(p => RCLONE_FILE.test(p)) : undefined
         if (conf) return { deny: `hushporter: refused, this command reaches the rclone config (${conf}) through a glob, a cd or the session's folder. It holds cloud tokens in plain text, and reading it would put them in the transcript. rclone reads it by itself, and \`rclone config redacted\` shows it with the secrets cut.` }
+        // CRIT-11: also check resolved files against plain-text secrets dirs and private SSH keys.
+        const srcMatch = SOURCE.exec(e.command)
+        const allowSrc = Boolean(srcMatch && !DUMPS.test(srcMatch[1]))
+        if (!allowSrc) {
+          const sec = files.paths.find(p => isSecretsPath(p) && !isRcloneConfPath(p))
+          if (sec) return { deny: `hushporter: refused, this command reaches a plain-text secrets file (${sec}). Move it into the vault and use \`${BIN} run NAME -- program\`.` }
+        }
+        const sshKey = files.paths.find(p => isSSHKeyPath(p))
+        if (sshKey) return { deny: `hushporter: refused, this command reaches a private SSH key (${sshKey}). Sign through \`${BIN} ssh-agent\` instead.` }
         const exp = exportNameIn(e.command) ?? (await exportIn($, files.paths, true))
         if (exp) return { deny: `hushporter: refused, this command touches a password manager export (${exp}); reading it would put every password in it into the transcript. Import it instead: \`${BIN} import FILE\`.` }
       }

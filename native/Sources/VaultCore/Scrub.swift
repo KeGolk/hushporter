@@ -539,11 +539,16 @@ public final class Scrubber: @unchecked Sendable {
         }
         if pending.count - cut >= 1 << 20, table.runsOfAValue(pending, after: sent) { stopped = true; pending = Data(); return Data() }
         // A shape is only matched whole: hold back an unfinished key block or the token the cut would split, up to
-        // 1 MB. Measured at the cut, not the buffer's end (M1): a token just before the hold went out in halves.
-        if shapes, cut > 0, cut < 1 << 20 {
-            let r = Shapes.safeCut(pending.prefix(cut), held: heldRun)
-            heldRun = r.run ? cut : 0
-            cut = r.cut
+        // 1 MB. Measured at the cut, not the buffer's end (M1): even when a single chunk exceeds 1 MiB, inspect its
+        // trailing 1 MiB window so a token straddling the chunk boundary is never emitted in halves (HIGH-09).
+        if shapes, cut > 0 {
+            let win = min(cut, 1 << 20)
+            let start = cut - win
+            let slice = pending[(pending.startIndex + start)..<(pending.startIndex + cut)]
+            let r = Shapes.safeCut(slice, held: start == 0 ? heldRun : 0)
+            let nextCut = start + r.cut
+            heldRun = (r.run && start == 0 && cut < (1 << 20)) ? nextCut : 0
+            cut = nextCut
         }
         guard cut > 0 else { return Data() }
         heldRun = 0

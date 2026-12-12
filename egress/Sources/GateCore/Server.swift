@@ -175,7 +175,9 @@ public final class Server: @unchecked Sendable {
 
     func accept(_ c: NWConnection) {
         c.start(queue: queue)
-        if let peers = allowedPeers, case .hostPort(let h, let p) = c.endpoint, "\(h)".hasPrefix("127.") || "\(h)" == "::1" {
+        if let peers = allowedPeers, case .hostPort(let h, let p) = c.endpoint {
+            let addr = "\(h)".lowercased()
+            if addr.hasPrefix("127.") || addr == "::1" || addr.hasPrefix("::ffff:127.") {
             // Every process holding the connection must pass (a shared socket is fail closed).
             let (ok, found) = Peer.check(clientPort: p.rawValue, gatePort: UInt16(port), programs: peers)
             guard let who = found else {
@@ -185,6 +187,7 @@ public final class Server: @unchecked Sendable {
             guard ok else {
                 audit.write("-", "-", "-", nil, 403, "peer \(who)")
                 return reply(c, 403, "\(who) is not allowed to use the gate (allowed: \(peers.joined(separator: ", ")) and what they start)")
+            }
             }
         }
         read(c, Data())
@@ -380,6 +383,10 @@ public final class Server: @unchecked Sendable {
         proceed(initial, who: who, approved: nil, approval: nil, pass: nil)
 
         func proceed(_ decided: Decision, who: String, approved: String?, approval: String?, pass: String?) {
+        if locked {
+            return refuse(c, raw, host: host, path: path, consumer: who, 423,
+                          "the vault is locked on the Mac: unlock it there, then try again", code: "locked")
+        }
         var decision = decided
         var sendPath = path
         if case .forwardTo(let p, let o, let g) = decision { sendPath = p; decision = .forward(headers: o, grant: g) }
@@ -568,6 +575,8 @@ final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     var credentialHeader = false
     /// Stand-in 7.5: the key's withhold_fields, cut from the body after the scrub.
     var fields: FieldCut?
+    /// HIGH-09: true when headerScrub cut the response head, so a clean 502 + body-withheld was emitted and no body may follow.
+    var headerWithheld = false
 
     /// Response headers that hand the agent a credential of its own (Stand-in 7.5): dropped whole.
     static func givesCredential(_ name: String) -> Bool {
@@ -630,7 +639,7 @@ final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         var head = "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\n"
         for (k, v) in h?.allHeaderFields ?? [:] {
             let key = "\(k)"
-            if drop.contains(key.lowercased()) { continue }
+            if drop.contains(key.lowercased()) || key.lowercased().hasPrefix("sti-") { continue }
             // A header NAME holding a value is never legitimate, and URLSession changes its case: dropped whole.
             if headerScrub.holdsSecretIgnoringCase(key) { droppedValueHeader = true; continue }
             if Forward.givesCredential(key) { credentialHeader = true; continue }
@@ -662,15 +671,25 @@ final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         h += "Connection: close\r\n\r\n"
         var safe = headerScrub.feed(Data(h.utf8))
         safe.append(headerScrub.finish())
+        if headerScrub.isCut {
+            headerWithheld = true
+            let clean = "HTTP/1.1 502 Bad Gateway\r\nSTI-Notice: body-withheld\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            conn.send(content: Data(clean.utf8), completion: .idempotent)
+            return
+        }
         conn.send(content: safe, completion: .idempotent)
     }
 
     func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         q.async {
+            if self.headerWithheld { return }
             if self.codingWithheld { self.sendHead(withheld: true); return }   // C46: never read, never sent
             var out = self.scrub.feed(data)
             if let f = self.fields { out = f.feed(out) }
-            if !out.isEmpty { self.sendHead(withheld: false); self.conn.send(content: out, completion: .idempotent) }
+            if !out.isEmpty {
+                self.sendHead(withheld: false)
+                if !self.headerWithheld { self.conn.send(content: out, completion: .idempotent) }
+            }
         }
     }
 
@@ -687,9 +706,11 @@ final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         if let f = fields { tail = f.feed(tail) + f.finish() }
         // Still holding the head: none of the body went out, so a cut stream is a withheld body.
         sendHead(withheld: scrub.isCut || codingWithheld)
+        if headerWithheld { tail = Data() }
         let value = scrub.markedValue || headerScrub.markedValue || droppedValueHeader
         let credential = scrub.markedShape || headerScrub.markedShape || credentialHeader || fields?.cut == true
-        if value || credential || scrub.isCut || codingWithheld { onFound?(value, credential, scrub.isCut || codingWithheld) }
+        let withheld = scrub.isCut || codingWithheld || headerWithheld
+        if value || credential || withheld { onFound?(value, credential, withheld) }
         conn.send(content: tail, isComplete: true, completion: .contentProcessed { [conn] _ in conn.cancel() })
         done(status)
     }
@@ -735,8 +756,17 @@ public enum HTTP {
             headers.append((String(l[..<i]).trimmingCharacters(in: .whitespaces), String(l[l.index(after: i)...]).trimmingCharacters(in: CharacterSet(charactersIn: " \t"))))
         }
         if headers.contains(where: { $0.0.lowercased() == "transfer-encoding" }) { return .bad(411, "chunked request bodies are not supported; send Content-Length") }
-        let len = Int(headers.first { $0.0.lowercased() == "content-length" }?.1 ?? "0") ?? -1
-        guard len >= 0 else { return .bad(400, "bad Content-Length") }
+        let clHeaders = headers.filter { $0.0.lowercased() == "content-length" }
+        guard clHeaders.count <= 1 else { return .bad(400, "multiple Content-Length headers") }
+        let len: Int
+        if let rawCL = clHeaders.first?.1 {
+            guard !rawCL.isEmpty, rawCL.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }), let parsed = Int(rawCL), parsed >= 0 else {
+                return .bad(400, "bad Content-Length")
+            }
+            len = parsed
+        } else {
+            len = 0
+        }
         let body = buf[end.upperBound...]
         if body.count < len { return .incomplete }
         return .request(Raw(method: String(start[0]), target: String(start[1]), headers: headers, body: Data(body.prefix(len))))

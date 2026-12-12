@@ -84,8 +84,8 @@ enum BrowserCommand {
         try? FileManager.default.createDirectory(at: Audit.dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         unlink(socketPath)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0, SSHAgentCommand.bindUnix(fd, socketPath), listen(fd, 8) == 0 else { exit(1) }
-        chmod(socketPath, 0o600)
+        // CRIT-07: chmod 0600 before listen so no race window exposes browser.sock.
+        guard fd >= 0, SSHAgentCommand.bindUnix(fd, socketPath), chmod(socketPath, 0o600) == 0, listen(fd, 8) == 0 else { exit(1) }
         while true {
             let c = accept(fd, nil, nil)
             if c < 0 { continue }
@@ -93,9 +93,15 @@ enum BrowserCommand {
         }
     }
 
-    /// One fill request from `hushporter fill`: forwarded to the extension, its answer sent back.
+    /// One fill request from `hushporter fill`: authenticated by kernel code hash (`CRIT-07`), forwarded to the
+    /// extension, its answer sent back.
     nonisolated static func serve(_ c: Int32) {
         defer { close(c) }
+        // CRIT-07: only our exact signed build (matching kernel cdhash via audit token) may submit fill requests.
+        guard PassLink.peer(c) != nil else {
+            Audit.log(.init(kind: "run", key: "browser", outcome: "denied", reason: "browser.sock: rejected client whose code hash does not match this build"))
+            return
+        }
         var buf = Data()
         while !buf.contains(0x0A), let more = SSHAgentCommand.readSome(c), buf.count < 1 << 16 { buf.append(more) }
         guard var req = (try? JSONSerialization.jsonObject(with: buf.prefix { $0 != 0x0A })) as? [String: Any] else { return }

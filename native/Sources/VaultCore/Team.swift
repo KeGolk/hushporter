@@ -82,7 +82,10 @@ public enum Team {
                 if o.mode != s.mode { parts.append("\(o.mode.rawValue) to \(s.mode.rawValue)"); if s.mode == .automatic { widens = true } }
                 let added = Set(s.hosts).subtracting(o.hosts), removed = Set(o.hosts).subtracting(s.hosts)
                 if !added.isEmpty { widens = true; parts.append("adds hosts \(added.sorted().joined(separator: ", "))") }
-                if !removed.isEmpty { parts.append("removes hosts \(removed.sorted().joined(separator: ", "))") }
+                if !removed.isEmpty {
+                    if s.hosts.isEmpty { widens = true }   // HIGH-06: clearing hosts opens curl to any host
+                    parts.append("removes hosts \(removed.sorted().joined(separator: ", "))")
+                }
                 if o.gate != s.gate { widens = widens || !gateOnlyNarrows(o.gate, s.gate); parts.append("gate rule") }
                 if o.login != s.login { widens = true; parts.append("login") }
                 if o.envAllow != s.envAllow { widens = true; parts.append("environment allow-list") }
@@ -102,8 +105,8 @@ public enum Team {
         if y.approve == true { x.approve = true }
         if (x.methods ?? []).isEmpty, !(y.methods ?? []).isEmpty { x.methods = y.methods }
         if (x.pathPrefixes ?? []).isEmpty, !(y.pathPrefixes ?? []).isEmpty { x.pathPrefixes = y.pathPrefixes }
-        if let r = y.perMinute, r < (x.perMinute ?? .max) { x.perMinute = r }
-        if let q = y.quota, q < (x.quota ?? .max) { x.quota = q }
+        if let r = y.perMinute, r > 0, r < (x.perMinute ?? .max) { x.perMinute = r }
+        if let q = y.quota, q > 0, q < (x.quota ?? .max) { x.quota = q }
         return x == y
     }
 }

@@ -80,18 +80,17 @@ func start(title string) (*session, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, errors.New("cannot start pinentry")
 	}
-	s := &session{cmd, in, bufio.NewReader(out)}
+	s := &session{cmd, in, bufio.NewReaderSize(out, 64*1024)}
 	timer := time.AfterFunc(timeout, func() { cmd.Process.Kill() })
 	go func() { cmd.Wait(); timer.Stop() }()
 	if _, err := s.reply(); err != nil {
 		s.close()
 		return nil, err
 	}
-	for _, c := range []string{"SETTITLE " + escape(title), "OPTION allow-external-password-cache=no"} {
-		if _, err := s.do(c); err != nil && !strings.HasPrefix(c, "OPTION") {
-			s.close()
-			return nil, err
-		}
+	// Do not send OPTION allow-external-password-cache (leaving external cache disabled by default).
+	if _, err := s.do("SETTITLE " + escape(title)); err != nil {
+		s.close()
+		return nil, err
 	}
 	return s, nil
 }
@@ -138,10 +137,33 @@ func (s *session) reply() ([]byte, error) {
 	}
 }
 
-// escape percent-encodes what Assuan does not allow in a command's argument.
+// escape strips unsafe control, ANSI escape, bidi override, and Unicode separator
+// runes before percent-encoding what Assuan does not allow (`CRIT-03`).
 func escape(s string) string {
-	r := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
-	return r.Replace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '%':
+			b.WriteString("%25")
+		case r == '\r':
+			b.WriteString("%0D")
+		case r == '\n':
+			b.WriteString("%0A")
+		case r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f:
+			// Strip NUL, ESC, and other C0/DEL control bytes.
+		case r >= 0x80 && r <= 0x9f:
+			// Strip C1 control runes.
+		case r == 0x2028 || r == 0x2029 || r == 0x061c || r == 0x200e || r == 0x200f ||
+			(r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069):
+			// Strip Unicode line/paragraph separators and bidi overrides.
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func unescape(dst, src []byte) ([]byte, error) {

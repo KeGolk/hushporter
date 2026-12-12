@@ -2,6 +2,7 @@ package gate
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,13 +42,31 @@ func DefaultVault() string {
 	}
 }
 
-// summary says, in plain words, what a policy lets each key do, for the
-// user to confirm before it goes into the vault.
+// summary says, in plain words, what a policy lets each key do (including minting,
+// query/header sites, approval, body_handles, custodian, limits, relay, and receipts),
+// for the user to confirm before it goes into the vault (`CRIT-02`).
 func summary(raw []byte) (string, []string, error) {
 	var p struct {
+		Relay    json.RawMessage `json:"relay"`
+		Receipts struct {
+			Path string `json:"path"`
+		} `json:"receipts"`
 		Keys []struct {
-			Name      string   `json:"name"`
-			Locations []string `json:"locations"`
+			Name        string          `json:"name"`
+			Locations   []string        `json:"locations"`
+			Approval    string          `json:"approval"`
+			BodyHandles string          `json:"body_handles"`
+			Custodian   json.RawMessage `json:"custodian"`
+			Limits      json.RawMessage `json:"limits"`
+			Site        struct {
+				Header string `json:"header"`
+				Query  string `json:"query"`
+				Format string `json:"format"`
+				Mint   struct {
+					Type     string `json:"type"`
+					TokenURL string `json:"token_url"`
+				} `json:"mint"`
+			} `json:"site"`
 		} `json:"keys"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil || len(p.Keys) == 0 {
@@ -55,11 +74,38 @@ func summary(raw []byte) (string, []string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("Put this policy in a new vault?\n\n")
+	if len(strings.TrimSpace(string(p.Relay))) > 0 && string(p.Relay) != "null" {
+		fmt.Fprintf(&b, "relay: %s\n", strings.TrimSpace(string(p.Relay)))
+	}
+	if p.Receipts.Path != "" {
+		fmt.Fprintf(&b, "receipts.path: %s\n", p.Receipts.Path)
+	}
 	names := []string{}
 	for _, k := range p.Keys {
 		locs := append([]string(nil), k.Locations...)
 		sort.Strings(locs)
 		fmt.Fprintf(&b, "%s may be sent to: %s\n", k.Name, strings.Join(locs, ", "))
+		if k.Site.Header != "" {
+			fmt.Fprintf(&b, "  site.header: %s\n", k.Site.Header)
+		}
+		if k.Site.Query != "" {
+			fmt.Fprintf(&b, "  site.query: %s\n", k.Site.Query)
+		}
+		if k.Site.Mint.TokenURL != "" || k.Site.Mint.Type != "" {
+			fmt.Fprintf(&b, "  site.mint: type=%s token_url=%s\n", k.Site.Mint.Type, k.Site.Mint.TokenURL)
+		}
+		if k.Approval != "" {
+			fmt.Fprintf(&b, "  approval: %s\n", k.Approval)
+		}
+		if k.BodyHandles != "" {
+			fmt.Fprintf(&b, "  body_handles: %s\n", k.BodyHandles)
+		}
+		if len(strings.TrimSpace(string(k.Custodian))) > 0 && string(k.Custodian) != "null" {
+			fmt.Fprintf(&b, "  custodian: %s\n", strings.TrimSpace(string(k.Custodian)))
+		}
+		if len(strings.TrimSpace(string(k.Limits))) > 0 && string(k.Limits) != "null" {
+			fmt.Fprintf(&b, "  limits: %s\n", strings.TrimSpace(string(k.Limits)))
+		}
 		names = append(names, k.Name)
 	}
 	return b.String(), names, nil
@@ -94,11 +140,20 @@ func Init(policyFile, vaultPath string) error {
 		return err
 	}
 	defer clear(again)
-	if string(pw) != string(again) {
+	if len(pw) != len(again) || subtle.ConstantTimeCompare(pw, again) != 1 {
 		return errors.New("the two passwords differ")
 	}
 	c := &vault.Contents{Policy: raw, Values: map[string][]byte{}, ReceiptKey: make([]byte, 32)}
-	rand.Read(c.ReceiptKey)
+	defer func() {
+		clear(c.ReceiptKey)
+		for k, v := range c.Values {
+			clear(v)
+			delete(c.Values, k)
+		}
+	}()
+	if _, err := rand.Read(c.ReceiptKey); err != nil {
+		return errors.New("cannot generate receipt key")
+	}
 	for _, n := range names {
 		v, err := pinentry.GetPin(title, "The value of "+n+". It goes into the vault and nowhere else.", n)
 		if err != nil {

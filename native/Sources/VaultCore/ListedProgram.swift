@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Programs that get a key only for the subcommands its rule lists (Ivan's choice, 2026-10-29): each can run a shell
@@ -116,8 +117,9 @@ public enum ListedProgram {
             case "command": if let why = psqlMeta(o.value ?? "") { return why }
             case "set", "variable": if let why = psqlMeta(o.value ?? "") { return why }
             case "file":
-                guard let p = o.value, p != "-", let text = try? String(contentsOfFile: p, encoding: .utf8) else {
-                    return "psql -f: the file cannot be read to check it (stdin is never read)"
+                guard let p = o.value, !isNonRegularPath(p),
+                      let text = readRegularFileBounded(p, maxBytes: 1 << 20) else {
+                    return "psql -f: the file must be a readable regular file <= 1 MiB (stdin, /dev/fd and FIFOs are refused)"
                 }
                 if let why = psqlMeta(text) { return why }
             case "output", "log-file":
@@ -127,6 +129,29 @@ public enum ListedProgram {
             }
         }
         return nil
+    }
+
+    static func isNonRegularPath(_ p: String) -> Bool {
+        p == "-" || p == "/dev/stdin" || p.hasPrefix("/dev/fd/") || p.hasPrefix("/proc/self/fd/")
+    }
+
+    /// Reads up to `maxBytes` from a regular file without blocking on FIFOs/devices (`CRIT-08`).
+    static func readRegularFileBounded(_ path: String, maxBytes: Int) -> String? {
+        let fd = open(path, O_RDONLY | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size <= off_t(maxBytes) else { return nil }
+        var out = Data()
+        var buf = [UInt8](repeating: 0, count: 16384)
+        while true {
+            let n = read(fd, &buf, buf.count)
+            if n < 0 { return nil }
+            if n == 0 { break }
+            out.append(buf, count: n)
+            if out.count > maxBytes { return nil }
+        }
+        return String(data: out, encoding: .utf8)
     }
 
     /// psql meta-commands that run a shell or an editor, pipe output to one, change or read the environment, or read
@@ -284,12 +309,26 @@ public enum ListedProgram {
         if args.contains("--") { return "gh passes what follows -- to git (repo clone, repo fork, gist clone), which can run a program" }
         if let f = args.first, ["alias", "extension", "ext", "extensions"].contains(f) { return "gh \(f) runs whatever it is set to" }
         if let f = args.first, ["auth", "codespace", "cs"].contains(f) { return "gh \(f) prints the token or starts ssh" }
-        for a in args {
+        for (idx, a) in args.enumerated() {
             if a == "--hostname" || a.hasPrefix("--hostname=") { return "gh --hostname sends the request, and a key, to another host" }
             // gh's jq reads the environment ($ENV, env), where the key is.
-            // In any form: -q FILTER, -qFILTER, --jq FILTER, --jq=FILTER (a glued -qenv has no word break before env).
-            let filter = a.hasPrefix("--jq=") ? String(a.dropFirst(5)) : (a.hasPrefix("-q") && !a.hasPrefix("--")) ? String(a.dropFirst(2)) : a
-            if [a, filter].contains(where: { $0.range(of: #"\$ENV\b|\benv\b|\$__loc__"#, options: .regularExpression) != nil }) { return "gh --jq can read the environment, which holds the key" }
+            // In any form: -q FILTER, -qFILTER, -iq FILTER, -iqFILTER (short clusters), --jq FILTER, --jq=FILTER.
+            var candidates: [String] = [a]
+            if a.hasPrefix("--jq=") {
+                candidates.append(String(a.dropFirst(5)))
+            } else if a == "--jq", idx + 1 < args.count {
+                candidates.append(args[idx + 1])
+            } else if a.hasPrefix("-"), !a.hasPrefix("--") {
+                let body = a.dropFirst()
+                if let qIdx = body.firstIndex(of: "q"), body[..<qIdx].allSatisfy({ $0.isASCII && $0.isLetter }) {
+                    let tail = String(body[body.index(after: qIdx)...])
+                    if !tail.isEmpty { candidates.append(tail) }
+                    else if idx + 1 < args.count { candidates.append(args[idx + 1]) }
+                }
+            }
+            if candidates.contains(where: { $0.range(of: #"\$ENV\b|\benv\b|\$__loc__"#, options: .regularExpression) != nil }) {
+                return "gh --jq can read the environment, which holds the key"
+            }
         }
         return nil
     }
@@ -330,7 +369,9 @@ public enum ListedProgram {
                         // A clone's template could plant info/attributes naming a filter from ~/.gitconfig.
                         ("init.templateDir", "/var/empty"), ("gpg.ssh.defaultKeyCommand", "false"),
                         // ~/.gitconfig could name an attributes file whose filter a clone's checkout runs (G15).
-                        ("core.attributesFile", "/dev/null")]
+                        ("core.attributesFile", "/dev/null"),
+                        // CRIT-08: repo .git/config could set http.proxy or http.sslCAInfo to hijack HTTPS credentials.
+                        ("http.proxy", ""), ("http.sslCAInfo", "")]
             let pairs = spec + ours
             var e = ["GIT_CONFIG_COUNT": String(pairs.count), "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
                      // A clone checks out the remote's tree: its .gitattributes would pick a filter. The empty tree has none.

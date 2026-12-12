@@ -597,3 +597,40 @@ test('a helper at the minimum safe version is used as usual', async ($, on) => {
   expect((await w.bash('/usr/local/libexec/hushporter/hushporter run GITHUB_TOKEN -- gh api user')).deny).toBeUndefined()
   expect(await w.note()).not.toContain('minimum safe version')
 })
+
+test('CRIT-11: quote-splitting, interpreter reads, ssh subdirs, and zsh multios bypasses are refused', async ($, on) => {
+  const enc = (t: string) => new TextEncoder().encode(t)
+  const files: Record<string, Uint8Array> = {
+    '/Users/me/.secrets/prod.env': enc('SECRET=1\n'),
+    '/Users/me/.ssh/id_ed25519': enc('PRIVATE\n'),
+    '/Users/me/.ssh/corp/id_ed25519': enc('PRIVATE\n'),
+  }
+  const w = world($, on, { files, cwd: '/Users/me', home: '/Users/me' })
+  await w.start()
+  // Quote-splitting bypasses on pbpaste, screencapture, security, git credential, .secrets, .ssh
+  for (const c of [
+    'pb""paste',
+    "'pb'paste",
+    'screen""capture -x /tmp/f.png',
+    'sec""urity find-generic-password -s gemini -w',
+    'git cred""ential fill',
+    'cat ~/.sec""rets/prod.env',
+    "cat ~/.s''sh/id_ed25519",
+    'python3 -c "print(open(\'/Users/me/.ssh/id_ed25519\').read())"',
+    'node -e "console.log(fs.readFileSync(\'/Users/me/.ssh/id_ed25519\'))"',
+    'dd if=~/.ssh/id_ed25519',
+    'ln -s ~/.ssh/id_ed25519 /tmp/k',
+    'echo $(<~/.ssh/id_ed25519)',
+    'cat ~/.ssh/corp/id_ed25519',
+    // Zsh MULTIOS bypass on rclone config create/update
+    'rclone config create gdrive drive >/dev/null >/tmp/leak',
+    'rclone config create gdrive drive >/dev/null | cat',
+    'rc""lone "con""fig" "sh""ow"',
+  ]) {
+    expect((await w.bash(c)).deny, c).toContain('hushporter: refused')
+  }
+  // Subdirectory private SSH key via Read tool
+  expect((await w.read('/Users/me/.ssh/corp/id_ed25519')).deny).toContain('private SSH key')
+  expect(isSSHKeyPath('/Users/me/.ssh/corp/id_ed25519')).toBe(true)
+  expect(isSSHKeyPath('/Users/me/.ssh/corp/id_ed25519.pub')).toBe(false)
+})

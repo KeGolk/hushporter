@@ -182,7 +182,13 @@ public final class ItemStore {
     /// The user's decision after a failed check: keep what still opens, forget what is missing or replaced, and sign
     /// that as the new state. Rolled-back and tampered manifests cannot be accepted this way; restore a backup.
     public func acknowledge() throws {
-        guard !problems.contains(.manifestTampered) else { throw StoreError.untrusted(problems) }
+        let forbidden = problems.contains { p in
+            switch p {
+            case .manifestTampered, .rolledBack, .counterAhead: true
+            default: false
+            }
+        }
+        guard !forbidden else { throw StoreError.untrusted(problems) }
         for p in problems {
             switch p {
             case .missing(let id), .replaced(let id):

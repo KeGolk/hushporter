@@ -88,8 +88,9 @@ import Testing
         #expect(widens(v(["hosts"])))   // an empty list means any host
     }
 
-    @Test func anyHostBeforeAndAHostNowNarrows() {
-        #expect(v(["hosts", "api.github.com"], rule: before(hosts: [])) == .covered)
+    @Test func addingHostsToEmptyHostKeyWidensGateReach() {
+        // HIGH-06: an empty host list prevents gate swap; adding hosts widens gate reach.
+        #expect(v(["hosts", "api.github.com"], rule: before(hosts: [])) == .widen("api.github.com"))
     }
 
     @Test func widerScopesWiden() {

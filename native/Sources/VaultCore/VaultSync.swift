@@ -49,11 +49,15 @@ public enum VaultSync {
     public enum Failure: Error, Equatable, CustomStringConvertible {
         case badFormat
         case badSignature
+        case untrustedPeer
+        case downgrade(local: Int, remote: Int)
         case decryptFailed
         public var description: String {
             switch self {
             case .badFormat: "not a Hushporter sync envelope (HPSYNC1)"
             case .badSignature: "HPSYNC1 Ed25519 device signature verification failed"
+            case .untrustedPeer: "HPSYNC1 signer is not in trustedPeers (CRIT-05)"
+            case .downgrade(let l, let r): "HPSYNC1 revision \(r) is older than local minimum revision \(l)"
             case .decryptFailed: "sync envelope does not open with this passphrase"
             }
         }
@@ -95,7 +99,13 @@ public enum VaultSync {
         return body + sig
     }
 
-    public static func open(_ raw: Data, passphrase: Data) throws -> (state: SyncState, header: Header) {
+    public static func open(
+        _ raw: Data,
+        passphrase: Data,
+        trustedPeers: [Data],
+        minRevision: Int = 0
+    ) throws -> (state: SyncState, header: Header) {
+        guard !trustedPeers.isEmpty else { throw Failure.untrustedPeer }
         guard raw.starts(with: magic), raw.count >= magic.count + 4 + 16 + signatureSize else { throw Failure.badFormat }
         let body = raw.dropLast(signatureSize)
         let sig = raw.suffix(signatureSize)
@@ -107,9 +117,12 @@ public enum VaultSync {
         let hdrBytes = body[(off + 4)..<(off + 4 + hdrLen)]
         let ctAndTag = body[(off + 4 + hdrLen)...]
         guard let hdr = try? JSONDecoder().decode(Header.self, from: hdrBytes),
+              hdr.format == formatName,
+              hdr.revision >= 0,
               let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: hdr.devicePubKey) else {
             throw Failure.badFormat
         }
+        guard trustedPeers.contains(hdr.devicePubKey) else { throw Failure.untrustedPeer }
         let digest = Data(SHA256.hash(data: body))
         guard pub.isValidSignature(sig, for: digest) else { throw Failure.badSignature }
 
@@ -125,9 +138,11 @@ public enum VaultSync {
         let tag = ctAndTag.suffix(16)
         guard let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: ct, tag: tag),
               let plain = try? AES.GCM.open(box, using: key, authenticating: magic + hdrBytes),
-              let st = try? JSONDecoder().decode(SyncState.self, from: plain) else {
+              let st = try? JSONDecoder().decode(SyncState.self, from: plain),
+              st.revision == hdr.revision else {
             throw Failure.decryptFailed
         }
+        if st.revision < minRevision { throw Failure.downgrade(local: minRevision, remote: st.revision) }
         return (st, hdr)
     }
 
@@ -139,7 +154,8 @@ public enum VaultSync {
 
         for rem in remote {
             guard let loc = map[rem.name] else {
-                if !rem.hosts.isEmpty && rem.mode == "automatic" {
+                // CRIT-05: quarantine ANY new automatic (or unset-default) non-deleted key, even with empty hosts.
+                if rem.deleted != true && (rem.mode == "automatic" || rem.mode.isEmpty) {
                     var safe = rem
                     safe.mode = "ask"
                     map[rem.name] = safe
@@ -168,13 +184,30 @@ public enum VaultSync {
         return MergeResult(merged: sorted, pendingApprovals: pending, updatedCount: updated, revision: max(localRevision, remoteRevision) + 1)
     }
 
+    private static func parseRFC3339(_ s: String) -> Date? {
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: s) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: s)
+    }
+
     private static func isNewer(_ a: PortableBundle.Item, than b: PortableBundle.Item) -> Bool {
+        if let da = parseRFC3339(a.updatedAt), let db = parseRFC3339(b.updatedAt) {
+            if da != db { return da > db }
+            return a.deviceID > b.deviceID
+        }
         if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
         return a.deviceID > b.deviceID
     }
 
     private static func widensRule(local: PortableBundle.Item, remote: PortableBundle.Item) -> Bool {
-        if local.mode != "automatic" && remote.mode == "automatic" { return true }
+        if remote.deleted == true { return false }
+        let locAuto = local.mode == "automatic"
+        let remAuto = remote.mode == "automatic" || remote.mode.isEmpty
+        if !locAuto && remAuto { return true }
+        if !local.hosts.isEmpty && remote.hosts.isEmpty { return true }
         let have = Set(local.hosts.map { $0.lowercased() })
         return remote.hosts.contains { !have.contains($0.lowercased()) }
     }

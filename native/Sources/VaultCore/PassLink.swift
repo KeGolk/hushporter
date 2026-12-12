@@ -203,7 +203,7 @@ public enum PassLink {
     }()
 
     /// The other end of a connected socket, when it is the same build as us. Anything else, any failure: nil.
-    static func peer(_ fd: Int32) -> Peer? {
+    public static func peer(_ fd: Int32) -> Peer? {
         guard let own = ownCDHash else { return nil }
         var token = audit_token_t()
         var len = socklen_t(MemoryLayout<audit_token_t>.size)

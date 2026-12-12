@@ -17,6 +17,11 @@ LockPersonality=yes
 RestrictSUIDSGID=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
+ProtectSystem=strict
+PrivateTmp=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
 LimitCORE=0
 UMask=0077
 
