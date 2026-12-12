@@ -132,13 +132,19 @@ public enum EcosystemIntegrations {
         return out.joined(separator: "\n") + "\n"
     }
 
-    public static func wireConfig(toolID: String, port: Int = 8899, keys: [String] = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"]) -> (filename: String, content: String)? {
+    public static func wireConfig(toolID: String, port: Int = 8899, keys: [String] = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"], handles: [String: String] = [:]) -> (filename: String, content: String)? {
         let p = port > 0 ? port : 8899
         let gateURL = "http://127.0.0.1:\(p)"
         let cleanKeys = keys.map(sanitizeKeyName).filter { !$0.isEmpty }
+        let handleFor = { (k: String) -> String in
+            handles[k] ?? "<STI_HANDLE_\(k)_FROM_\(gateURL)/.well-known/stand-in>"
+        }
         switch toolID.lowercased() {
         case "direnv":
-            let lines = ["export HUSHPORTER_GATE=\"\(gateURL)\""] + cleanKeys.map { "export \($0)=\"[secret \($0)]\"" }
+            let lines = [
+                "# Fetch live sti1_ handles from \(gateURL)/.well-known/stand-in (or run `hushporter env`)",
+                "export HUSHPORTER_GATE=\"\(gateURL)\""
+            ] + cleanKeys.map { "export \($0)=\"\(handleFor($0))\"" }
             return (".envrc", lines.joined(separator: "\n") + "\n")
         case "opencode", "cline", "goose", "executor":
             let obj: [String: Any] = [
@@ -155,29 +161,30 @@ public enum EcosystemIntegrations {
             return (name, String(decoding: data, as: UTF8.self) + "\n")
         case "litellm":
             let yaml = """
+            # Fetch live sti1_ handles from \(gateURL)/.well-known/stand-in
             model_list:
               - model_name: openai-gpt
                 litellm_params:
                   model: openai/gpt-4o
                   api_base: \(gateURL)/api.openai.com/v1
-                  api_key: "[secret OPENAI_API_KEY]"
+                  api_key: "\(handleFor("OPENAI_API_KEY"))"
               - model_name: anthropic-claude
                 litellm_params:
                   model: anthropic/claude-sonnet
                   api_base: \(gateURL)/api.anthropic.com
-                  api_key: "[secret ANTHROPIC_API_KEY]"
+                  api_key: "\(handleFor("ANTHROPIC_API_KEY"))"
             """
             return ("litellm_config.yaml", yaml + "\n")
         case "hoppscotch":
-            let vals = [["key": "HUSHPORTER_GATE", "value": gateURL]] + cleanKeys.map { ["key": $0, "value": "[secret \($0)]"] }
+            let vals = [["key": "HUSHPORTER_GATE", "value": gateURL]] + cleanKeys.map { ["key": $0, "value": handleFor($0)] }
             let obj: [String: Any] = ["name": "Hushporter Stand-in", "values": vals]
             guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else { return nil }
             return ("hoppscotch-env.json", String(decoding: data, as: UTF8.self) + "\n")
         case "hurl":
-            let lines = ["HUSHPORTER_GATE=\(gateURL)"] + cleanKeys.map { "\($0)=[secret \($0)]" }
+            let lines = ["# Fetch live sti1_ handles from \(gateURL)/.well-known/stand-in", "HUSHPORTER_GATE=\(gateURL)"] + cleanKeys.map { "\($0)=\(handleFor($0))" }
             return ("hushporter.vars", lines.joined(separator: "\n") + "\n")
         case "dotenvx":
-            let lines = ["HUSHPORTER_GATE=\(gateURL)"] + cleanKeys.map { "\($0)=[secret \($0)]" }
+            let lines = ["# Fetch live sti1_ handles from \(gateURL)/.well-known/stand-in", "HUSHPORTER_GATE=\(gateURL)"] + cleanKeys.map { "\($0)=\(handleFor($0))" }
             return (".env.standin", lines.joined(separator: "\n") + "\n")
         default:
             return nil

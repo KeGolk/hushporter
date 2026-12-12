@@ -15,4 +15,31 @@ public enum VaultMove {
         if let why = deliver(items) { restore(items); return .failed(why) }
         return .moved(items.count)
     }
+
+    /// RT-03 crash-safe two-phase handover: stage all items into the successor's shadow store BEFORE deleting a single
+    /// old item; only after stage verification succeeds are old items deleted and the staged store committed.
+    /// If the process crashes during staging, 100% of original items remain intact.
+    public static func sendTwoPhase(
+        confirm: () -> Bool,
+        read: () -> [String: Data],
+        stage: ([String: Data]) -> String?,
+        delete: (String) -> Void,
+        commit: () -> String?,
+        cleanupStage: () -> Void,
+        restore: ([String: Data]) -> Void
+    ) -> Outcome {
+        guard confirm() else { return .cancelled }
+        let items = read()
+        if let why = stage(items) {
+            cleanupStage()
+            return .failed(why)
+        }
+        for a in items.keys { delete(a) }
+        if let why = commit() {
+            restore(items)
+            cleanupStage()
+            return .failed(why)
+        }
+        return .moved(items.count)
+    }
 }

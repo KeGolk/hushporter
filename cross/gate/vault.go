@@ -42,29 +42,43 @@ func DefaultVault() string {
 	}
 }
 
-// summary says, in plain words, what a policy lets each key do (including minting,
-// query/header sites, approval, body_handles, custodian, limits, relay, and receipts),
-// for the user to confirm before it goes into the vault (`CRIT-02`).
+// summary says, in plain words, what a Stand-in policy lets each key do
+// (top-level custodian, relay, audience, receipts, plus per-key sites, minting,
+// approval, always_ask, body_handles, actions, paths, deny_paths, withhold_fields,
+// limits, exp), for the user to confirm before it goes into the vault (`CRIT-02`).
 func summary(raw []byte) (string, []string, error) {
 	var p struct {
-		Relay    json.RawMessage `json:"relay"`
-		Receipts struct {
+		Audience  string          `json:"audience"`
+		PublicURL string          `json:"public_url"`
+		Relay     json.RawMessage `json:"relay"`
+		Custodian json.RawMessage `json:"custodian"`
+		Receipts  struct {
 			Path string `json:"path"`
 		} `json:"receipts"`
 		Keys []struct {
-			Name        string          `json:"name"`
-			Locations   []string        `json:"locations"`
-			Approval    string          `json:"approval"`
-			BodyHandles string          `json:"body_handles"`
-			Custodian   json.RawMessage `json:"custodian"`
-			Limits      json.RawMessage `json:"limits"`
-			Site        struct {
-				Header string `json:"header"`
-				Query  string `json:"query"`
-				Format string `json:"format"`
-				Mint   struct {
-					Type     string `json:"type"`
+			Name           string          `json:"name"`
+			Locations      []string        `json:"locations"`
+			Approval       string          `json:"approval"`
+			AlwaysAsk      bool            `json:"always_ask"`
+			BodyHandles    string          `json:"body_handles"`
+			Actions        []string        `json:"actions"`
+			Paths          []string        `json:"paths"`
+			DenyPaths      []string        `json:"deny_paths"`
+			WithholdFields []string        `json:"withhold_fields"`
+			Exp            string          `json:"exp"`
+			Limits         json.RawMessage `json:"limits"`
+			Site           struct {
+				Header   string          `json:"header"`
+				Template string          `json:"template"`
+				Query    string          `json:"query"`
+				SigV4    json.RawMessage `json:"sigv4"`
+				Basic    json.RawMessage `json:"basic"`
+				Mint     struct {
+					Kind     string `json:"kind"`
 					TokenURL string `json:"token_url"`
+					ClientID string `json:"client_id"`
+					Audience string `json:"audience"`
+					Subject  string `json:"subject"`
 				} `json:"mint"`
 			} `json:"site"`
 		} `json:"keys"`
@@ -74,8 +88,17 @@ func summary(raw []byte) (string, []string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("Put this policy in a new vault?\n\n")
-	if len(strings.TrimSpace(string(p.Relay))) > 0 && string(p.Relay) != "null" {
-		fmt.Fprintf(&b, "relay: %s\n", strings.TrimSpace(string(p.Relay)))
+	if p.Audience != "" {
+		fmt.Fprintf(&b, "audience: %s\n", p.Audience)
+	}
+	if p.PublicURL != "" {
+		fmt.Fprintf(&b, "public_url: %s\n", p.PublicURL)
+	}
+	if s := strings.TrimSpace(string(p.Relay)); s != "" && s != "null" && s != "false" {
+		fmt.Fprintf(&b, "relay: %s\n", s)
+	}
+	if s := strings.TrimSpace(string(p.Custodian)); s != "" && s != "null" {
+		fmt.Fprintf(&b, "custodian: %s\n", s)
 	}
 	if p.Receipts.Path != "" {
 		fmt.Fprintf(&b, "receipts.path: %s\n", p.Receipts.Path)
@@ -86,25 +109,46 @@ func summary(raw []byte) (string, []string, error) {
 		sort.Strings(locs)
 		fmt.Fprintf(&b, "%s may be sent to: %s\n", k.Name, strings.Join(locs, ", "))
 		if k.Site.Header != "" {
-			fmt.Fprintf(&b, "  site.header: %s\n", k.Site.Header)
+			fmt.Fprintf(&b, "  site.header: %s (template=%s)\n", k.Site.Header, k.Site.Template)
 		}
 		if k.Site.Query != "" {
 			fmt.Fprintf(&b, "  site.query: %s\n", k.Site.Query)
 		}
-		if k.Site.Mint.TokenURL != "" || k.Site.Mint.Type != "" {
-			fmt.Fprintf(&b, "  site.mint: type=%s token_url=%s\n", k.Site.Mint.Type, k.Site.Mint.TokenURL)
+		if s := strings.TrimSpace(string(k.Site.SigV4)); s != "" && s != "null" {
+			fmt.Fprintf(&b, "  site.sigv4: %s\n", s)
+		}
+		if s := strings.TrimSpace(string(k.Site.Basic)); s != "" && s != "null" {
+			fmt.Fprintf(&b, "  site.basic: %s\n", s)
+		}
+		if k.Site.Mint.TokenURL != "" || k.Site.Mint.Kind != "" {
+			fmt.Fprintf(&b, "  site.mint: kind=%s token_url=%s client_id=%s\n", k.Site.Mint.Kind, k.Site.Mint.TokenURL, k.Site.Mint.ClientID)
 		}
 		if k.Approval != "" {
 			fmt.Fprintf(&b, "  approval: %s\n", k.Approval)
 		}
+		if k.AlwaysAsk {
+			fmt.Fprintf(&b, "  always_ask: true\n")
+		}
 		if k.BodyHandles != "" {
 			fmt.Fprintf(&b, "  body_handles: %s\n", k.BodyHandles)
 		}
-		if len(strings.TrimSpace(string(k.Custodian))) > 0 && string(k.Custodian) != "null" {
-			fmt.Fprintf(&b, "  custodian: %s\n", strings.TrimSpace(string(k.Custodian)))
+		if len(k.Actions) > 0 {
+			fmt.Fprintf(&b, "  actions: %s\n", strings.Join(k.Actions, ", "))
 		}
-		if len(strings.TrimSpace(string(k.Limits))) > 0 && string(k.Limits) != "null" {
-			fmt.Fprintf(&b, "  limits: %s\n", strings.TrimSpace(string(k.Limits)))
+		if len(k.Paths) > 0 {
+			fmt.Fprintf(&b, "  paths: %s\n", strings.Join(k.Paths, ", "))
+		}
+		if len(k.DenyPaths) > 0 {
+			fmt.Fprintf(&b, "  deny_paths: %s\n", strings.Join(k.DenyPaths, ", "))
+		}
+		if len(k.WithholdFields) > 0 {
+			fmt.Fprintf(&b, "  withhold_fields: %s\n", strings.Join(k.WithholdFields, ", "))
+		}
+		if k.Exp != "" {
+			fmt.Fprintf(&b, "  exp: %s\n", k.Exp)
+		}
+		if s := strings.TrimSpace(string(k.Limits)); s != "" && s != "null" {
+			fmt.Fprintf(&b, "  limits: %s\n", s)
 		}
 		names = append(names, k.Name)
 	}

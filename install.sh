@@ -57,16 +57,47 @@ stagemod() {
   cp -R "$here/browser/chrome" "$stage/browser/chrome"
 }
 put() {
-  SUDO_ASKPASS="$1" DISPLAY="${DISPLAY:-:0}" sudo -A sh -c "install -d -o root -g wheel -m 755 '$dest' \
-    && rm -rf '$mod' && cp -R '$stage/mod' '$mod' && chown -R root:wheel '$mod' && chmod -R go-w,a+rX '$mod' \
-    && rm -rf '$dest/browser' && cp -R '$stage/browser' '$dest/browser' && chown -R root:wheel '$dest/browser' && chmod -R go-w,a+rX '$dest/browser' \
-    && install -o root -g wheel -m 755 '$1' '$dest/hushporter' \
-    && install -o root -g wheel -m 755 '$stage/gate/hushporter-gate' '$dest/hushporter-gate' \
-    && install -o root -g wheel -m 755 '$stage/mcp/hushporter-mcp' '$dest/hushporter-mcp' \
-    && install -o root -g wheel -m 755 '$stage/import/hushporter-import-helper' '$dest/hushporter-import-helper' \
-    && install -o root -g wheel -m 644 '$here/native/Resources/zxcvbn.js' '$dest/zxcvbn.js' \
-    && install -o root -g wheel -m 644 '$here/native/Resources/zxcvbn-LICENSE.txt' '$dest/zxcvbn-LICENSE.txt' \
-    && { [ ! -f '$stage/SHA256SUMS' ] || install -o root -g wheel -m 644 '$stage/SHA256SUMS' '$dest/SHA256SUMS'; }"
+  bin_path="$1"
+  expected_bin_sha=$(shasum -a 256 "$bin_path" | cut -d' ' -f1)
+  expected_sums_sha=""
+  if [ -f "$stage/SHA256SUMS" ]; then
+    expected_sums_sha=$(shasum -a 256 "$stage/SHA256SUMS" | cut -d' ' -f1)
+  fi
+  # RT-03: copy into a root-owned 0700 temp dir inside sudo and verify SHA256SUMS + binary digest
+  # before touching $dest, closing the post-handover / pre-sudo staging TOCTOU window.
+  SUDO_ASKPASS="$bin_path" DISPLAY="${DISPLAY:-:0}" sudo -A sh -c "
+    set -eu
+    rstage=\$(mktemp -d /var/root/hp-stage.XXXXXX 2>/dev/null || mktemp -d /tmp/hp-root-stage.XXXXXX)
+    trap 'rm -rf \"\$rstage\"' EXIT
+    chmod 700 \"\$rstage\"
+    chown root:wheel \"\$rstage\"
+    cp '$bin_path' \"\$rstage/hushporter\"
+    got_bin=\$(shasum -a 256 \"\$rstage/hushporter\" | cut -d' ' -f1)
+    [ \"\$got_bin\" = '$expected_bin_sha' ] || { echo 'install.sh: staged hushporter changed before sudo; aborting' >&2; exit 1; }
+    cp '$stage/gate/hushporter-gate' \"\$rstage/hushporter-gate\"
+    cp '$stage/mcp/hushporter-mcp' \"\$rstage/hushporter-mcp\"
+    cp '$stage/import/hushporter-import-helper' \"\$rstage/hushporter-import-helper\"
+    cp '$here/native/Resources/zxcvbn.js' \"\$rstage/zxcvbn.js\"
+    cp '$here/native/Resources/zxcvbn-LICENSE.txt' \"\$rstage/zxcvbn-LICENSE.txt\"
+    cp -R '$stage/mod' \"\$rstage/mod\"
+    cp -R '$stage/browser' \"\$rstage/browser\"
+    if [ -n '$expected_sums_sha' ]; then
+      cp '$stage/SHA256SUMS' \"\$rstage/SHA256SUMS\"
+      got_sums=\$(shasum -a 256 \"\$rstage/SHA256SUMS\" | cut -d' ' -f1)
+      [ \"\$got_sums\" = '$expected_sums_sha' ] || { echo 'install.sh: SHA256SUMS changed before sudo; aborting' >&2; exit 1; }
+      (cd \"\$rstage\" && shasum -a 256 -c SHA256SUMS >/dev/null) || { echo 'install.sh: staged file tampered before sudo; aborting' >&2; exit 1; }
+    fi
+    install -d -o root -g wheel -m 755 '$dest'
+    rm -rf '$mod' && cp -R \"\$rstage/mod\" '$mod' && chown -R root:wheel '$mod' && chmod -R go-w,a+rX '$mod'
+    rm -rf '$dest/browser' && cp -R \"\$rstage/browser\" '$dest/browser' && chown -R root:wheel '$dest/browser' && chmod -R go-w,a+rX '$dest/browser'
+    install -o root -g wheel -m 755 \"\$rstage/hushporter\" '$dest/hushporter'
+    install -o root -g wheel -m 755 \"\$rstage/hushporter-gate\" '$dest/hushporter-gate'
+    install -o root -g wheel -m 755 \"\$rstage/hushporter-mcp\" '$dest/hushporter-mcp'
+    install -o root -g wheel -m 755 \"\$rstage/hushporter-import-helper\" '$dest/hushporter-import-helper'
+    install -o root -g wheel -m 644 \"\$rstage/zxcvbn.js\" '$dest/zxcvbn.js'
+    install -o root -g wheel -m 644 \"\$rstage/zxcvbn-LICENSE.txt\" '$dest/zxcvbn-LICENSE.txt'
+    [ ! -f \"\$rstage/SHA256SUMS\" ] || install -o root -g wheel -m 644 \"\$rstage/SHA256SUMS\" '$dest/SHA256SUMS'
+  "
 }
 
 # M20: SHA256SUMS next to the install, one line per installed file, sorted by path, so a copy of this install can be

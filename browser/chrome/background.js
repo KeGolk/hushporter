@@ -28,9 +28,12 @@ function matches(pageURL, site) {
 function fillPage(wantOrigin, username, password, otp) {
   if (location.protocol !== "https:" || !wantOrigin || location.origin.toLowerCase() !== wantOrigin) return [];
   const isActuallyVisible = el => {
-    if (!el || el.offsetParent === null || el.disabled || el.readOnly) return false;
-    const cs = getComputedStyle(el);
-    if (cs.visibility !== "visible" || cs.display === "none" || parseFloat(cs.opacity) < 0.2) return false;
+    if (!el || el.disabled || el.readOnly) return false;
+    // Walk ancestor chain: fixes position:fixed modals (where offsetParent is null) AND catches ancestor opacity:0 / hidden wrappers.
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+      const cs = getComputedStyle(cur);
+      if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse" || parseFloat(cs.opacity) < 0.2) return false;
+    }
     const r = el.getBoundingClientRect();
     if (r.width < 16 || r.height < 12) return false;
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
@@ -39,15 +42,27 @@ function fillPage(wantOrigin, username, password, otp) {
     if (!stack.length || (stack[0] !== el && !el.contains(stack[0]) && !stack[0].contains(el))) return false;
     return true;
   };
+  const isSameOriginURL = raw => {
+    if (!raw) return true;
+    try {
+      // Resolve against document.baseURI so an injected <base href="https://evil.com/"> cannot hijack relative actions.
+      const target = new URL(raw, document.baseURI || location.href);
+      return target.protocol === "https:" && target.origin.toLowerCase() === wantOrigin;
+    } catch { return false; }
+  };
   const formSameOrigin = el => {
     const form = el.form;
     if (!form) return true;
-    const rawAction = form.getAttribute("action");
-    if (!rawAction) return true;
-    try {
-      const target = new URL(rawAction, location.href);
-      return target.protocol === "https:" && target.origin.toLowerCase() === wantOrigin;
-    } catch { return false; }
+    if (!isSameOriginURL(form.getAttribute("action"))) return false;
+    // Check submit controls with formaction overrides inside the form or bound to it via form="id".
+    const submitters = [...form.querySelectorAll("[formaction]")];
+    if (form.id) {
+      for (const ext of document.querySelectorAll(`[formaction][form="${CSS.escape(form.id)}"]`)) submitters.push(ext);
+    }
+    for (const s of submitters) {
+      if (!isSameOriginURL(s.getAttribute("formaction"))) return false;
+    }
+    return true;
   };
   const set = (el, v) => {
     const proto = Object.getPrototypeOf(el);

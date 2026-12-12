@@ -592,13 +592,16 @@ public final class Gate: @unchecked Sendable {
     public static let heldCode = "approval-held"
     static func held(_ name: String) -> Decision { .refuse(status: 0, reason: name, code: heldCode) }
 
-    /// Step 6's plain path: no dot segment in any spelling (`.`, `..`, `..;`), no `%2e`, `%2f`, `%5c` or `%25` in any
-    /// case, no `//`.
+    /// Step 6's plain path: no dot segment in any spelling (`.`, `..`, `..;`), no `;`, no `%2e`, `%2f`, `%5c`, `%3b` or
+    /// `%25` in any case, no `//`.
     static func plainPath(_ target: String) -> Bool {
         let path = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
         let l = path.lowercased()
-        if ["%2e", "%2f", "%5c", "%25"].contains(where: { l.contains($0) }) || l.contains("//") { return false }
-        return !path.split(separator: "/", omittingEmptySubsequences: false).contains { $0 == "." || $0 == ".." || $0.hasPrefix("..;") }
+        if ["%2e", "%2f", "%5c", "%3b", "%25"].contains(where: { l.contains($0) }) || l.contains("//") || l.contains("\\") { return false }
+        return !path.split(separator: "/", omittingEmptySubsequences: false).contains { seg in
+            let base = seg.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first ?? seg
+            return base == "." || base == ".."
+        }
     }
 
     /// Stand-in 5.2 and 7.4 step 3 and 5 for handles in the target: none in the path, one handle in headers and target
@@ -685,6 +688,9 @@ public final class Gate: @unchecked Sendable {
         if rewritesPath(r.headers) { return "\(g.name): path is not plain (a header rewrites the path upstream)" }
         let pathOnly = String(r.path.split(separator: "?", maxSplits: 1).first ?? "")
         if !g.operations.isEmpty, !isPlainPath(pathOnly) || hasControl(r.path) {
+            return "\(g.name): path is not plain (dot segment, encoded dot or slash, //, ; or a control character)"
+        }
+        if !g.denyPaths.isEmpty, !Gate.plainPath(r.path) || hasControl(r.path) {
             return "\(g.name): path is not plain (dot segment, encoded dot or slash, //, ; or a control character)"
         }
         // Many frameworks take the real method from a header or a `_method` field, which would walk past a method
@@ -822,7 +828,8 @@ public final class Gate: @unchecked Sendable {
         if String(data: body, encoding: .utf8) == nil { return true }
         if headers.contains(where: { let n = $0.0.lowercased(); return n.contains("method") && n != "access-control-request-method" }) { return true }
         let query = path.split(separator: "?", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
-        let cleanBody = body.filter { $0 != 0 }
+        let hasNul = body.contains(0)
+        let cleanBody = hasNul ? body.filter { $0 != 0 } : body
         let bodyText = String(decoding: cleanBody, as: UTF8.self)
         // Multipart field names a server may decode to _method: RFC 2231 forms (name*=, name*0=) are never read
         // here, so they count as an override; a quoted name is checked like a form field.
@@ -831,8 +838,11 @@ public final class Gate: @unchecked Sendable {
             if b.range(of: #"content-disposition:[^\r\n]*\bname\*"#, options: .regularExpression) != nil { return true }
             if b.range(of: #"\bname\s*=\s*"[\s.\[_+]*method""#, options: .regularExpression) != nil { return true }
         }
-        // Parse JSON bodies (original and NUL-stripped) to catch all JSON Unicode escapes (\u006d, etc.).
-        for candidate in [body, cleanBody] where !candidate.isEmpty {
+        // Parse JSON bodies (strip optional UTF-8 BOM; only parse cleanBody separately when NUL bytes were present)
+        // to catch JSON Unicode escapes (\u006d, etc.) without double-parsing clean multi-MB payloads.
+        let candidates: [Data] = hasNul ? [body, cleanBody] : [body]
+        for rawCandidate in candidates where !rawCandidate.isEmpty {
+            let candidate: Data = rawCandidate.starts(with: [0xEF, 0xBB, 0xBF]) ? Data(rawCandidate.dropFirst(3)) : rawCandidate
             let trimmed = String(decoding: candidate, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
                 if let parsed = try? JSONSerialization.jsonObject(with: candidate, options: []), jsonHasMethodKey(parsed) {
@@ -910,29 +920,49 @@ public final class Gate: @unchecked Sendable {
         guard lower("authorization").count == 1 else {
             return .refuse(status: 403, reason: "\(g.name): send one Authorization", code: "site-shape")
         }
+        let others = r.headers.filter { $0.0.lowercased() != "authorization" }.reduce(0) { $0 + Encoded.handles($1.1).count } + Gate.found(in: r.path).count
+        guard others == 0 else {
+            return .refuse(status: 403, reason: "more than one placeholder", code: "one-handle")
+        }
         guard lower("x-amz-security-token").isEmpty else {
             return .refuse(status: 403, reason: "\(g.name): a session token is not taken", code: "site-shape")
         }
         if lower("x-amz-content-sha256").contains(where: { $0.1.lowercased().hasPrefix("streaming-") }) {
             return .refuse(status: 415, reason: "\(g.name): a chunk-signed body cannot be signed again", code: "encoded-body")
         }
+        if r.headers.contains(where: { h in
+            let n = Gate.fieldText(h.0)
+            return (n.hasPrefix("x-amz-") || n == "content-type" || n == "content-md5") && h.1.utf8.contains { $0 != 0x09 && ($0 < 0x20 || $0 > 0x7E) }
+        }) { return .refuse(status: 403, reason: "\(g.name): a header the swap point signs holds printable ASCII only", code: "site-shape") }
         if let s = g.sigv4Site, (p.region != s.region || p.service != s.service) {
             return .refuse(status: 403, reason: "\(g.name): this key signs for \(s.region) \(s.service)", code: "site-shape")
         }
-        if r.path.contains("X-Amz-Signature") || r.path.lowercased().contains("x-amz-signature") {
+        guard Gate.plainPath(r.path) else {
+            return .refuse(status: 403, reason: "a SigV4 request's path must be plain", code: "path-not-plain")
+        }
+        let own: Set = ["x-amz-algorithm", "x-amz-credential", "x-amz-date", "x-amz-expires", "x-amz-signedheaders", "x-amz-signature", "x-amz-security-token"]
+        if let q = r.path.split(separator: "?", maxSplits: 1).dropFirst().first,
+           q.split(separator: "&").contains(where: { own.contains((SigV4.decode(String($0.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)[0])) ?? "").lowercased()) }) {
             return .refuse(status: 403, reason: "presigned URLs are not supported", code: "site-shape")
         }
         if let refused = admit(g, r, host: host, links: links, now: now) { return refused }
         let drop: Set<String> = ["authorization", "proxy-authorization", "x-amz-content-sha256", "x-amz-security-token", "range", "if-range"]
         var h: [String: String] = [:]
+        var seenAmz = Set<String>()
         for (k, v) in r.headers where !drop.contains(k.lowercased()) && !k.lowercased().hasPrefix("sti-") && !(links != nil && k.lowercased() == "dpop") {
+            let lk = k.lowercased()
+            if lk.hasPrefix("x-amz-") {
+                if !seenAmz.insert(lk).inserted {
+                    return .refuse(status: 403, reason: "\(g.name): duplicate \(lk) header", code: "site-shape")
+                }
+            }
             h[k] = v
         }
         // Never trust caller-supplied X-Amz-Content-SHA256: recompute from the actual request body.
         if p.service == "s3" || !lower("x-amz-content-sha256").isEmpty {
             h["X-Amz-Content-SHA256"] = SigV4.sha256(r.body)
         }
-        var signedNames = p.signed
+        var signedNames = Array(Set(p.signed.map { $0.lowercased() })).sorted()
         if h["X-Amz-Content-SHA256"] != nil && !signedNames.contains("x-amz-content-sha256") {
             signedNames.append("x-amz-content-sha256")
             signedNames.sort()

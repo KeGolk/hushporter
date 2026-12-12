@@ -12,12 +12,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"hushporter-cross/bundle"
@@ -231,8 +234,8 @@ func Merge(localRev int, local []bundle.Item, remoteRev int, remote []bundle.Ite
 	for _, rem := range remote {
 		loc, exists := byName[rem.Name]
 		if !exists {
-			// CRIT-05: quarantine ANY new automatic (or unset default) non-deleted key, even with empty hosts.
-			if !rem.Deleted && (rem.Mode == "automatic" || rem.Mode == "") {
+			// CRIT-05 / RT-04: quarantine ANY new automatic/none/unset non-deleted key, even with empty hosts.
+			if !rem.Deleted && modeRank(rem.Mode) <= 1 {
 				safe := rem
 				safe.Mode = "ask"
 				byName[rem.Name] = safe
@@ -250,21 +253,23 @@ func Merge(localRev int, local []bundle.Item, remoteRev int, remote []bundle.Ite
 
 		// Determine newer value using RFC3339 timestamp then lexicographic DeviceID tie-break
 		if isNewer(rem, loc) {
-			if widensRule(loc, rem) {
-				// Take newer secret/tombstone value while keeping narrower local rule pending approval
-				merged := rem
-				merged.Hosts = append([]string(nil), loc.Hosts...)
-				merged.Mode = loc.Mode
-				byName[rem.Name] = merged
+			if rem.Deleted && !loc.Deleted {
 				pending = append(pending, PendingRuleApproval{
 					Key:    rem.Name,
-					Reason: "peer rule widens hosts or changes mode to automatic",
+					Reason: "peer deleted existing key; held until approved",
+					Remote: rem,
+				})
+			} else if widensRule(loc, rem) {
+				// RT-04: hold entire widening remote item (keep local value, mode, and hosts untouched until approved).
+				pending = append(pending, PendingRuleApproval{
+					Key:    rem.Name,
+					Reason: "peer rule widens hosts or lowers approval mode; held until approved",
 					Remote: rem,
 				})
 			} else {
 				byName[rem.Name] = rem
+				updated++
 			}
-			updated++
 		}
 	}
 
@@ -288,23 +293,36 @@ func Merge(localRev int, local []bundle.Item, remoteRev int, remote []bundle.Ite
 func isNewer(a, b bundle.Item) bool {
 	ta, errA := time.Parse(time.RFC3339Nano, a.UpdatedAt)
 	tb, errB := time.Parse(time.RFC3339Nano, b.UpdatedAt)
-	if errA == nil && errB == nil {
+	switch {
+	case errA == nil && errB == nil:
 		if !ta.Equal(tb) {
 			return ta.After(tb)
 		}
-	} else if a.UpdatedAt != b.UpdatedAt {
-		return a.UpdatedAt > b.UpdatedAt
+		return a.DeviceID > b.DeviceID
+	case errA == nil && errB != nil:
+		return true
+	default:
+		// RT-04: malformed non-RFC3339 remote timestamp must never beat a valid local timestamp.
+		return false
 	}
-	return a.DeviceID > b.DeviceID
+}
+
+func modeRank(mode string) int {
+	switch strings.ToLower(mode) {
+	case "ask", "each":
+		return 3
+	case "writes":
+		return 2
+	default:
+		return 1 // automatic, none, ""
+	}
 }
 
 func widensRule(loc, rem bundle.Item) bool {
 	if rem.Deleted {
 		return false
 	}
-	locAuto := loc.Mode == "automatic"
-	remAuto := rem.Mode == "automatic" || rem.Mode == ""
-	if !locAuto && remAuto {
+	if modeRank(rem.Mode) < modeRank(loc.Mode) {
 		return true
 	}
 	if len(loc.Hosts) > 0 && len(rem.Hosts) == 0 {
@@ -325,21 +343,72 @@ func widensRule(loc, rem bundle.Item) bool {
 func isolatedGit(dir string, args ...string) *exec.Cmd {
 	base := []string{
 		"-C", dir,
-		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false",
+		"-c", "core.sshCommand=false",
+		"-c", "core.editor=true",
+		"-c", "core.pager=cat",
+		"-c", "credential.helper=",
+		"-c", "http.proxy=",
+		"-c", "http.sslCAInfo=",
+		"-c", "protocol.allow=never",
+		"-c", "protocol.https.allow=always",
 		"-c", "protocol.ext.allow=never",
 		"-c", "protocol.file.allow=never",
 		"-c", "http.sslVerify=true",
+		"-c", "user.name=hushporter",
+		"-c", "user.email=hushporter@local",
 	}
 	cmd := exec.Command("git", append(base, args...)...)
-	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}
-	for _, k := range []string{"PATH", "HOME", "USER", "SYSTEMROOT", "WINDIR", "USERPROFILE", "SSH_AUTH_SOCK"} {
+	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0"}
+	for _, k := range []string{"PATH", "HOME", "USER", "SYSTEMROOT", "WINDIR", "USERPROFILE"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}
 	}
 	cmd.Env = env
 	return cmd
+}
+
+func isPublicSyncIP(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return false
+	}
+	ip = ip.Unmap()
+	if ip.Zone() != "" || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	cgnat := netip.MustParsePrefix("100.64.0.0/10")
+	return !cgnat.Contains(ip)
+}
+
+func safeSyncHTTPClient() *http.Client {
+	dialer := &net.Dialer{
+		Timeout: 15 * time.Second,
+		Control: func(_ string, address string, _ syscall.RawConn) error {
+			h, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return errors.New("sync HTTPS refused: invalid address")
+			}
+			ip, err := netip.ParseAddr(h)
+			if err != nil || !isPublicSyncIP(ip) {
+				return errors.New("sync HTTPS refused: non-public address")
+			}
+			return nil
+		},
+	}
+	tr := &http.Transport{
+		DialContext: dialer.DialContext,
+		Proxy:       nil,
+	}
+	return &http.Client{
+		Timeout:   20 * time.Second,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("sync HTTPS redirects are not followed")
+		},
+	}
 }
 
 // Push writes sealed bytes to file://, git://, or https:// sync target.
@@ -379,7 +448,7 @@ func Push(target string, blob []byte, bearerToken string) error {
 		if bearerToken != "" {
 			req.Header.Set("Authorization", "Bearer "+bearerToken)
 		}
-		resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+		resp, err := safeSyncHTTPClient().Do(req)
 		if err != nil {
 			return err
 		}
@@ -425,7 +494,7 @@ func Pull(target string, bearerToken string) ([]byte, error) {
 		if bearerToken != "" {
 			req.Header.Set("Authorization", "Bearer "+bearerToken)
 		}
-		resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+		resp, err := safeSyncHTTPClient().Do(req)
 		if err != nil {
 			return nil, err
 		}

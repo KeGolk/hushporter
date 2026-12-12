@@ -48,10 +48,15 @@ func gpgCandidates() []string {
 	if env := os.Getenv("HUSHPORTER_PINENTRY"); env != "" {
 		return []string{env}
 	}
-	for _, root := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)")} {
-		if root == "" {
-			continue
-		}
+	// Resolve Program Files via Windows Known Folders rather than spoofable environment variables.
+	var roots []string
+	if pf, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0); err == nil && pf != "" {
+		roots = append(roots, pf)
+	}
+	if pf86, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFilesX86, 0); err == nil && pf86 != "" {
+		roots = append(roots, pf86)
+	}
+	for _, root := range roots {
 		out = append(out,
 			filepath.Join(root, "GnuPG", "bin", "pinentry-w32.exe"),
 			filepath.Join(root, "GnuPG", "bin", "pinentry.exe"),
@@ -173,8 +178,8 @@ func startAssuan(bin, title string) (*exec.Cmd, io.WriteCloser, *bufio.Reader, e
 			cleanEnv = append(cleanEnv, k+"="+v)
 		}
 	}
-	if sr := os.Getenv("SYSTEMROOT"); sr != "" {
-		cleanEnv = append(cleanEnv, "PATH="+filepath.Join(sr, "System32"))
+	if sysDir, err := windows.GetSystemDirectory(); err == nil && sysDir != "" {
+		cleanEnv = append(cleanEnv, "PATH="+sysDir)
 	}
 	cmd.Env = cleanEnv
 	in, err := cmd.StdinPipe()

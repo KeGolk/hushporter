@@ -83,7 +83,9 @@ public enum FullPass {
             return .asks("not a rule a pass covers")
         case "pg-temp-role":
             guard existing, let r = before else { return .covered }
-            if rest.first == "off" || rest.first == "clear" { return r.gate?.pgTempRole != nil ? .widen("removing temporary Postgres role") : .covered }
+            guard let target = rest.first else { return .asks("not a rule a pass covers") }
+            if target == "off" || target == "clear" { return r.gate?.pgTempRole != nil ? .widen("removing temporary Postgres role") : .covered }
+            if let old = r.gate?.pgTempRole, old != target { return .widen("changing temporary Postgres role to \(target)") }
             return .covered
         default: break
         }

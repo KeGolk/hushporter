@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -118,6 +119,21 @@ func (c *Claims) AllowsFeature(featureID string) bool {
 }
 
 func DefaultLicenseFile() string {
-	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".local", "share", "hushporter", "license.token")
+	switch runtime.GOOS {
+	case "windows":
+		if d := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(d) {
+			return filepath.Join(d, "Hushporter", "license.token")
+		}
+		h, _ := os.UserHomeDir()
+		return filepath.Join(h, "AppData", "Local", "Hushporter", "license.token")
+	case "darwin":
+		h, _ := os.UserHomeDir()
+		return filepath.Join(h, "Library", "Application Support", "Hushporter-Cross", "license.token")
+	default:
+		if d := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(d) {
+			return filepath.Join(d, "hushporter", "license.token")
+		}
+		h, _ := os.UserHomeDir()
+		return filepath.Join(h, ".local", "share", "hushporter", "license.token")
+	}
 }

@@ -47,17 +47,22 @@ func Check(p string) bool {
 	if len(trusted) == 0 {
 		return false
 	}
-	cur := filepath.Clean(resolved)
-	for {
-		if !isNTFSAdminOnly(cur, trusted) {
-			return false
+	// Check both the original path (pre-symlink) and resolved target ancestry.
+	for _, start := range []string{filepath.Clean(p), filepath.Clean(resolved)} {
+		cur := start
+		for {
+			parent := filepath.Dir(cur)
+			isRoot := parent == cur
+			if !isNTFSAdminOnly(cur, trusted, isRoot) {
+				return false
+			}
+			if isRoot {
+				break
+			}
+			cur = parent
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return true
-		}
-		cur = parent
 	}
+	return true
 }
 
 func trustedAdminSIDs() []*windows.SID {
@@ -89,7 +94,7 @@ func isTrustedSID(sid *windows.SID, trusted []*windows.SID) bool {
 	return false
 }
 
-func isNTFSAdminOnly(path string, trusted []*windows.SID) bool {
+func isNTFSAdminOnly(path string, trusted []*windows.SID, isVolumeRoot bool) bool {
 	sd, err := windows.GetNamedSecurityInfo(
 		path,
 		windows.SE_FILE_OBJECT,
@@ -107,9 +112,10 @@ func isNTFSAdminOnly(path string, trusted []*windows.SID) bool {
 		return false
 	}
 	// Any permission that lets a non-admin modify, replace, delete, or change ACLs.
+	// Stock Windows volume roots (C:\) grant Users/Authenticated Users FILE_APPEND_DATA (Create Folders)
+	// without allowing deletion/replacement of existing admin-owned subdirectories like C:\Program Files.
 	const fileDeleteChild uint32 = 0x00000040 // FILE_DELETE_CHILD (winnt.h)
-	const writeMask uint32 = windows.FILE_WRITE_DATA |
-		windows.FILE_APPEND_DATA |
+	writeMask := uint32(windows.FILE_WRITE_DATA |
 		windows.FILE_WRITE_EA |
 		windows.FILE_WRITE_ATTRIBUTES |
 		fileDeleteChild |
@@ -117,7 +123,10 @@ func isNTFSAdminOnly(path string, trusted []*windows.SID) bool {
 		windows.WRITE_DAC |
 		windows.WRITE_OWNER |
 		windows.GENERIC_WRITE |
-		windows.GENERIC_ALL
+		windows.GENERIC_ALL)
+	if !isVolumeRoot {
+		writeMask |= windows.FILE_APPEND_DATA
+	}
 
 	const accessAllowedAceType = 0
 	const inheritOnlyAce = 0x08

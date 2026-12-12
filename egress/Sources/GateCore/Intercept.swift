@@ -15,21 +15,33 @@ public final class Authority: @unchecked Sendable {
     public init() throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("hushporter-ca-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let caKey = dir.appendingPathComponent("ca.key")
         try Authority.openssl(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
-                               "-subj", "/CN=Hushporter gate (ephemeral)", "-keyout", dir.appendingPathComponent("ca.key").path,
+                               "-subj", "/CN=Hushporter gate (ephemeral)", "-keyout", caKey.path,
                                "-out", caPEM.path, "-addext", "basicConstraints=critical,CA:TRUE",
                                "-addext", "keyUsage=critical,keyCertSign"])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: caKey.path)
     }
 
     deinit { try? FileManager.default.removeItem(at: dir) }
     public func cleanup() { try? FileManager.default.removeItem(at: dir) }
 
-    static func openssl(_ args: [String]) throws {
+    static func openssl(_ args: [String], stdinData: Data? = nil) throws {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
         p.arguments = args
-        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
-        try p.run(); p.waitUntilExit()
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        if let stdinData {
+            let pipe = Pipe()
+            p.standardInput = pipe
+            try p.run()
+            try? pipe.fileHandleForWriting.write(contentsOf: stdinData)
+            try? pipe.fileHandleForWriting.close()
+        } else {
+            p.standardInput = FileHandle.nullDevice
+            try p.run()
+        }
+        p.waitUntilExit()
         guard p.terminationStatus == 0 else { throw GateError.badIntake("openssl \(args.first ?? "") failed") }
     }
 
@@ -37,18 +49,22 @@ public final class Authority: @unchecked Sendable {
     public func identity(for host: String) throws -> SecIdentity {
         if let id = lock.withLock({ identities[host] }) { return id }
         let base = dir.appendingPathComponent(host)
+        defer { for e in ["key", "csr", "crt", "p12", "ext"] { try? FileManager.default.removeItem(at: base.appendingPathExtension(e)) } }
         let ext = base.appendingPathExtension("ext")
         try "subjectAltName=DNS:\(host)\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n".write(to: ext, atomically: true, encoding: .utf8)
         // RSA leaf: SecPKCS12Import(memory only) throws in _SecKeyCheck on LibreSSL's EC PKCS#12 output.
         try Authority.openssl(["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=\(host)",
                                "-keyout", base.appendingPathExtension("key").path, "-out", base.appendingPathExtension("csr").path])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: base.appendingPathExtension("key").path)
         try Authority.openssl(["x509", "-req", "-in", base.appendingPathExtension("csr").path, "-CA", caPEM.path,
                                "-CAkey", dir.appendingPathComponent("ca.key").path, "-CAcreateserial", "-days", "2",
                                "-extfile", ext.path, "-out", base.appendingPathExtension("crt").path])
         let pass = UUID().uuidString
+        // Pass passphrase via stdin pipe (never argv, which `ps` / KERN_PROCARGS2 exposes to same-UID processes).
         try Authority.openssl(["pkcs12", "-export", "-inkey", base.appendingPathExtension("key").path, "-in", base.appendingPathExtension("crt").path,
-                               "-out", base.appendingPathExtension("p12").path, "-passout", "pass:\(pass)",
-                               "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1"])
+                               "-out", base.appendingPathExtension("p12").path, "-passout", "stdin",
+                               "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1"],
+                              stdinData: Data((pass + "\n").utf8))
         let data = try Data(contentsOf: base.appendingPathExtension("p12"))
         var items: CFArray?
         let opts: [String: Any] = [kSecImportExportPassphrase as String: pass, kSecImportToMemoryOnly as String: true]
@@ -57,7 +73,6 @@ public final class Authority: @unchecked Sendable {
             throw GateError.badIntake("leaf import failed for \(host)")
         }
         let identity = id as! SecIdentity
-        for e in ["key", "csr", "crt", "p12", "ext"] { try? FileManager.default.removeItem(at: base.appendingPathExtension(e)) }
         lock.withLock { identities[host] = identity }
         return identity
     }

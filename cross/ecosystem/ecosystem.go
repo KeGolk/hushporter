@@ -129,14 +129,18 @@ func WireConfig(toolID string, port int, keys []string) (string, string, error) 
 		port = 8899
 	}
 	gateURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+	handleFor := func(k string) string {
+		return fmt.Sprintf("<STI_HANDLE_%s_FROM_%s/.well-known/stand-in>", k, gateURL)
+	}
 	switch strings.ToLower(toolID) {
 	case "direnv":
 		var b strings.Builder
+		fmt.Fprintf(&b, "# Fetch live sti1_ handles from %s/.well-known/stand-in\n", gateURL)
 		fmt.Fprintf(&b, "export HUSHPORTER_GATE=%q\n", gateURL)
 		for _, k := range keys {
 			n := SanitizeKeyName(k)
 			if n != "" {
-				fmt.Fprintf(&b, "export %s=\"[secret %s]\"\n", n, n)
+				fmt.Fprintf(&b, "export %s=%q\n", n, handleFor(n))
 			}
 		}
 		return ".envrc", b.String(), nil
@@ -159,35 +163,37 @@ func WireConfig(toolID string, port int, keys []string) (string, string, error) 
 		}
 		return fname, string(raw) + "\n", nil
 	case "litellm":
-		yaml := fmt.Sprintf("model_list:\n  - model_name: openai-gpt\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: %s/api.openai.com/v1\n      api_key: \"[secret OPENAI_API_KEY]\"\n  - model_name: anthropic-claude\n    litellm_params:\n      model: anthropic/claude-sonnet\n      api_base: %s/api.anthropic.com\n      api_key: \"[secret ANTHROPIC_API_KEY]\"\n", gateURL, gateURL)
+		yaml := fmt.Sprintf("# Fetch live sti1_ handles from %s/.well-known/stand-in\nmodel_list:\n  - model_name: openai-gpt\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: %s/api.openai.com/v1\n      api_key: %q\n  - model_name: anthropic-claude\n    litellm_params:\n      model: anthropic/claude-sonnet\n      api_base: %s/api.anthropic.com\n      api_key: %q\n", gateURL, gateURL, handleFor("OPENAI_API_KEY"), gateURL, handleFor("ANTHROPIC_API_KEY"))
 		return "litellm_config.yaml", yaml, nil
 	case "hoppscotch":
 		vals := []map[string]string{{"key": "HUSHPORTER_GATE", "value": gateURL}}
 		for _, k := range keys {
 			n := SanitizeKeyName(k)
 			if n != "" {
-				vals = append(vals, map[string]string{"key": n, "value": fmt.Sprintf("[secret %s]", n)})
+				vals = append(vals, map[string]string{"key": n, "value": handleFor(n)})
 			}
 		}
 		raw, _ := json.MarshalIndent(map[string]any{"name": "Hushporter Stand-in", "values": vals}, "", "  ")
 		return "hoppscotch-env.json", string(raw) + "\n", nil
 	case "hurl":
 		var b strings.Builder
+		fmt.Fprintf(&b, "# Fetch live sti1_ handles from %s/.well-known/stand-in\n", gateURL)
 		fmt.Fprintf(&b, "HUSHPORTER_GATE=%s\n", gateURL)
 		for _, k := range keys {
 			n := SanitizeKeyName(k)
 			if n != "" {
-				fmt.Fprintf(&b, "%s=[secret %s]\n", n, n)
+				fmt.Fprintf(&b, "%s=%s\n", n, handleFor(n))
 			}
 		}
 		return "hushporter.vars", b.String(), nil
 	case "dotenvx":
 		var b strings.Builder
+		fmt.Fprintf(&b, "# Fetch live sti1_ handles from %s/.well-known/stand-in\n", gateURL)
 		fmt.Fprintf(&b, "HUSHPORTER_GATE=%s\n", gateURL)
 		for _, k := range keys {
 			n := SanitizeKeyName(k)
 			if n != "" {
-				fmt.Fprintf(&b, "%s=[secret %s]\n", n, n)
+				fmt.Fprintf(&b, "%s=%s\n", n, handleFor(n))
 			}
 		}
 		return ".env.standin", b.String(), nil

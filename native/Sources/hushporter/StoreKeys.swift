@@ -31,8 +31,16 @@ final class KeychainStoreKeys: StoreKeySource {
     }
 
     func counter() -> UInt64 {
-        guard let d = Keychain.read(Self.counterAccount), let s = String(data: d, encoding: .utf8) else { return 0 }
-        return UInt64(s) ?? 0
+        switch Keychain.stored(Self.counterAccount) {
+        case .value(let d):
+            guard let s = String(data: d, encoding: .utf8), let v = UInt64(s) else { return 0 }
+            return v
+        case .missing:
+            return 0
+        case .refused:
+            // Fail closed: return max so rollback detection cannot treat an unreadable counter as 0.
+            return UInt64.max
+        }
     }
 
     func setCounter(_ n: UInt64) throws { try Keychain.update(Self.counterAccount, Data(String(n).utf8), label: "hushporter: store counter") }

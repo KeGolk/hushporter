@@ -82,6 +82,18 @@ enum BrowserCommand {
             }
         }
         try? FileManager.default.createDirectory(at: Audit.dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // RT-02: refuse to blindly unlink an active browser.sock owned by another running Hushporter host.
+        if let existing = SSHAgentCommand.connectUnix(socketPath) {
+            var activePeer: pid_t = 0
+            var plen = socklen_t(MemoryLayout<pid_t>.size)
+            let alive = getsockopt(existing, SOL_LOCAL, LOCAL_PEERPID, &activePeer, &plen) == 0 && activePeer != getpid() &&
+                BrowserTrust.peerAllowed(chain: Proc.ancestors(of: activePeer, limit: 8), host: hostPath, isBrowser: isBrowser)
+            close(existing)
+            if alive {
+                Audit.log(.init(kind: "run", key: "browser", outcome: "denied", reason: "browser host refused to replace live socket held by pid \(activePeer)"))
+                exit(77)
+            }
+        }
         unlink(socketPath)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         // CRIT-07: chmod 0600 before listen so no race window exposes browser.sock.
@@ -133,16 +145,17 @@ enum BrowserCommand {
         guard let login, let host = LoginFill.host(of: login.site) else {
             fail("\(name) is not a website login; set one up: hushporter rule \(name) login https://SITE USERNAME [TOTP_KEY]", code: 65)
         }
-        var rows = [("Site", host), ("User", login.username)]
+        let originDisplay = LoginFill.origin(of: login.site).map { $0.port == 443 ? "https://\($0.host)" : "https://\($0.host):\($0.port)" } ?? "https://\(host)"
+        var rows = [("Origin", originDisplay), ("User", login.username)]
         if login.totpKey != nil { rows.append(("Code", "one-time code too")) }
         if let reason { rows.append(("Agent says", reason)) }
         var approved = false
         #if DEBUG
         approved = ProcessInfo.processInfo.environment["HUSHPORTER_FILL_TEST_APPROVE"] == "yes"
         #endif
-        guard approved || ConfirmFlow.present(symbol: "person.badge.key.fill", title: "Log in to \(host) in your browser?",
-                                              subtitle: "The extension fills it only if the front tab is on \(host). The agent never sees the password.",
-                                              rows: rows, action: "Fill with Touch ID", reason: "log in to \(host)") else {
+        guard approved || ConfirmFlow.present(symbol: "person.badge.key.fill", title: "Log in to \(originDisplay) in your browser?",
+                                              subtitle: "The extension fills it only if the front tab is on \(originDisplay). The agent never sees the password.",
+                                              rows: rows, action: "Fill with Touch ID", reason: "log in to \(originDisplay)") else {
             Audit.log(.init(kind: "run", key: name, outcome: "denied", reason: "fill \(host)"))
             fail("cancelled", code: 77)
         }

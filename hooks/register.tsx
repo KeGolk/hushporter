@@ -80,7 +80,8 @@ const SECRETS_DIR = /\.secrets\b|(?:^|[\s/~'"=:])\.s[a-z?*[\]{},]{0,8}[?*[{]/i
 // Two uses stay allowed, with nothing else riding along: `hushporter import FILE...` (how the files reach the vault)
 // and `source FILE && program args` (the values reach the program's environment, not the output), unless the program
 // is one that prints its environment.
-const IMPORT = /^\s*(?:\S*\/)?hushporter\s+import(?:\s+[^\s;&|<>$`()\\'"]+)+\s*$/
+// RT-07: match ONLY the root-owned installed binary (`BIN`) or bare `hushporter`, never an arbitrary `/tmp/hushporter` fake binary!
+const IMPORT = /^\s*(?:\/usr\/local\/libexec\/hushporter\/hushporter|hushporter)\s+import(?:\s+[^\s;&|<>$`()\\'"]+)+\s*$/
 const SOURCE = /^\s*(?:source|\.)\s+[^\s;&|<>$`()\\'"*?[{]+\s*&&\s*([^;&|<>`$()\\]+)$/
 
 // I1: password manager exports. Their folder under Hushporter's Application Support, in any case and however the
@@ -409,13 +410,17 @@ function dequotedLeakOf(command: string): string | undefined {
       if ((sub === 'find-generic-password' || sub === 'find-internet-password') && rest.some(w => /^-[A-Za-z]*[wg]/.test(w))) return 'prints keychain secrets'
       if (sub === 'dump-keychain' && rest.some(w => /^-[A-Za-z]*d/.test(w))) return 'prints keychain secrets'
       if (sub === 'export') return 'prints keychain secrets'
-      if (/^(?:(?:find|delete|add)-(?:generic|internet)-password|dump-keychain|export|import|set-generic-password-partition-list)$/.test(sub) && /hushporter|askpass-vault/.test(joined)) {
+      if (/^(?:(?:find|delete|add)-(?:generic|internet)-password|dump-keychain|export|import|set-generic-password-partition-list)$/.test(sub) && /hushporter|askpass-vault/i.test(words.join(' '))) {
         return 'touches the vault directly'
       }
     }
     if (progLower === 'rclone') {
       const reconstructed = words.slice(p).join(' ')
       for (const [re, why] of LEAKS) if (re.test(reconstructed)) return why
+      for (const m of reconstructed.matchAll(RCLONE_WRITES)) {
+        const after = reconstructed.slice((m.index ?? 0) + m[0].length)
+        if (!rcloneWriteOnlyToNull(m[1], after)) return 'prints the rclone remote it writes, token included (add `>/dev/null` to it)'
+      }
     }
     for (const rawW of words) {
       const val = rawW.includes('=') && !rawW.startsWith('/') ? rawW.slice(rawW.indexOf('=') + 1) : rawW
@@ -423,8 +428,8 @@ function dequotedLeakOf(command: string): string | undefined {
       if (isSSHKeyPath(val) && !['ssh', 'scp', 'sftp', 'ssh-add', 'ls', 'stat', 'chmod'].includes(progLower)) {
         return 'prints or copies a private SSH key'
       }
-      // Interpreter inline code (python3 -c ".../.ssh/id_ed25519...", node -e "...")
-      if (/^(?:python\d*|node|perl|ruby|sh|bash|zsh|osascript|swift)$/.test(progLower) && /\.ssh\/(?!known_hosts(?:\.old)?\b|config\b|authorized_keys\b)[^\s'"`\\]+(?<!\.pub)/i.test(rawW)) {
+      // Interpreter inline code (python3.11 -c ".../.ssh/id_ed25519...", node -e "...")
+      if (/^(?:python\d*(?:\.\d+)*|node|perl|ruby|sh|bash|zsh|osascript|swift)$/.test(progLower) && /\.ssh\/(?!known_hosts(?:\.old)?\b|config\b|authorized_keys\b)[^\s'"`\\]+(?<!\.pub)/i.test(rawW)) {
         return 'prints or copies a private SSH key'
       }
     }
@@ -485,11 +490,20 @@ export function pastedKeys(text: string): { value: string; name: string | null }
  *  load a newer mod than the helper installed (found 2026-10-28: a 0.4.29 mod called `scrub` on a 0.4.24 helper, which
  *  has no such command, and every tool broke). Each newer call checks this first. */
 let helperVersion: Promise<number[]> | undefined
-export function resetHelperVersion() { helperVersion = undefined; honey.at = 0 }
+let helperVersionFailedAt = 0
+export function resetHelperVersion() { helperVersion = undefined; helperVersionFailedAt = 0; honey.at = 0 }
 export async function helperAtLeast($: EngineInterface, want: string): Promise<boolean> {
-  helperVersion ??= $.process.run([BIN, '--version'], { timeoutMs: 5000 })
-    .then(r => (r.exitCode === 0 ? (/(\d+)\.(\d+)\.(\d+)/.exec(r.stdout)?.slice(1).map(Number) ?? []) : []))
-    .catch(() => [])
+  // RT-07: never permanently negative-cache a transient helper timeout/error (which would disable scrubbing for the session).
+  if (!helperVersion || (helperVersionFailedAt > 0 && Date.now() - helperVersionFailedAt >= 10_000)) {
+    helperVersionFailedAt = 0
+    helperVersion = $.process.run([BIN, '--version'], { timeoutMs: 5000 })
+      .then(r => {
+        const parsed = r.exitCode === 0 ? (/(\d+)\.(\d+)\.(\d+)/.exec(r.stdout)?.slice(1).map(Number) ?? []) : []
+        if (parsed.length !== 3) helperVersionFailedAt = Date.now()
+        return parsed
+      })
+      .catch(() => { helperVersionFailedAt = Date.now(); return [] })
+  }
   const have = await helperVersion
   const need = want.split('.').map(Number)
   if (have.length !== 3) return false
@@ -827,7 +841,16 @@ export const register: Register = on => {
           const sec = files.paths.find(p => isSecretsPath(p) && !isRcloneConfPath(p))
           if (sec) return { deny: `hushporter: refused, this command reaches a plain-text secrets file (${sec}). Move it into the vault and use \`${BIN} run NAME -- program\`.` }
         }
-        const sshKey = files.paths.find(p => isSSHKeyPath(p))
+        // Preserve safe metadata/SSH-client operations (matching dequotedLeakOf:423) while blocking arbitrary readers.
+        const sshAllowedProgs = new Set(['ssh', 'scp', 'sftp', 'ssh-add', 'ls', 'stat', 'chmod'])
+        const allSSHExempt = shellWords(e.command.replace(/\\\n/g, ''), '~').every(seg => {
+          const words = seg.map(w => (w === undefined ? '' : unescapeGlob(w)))
+          let idx = 0
+          while (idx < words.length && BEFORE_PROGRAM.test(words[idx] ?? '')) idx++
+          const base = ((words[idx] ?? '').split('/').pop() ?? '').toLowerCase()
+          return base === '' || sshAllowedProgs.has(base)
+        })
+        const sshKey = allSSHExempt ? undefined : files.paths.find(p => isSSHKeyPath(p))
         if (sshKey) return { deny: `hushporter: refused, this command reaches a private SSH key (${sshKey}). Sign through \`${BIN} ssh-agent\` instead.` }
         const exp = exportNameIn(e.command) ?? (await exportIn($, files.paths, true))
         if (exp) return { deny: `hushporter: refused, this command touches a password manager export (${exp}); reading it would put every password in it into the transcript. Import it instead: \`${BIN} import FILE\`.` }
@@ -874,7 +897,7 @@ export const register: Register = on => {
       // I1: password manager exports, by name for every file tool and by their first 4 KB for Read.
       // A Grep pattern is the text searched for, not a path; a Glob pattern is a path.
       const named = [r.file_path, r.path, r.notebook_path, tool === 'Glob' ? r.pattern : undefined].filter((p): p is string => typeof p === 'string')
-      const exp = await exportIn($, named, tool === 'Read')
+      const exp = await exportIn($, named, tool === 'Read' || tool === 'Grep')
       if (exp) return { deny: `hushporter: refused, ${exp}; reading it would put every password in it into the transcript. Import it instead: \`${BIN} import FILE\`.` }
       const held = await vaultValuesIn($, newText(r))
       if (held) return { deny: `hushporter: refused, this edit would write the value of ${held} into ${String(r.file_path ?? r.notebook_path ?? 'the file')}. Read the key by name at run time instead (\`${BIN} run NAME -- program\`).` }

@@ -50,7 +50,7 @@ struct EcosystemSyncLicenseTests {
         ]
         let merged = VaultSync.merge(localRevision: 2, local: items, remoteRevision: 3, remote: wideningRemote)
         #expect(merged.pendingApprovals.count == 1)
-        #expect(merged.merged[0].value == "val-newer")
+        #expect(merged.merged[0].value == "val-99")
         #expect(merged.merged[0].mode == "ask")
         #expect(merged.merged[0].hosts == ["api.acme.example"])
     }

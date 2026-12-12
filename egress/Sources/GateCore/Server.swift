@@ -127,11 +127,18 @@ public final class Server: @unchecked Sendable {
         for g in gate.grants.values where g.processor != nil {
             minters[g.name] = Minter(grant: g) { [weak self] r in
                 var r = r
+                var checkAddr = true
                 #if DEBUG
                 // The conformance harness sends token requests to its upstream too: https://H/P goes to {upstream}/H/P.
                 if let t = self?.testUpstream, let u = r.url, let h = u.host,
-                   let to = URL(string: t.replacingOccurrences(of: "{host}", with: h) + u.path(percentEncoded: true) + (u.query(percentEncoded: true).map { "?" + $0 } ?? "")) { r.url = to }
+                   let to = URL(string: t.replacingOccurrences(of: "{host}", with: h) + u.path(percentEncoded: true) + (u.query(percentEncoded: true).map { "?" + $0 } ?? "")) {
+                    r.url = to
+                    checkAddr = false
+                }
                 #endif
+                if checkAddr, let h = r.url?.host, let normal = HostName.normalize(h), let why = AddressGuard.refusal(host: normal) {
+                    throw GateError.badIntake("mint SSRF refused: \(why)")
+                }
                 let (d, resp) = try await Server.minterSession.data(for: r)
                 return ((resp as? HTTPURLResponse)?.statusCode ?? 0, d)
             }
@@ -212,12 +219,16 @@ public final class Server: @unchecked Sendable {
     func read(_ c: NWConnection, _ box: Received, fixedHost: String? = nil) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, done, err in
             if let data { box.data.append(data) }
-            // The body alone is measured, and refused from its Content-Length before any of it is read: the cap
-            // counted the head too (a body of exactly max_body was refused) and waited for 16 MiB first.
+            // The head alone is bounded to maxHead even after \r\n\r\n arrives, and the body alone is measured and
+            // refused from its Content-Length before reading it whole.
+            if let headLen = HTTP.headLength(box.data) {
+                if headLen > Server.maxHead { return reply(c, 431, "request head too large", code: "bad-request") }
+            } else if box.data.count > Server.maxHead {
+                return reply(c, 431, "request head too large", code: "bad-request")
+            }
             switch HTTP.declaredBody(box.data) {
             case .some(let n) where n > Server.maxBody:
                 return reply(c, 413, "the body is \(n) bytes; the gate takes at most \(Server.maxBody) (max_body in the manifest)", drain: true)
-            case .none where box.data.count > Server.maxHead: return reply(c, 431, "request head too large", code: "bad-request")
             default: break
             }
             if box.data.count > Server.maxHead + Server.maxBody { return reply(c, 413, "request too large") }
@@ -366,6 +377,10 @@ public final class Server: @unchecked Sendable {
                 if let code = r.code {
                     audit.write(raw.method, host, path, name, 403, "not approved: \(r.why)")
                     return refuse(c, raw, host: host, path: path, consumer: held, name: name, 403, r.why, code: code)
+                }
+                if locked {
+                    return refuse(c, raw, host: host, path: path, consumer: held, name: name, 423,
+                                  "the vault is locked on the Mac: unlock it there, then try again", code: "locked")
                 }
                 var again = req
                 again.approved = true
@@ -673,6 +688,7 @@ final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         safe.append(headerScrub.finish())
         if headerScrub.isCut {
             headerWithheld = true
+            status = 502
             let clean = "HTTP/1.1 502 Bad Gateway\r\nSTI-Notice: body-withheld\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             conn.send(content: Data(clean.utf8), completion: .idempotent)
             return
@@ -720,6 +736,12 @@ public enum HTTP {
     public struct Raw { public var method: String; public var target: String; public var headers: [(String, String)]; public var body: Data }
     public enum Parsed { case incomplete, bad(Int, String), request(Raw) }
 
+    /// Byte length of the request head (including `\r\n\r\n`), or nil if incomplete.
+    static func headLength(_ buf: Data) -> Int? {
+        guard let end = buf.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        return end.upperBound - buf.startIndex
+    }
+
     /// The body length a complete head declares (0 without Content-Length); nil while the head is incomplete. A bad
     /// value is left to `parse`, which refuses it.
     static func declaredBody(_ buf: Data) -> Int? {
@@ -752,8 +774,17 @@ public enum HTTP {
         var headers: [(String, String)] = []
         for l in lines {
             guard let i = l.firstIndex(of: ":") else { return .bad(400, "bad header") }
+            // RFC 9112 §5.1: no whitespace is allowed before ':' in a header field name.
+            let rawName = String(l[..<i])
+            guard !rawName.isEmpty,
+                  rawName.utf8.allSatisfy({ b in
+                      (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A)
+                          || "!#$%&'*+-.^_`|~".utf8.contains(b)
+                  }) else {
+                return .bad(400, "bad header name")
+            }
             // C44: a value is trimmed of spaces and tabs only, never of a no-break space.
-            headers.append((String(l[..<i]).trimmingCharacters(in: .whitespaces), String(l[l.index(after: i)...]).trimmingCharacters(in: CharacterSet(charactersIn: " \t"))))
+            headers.append((rawName, String(l[l.index(after: i)...]).trimmingCharacters(in: CharacterSet(charactersIn: " \t"))))
         }
         if headers.contains(where: { $0.0.lowercased() == "transfer-encoding" }) { return .bad(411, "chunked request bodies are not supported; send Content-Length") }
         let clHeaders = headers.filter { $0.0.lowercased() == "content-length" }

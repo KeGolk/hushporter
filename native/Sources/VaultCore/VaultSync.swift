@@ -154,8 +154,8 @@ public enum VaultSync {
 
         for rem in remote {
             guard let loc = map[rem.name] else {
-                // CRIT-05: quarantine ANY new automatic (or unset-default) non-deleted key, even with empty hosts.
-                if rem.deleted != true && (rem.mode == "automatic" || rem.mode.isEmpty) {
+                // CRIT-05 / RT-04: quarantine ANY new automatic/none/unset non-deleted key, even with empty hosts.
+                if rem.deleted != true && modeRank(rem.mode) <= 1 {
                     var safe = rem
                     safe.mode = "ask"
                     map[rem.name] = safe
@@ -167,16 +167,15 @@ public enum VaultSync {
                 continue
             }
             if isNewer(rem, than: loc) {
-                if widensRule(local: loc, remote: rem) {
-                    var merged = rem
-                    merged.hosts = loc.hosts
-                    merged.mode = loc.mode
-                    map[rem.name] = merged
-                    pending.append(PendingRuleApproval(key: rem.name, reason: "peer rule widens hosts or changes mode to automatic", remote: rem))
+                if rem.deleted == true && loc.deleted != true {
+                    pending.append(PendingRuleApproval(key: rem.name, reason: "peer deleted existing key; held until approved", remote: rem))
+                } else if widensRule(local: loc, remote: rem) {
+                    // RT-04: never silently swap secret value/note/kind when a peer widens rules; hold entire remote item.
+                    pending.append(PendingRuleApproval(key: rem.name, reason: "peer rule widens hosts or lowers approval mode; held until approved", remote: rem))
                 } else {
                     map[rem.name] = rem
+                    updated += 1
                 }
-                updated += 1
             }
         }
 
@@ -194,19 +193,34 @@ public enum VaultSync {
     }
 
     private static func isNewer(_ a: PortableBundle.Item, than b: PortableBundle.Item) -> Bool {
-        if let da = parseRFC3339(a.updatedAt), let db = parseRFC3339(b.updatedAt) {
-            if da != db { return da > db }
+        let da = parseRFC3339(a.updatedAt)
+        let db = parseRFC3339(b.updatedAt)
+        switch (da, db) {
+        case let (la?, lb?):
+            if la != lb { return la > lb }
             return a.deviceID > b.deviceID
+        case (.some, .none):
+            return true
+        case (.none, .some):
+            // RT-04: a malformed non-RFC3339 timestamp (e.g. "z") must never beat a valid local RFC3339 timestamp.
+            return false
+        case (.none, .none):
+            return false
         }
-        if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
-        return a.deviceID > b.deviceID
+    }
+
+    /// Strictness rank covering both Hushporter modes (`ask`/`automatic`) and Stand-in approval levels (`each`/`writes`/`none`).
+    private static func modeRank(_ mode: String) -> Int {
+        switch mode.lowercased() {
+        case "ask", "each": return 3
+        case "writes": return 2
+        default: return 1 // "automatic", "none", ""
+        }
     }
 
     private static func widensRule(local: PortableBundle.Item, remote: PortableBundle.Item) -> Bool {
         if remote.deleted == true { return false }
-        let locAuto = local.mode == "automatic"
-        let remAuto = remote.mode == "automatic" || remote.mode.isEmpty
-        if !locAuto && remAuto { return true }
+        if modeRank(remote.mode) < modeRank(local.mode) { return true }
         if !local.hosts.isEmpty && remote.hosts.isEmpty { return true }
         let have = Set(local.hosts.map { $0.lowercased() })
         return remote.hosts.contains { !have.contains($0.lowercased()) }

@@ -102,10 +102,13 @@ enum ApiCommand {
     static func valid(_ api: String) -> Bool { api.range(of: "^[a-z][a-z0-9-]{0,31}$", options: .regularExpression) != nil }
 
     /// Conservative segment-wise overlap check between two OpenAPI path templates (a `{param}` matches any segment).
+    /// Segments are percent-decoded before comparing so `/users/%6de` cannot evade an overlap check against `/users/me`.
     static func pathsOverlap(_ a: String, _ b: String) -> Bool {
         let norm = { (p: String) -> [String] in
-            let s = p.lowercased().split(separator: "/").map(String.init)
-            return s
+            p.split(separator: "/").map { seg in
+                let raw = String(seg)
+                return (raw.removingPercentEncoding ?? raw).lowercased()
+            }
         }
         let sa = norm(a), sb = norm(b)
         guard sa.count == sb.count else { return false }

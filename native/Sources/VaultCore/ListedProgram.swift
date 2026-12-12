@@ -186,7 +186,19 @@ public enum ListedProgram {
             let a = args[i]
             if a == "--" { break }
             if a.hasPrefix("--") {
-                var n = String(a.dropFirst(2).split(separator: "=", maxSplits: 1)[0]).lowercased().replacingOccurrences(of: "_", with: "-")
+                let rawOpt = String(a.dropFirst(2).split(separator: "=", maxSplits: 1)[0]).lowercased().replacingOccurrences(of: "_", with: "-")
+                if rawOpt == "skip-ssl" || rawOpt == "disable-ssl" || rawOpt == "skip-ssl-verify-server-cert" || rawOpt == "disable-ssl-verify-server-cert" {
+                    return "mysql \(a) disables TLS protection"
+                }
+                if rawOpt == "ssl-mode" || rawOpt.hasPrefix("ssl-mode") {
+                    let val: String = a.contains("=")
+                        ? String(a.split(separator: "=", maxSplits: 1)[1]).lowercased()
+                        : (i + 1 < args.count ? args[i + 1].lowercased() : "")
+                    if val == "disabled" || val == "preferred" {
+                        return "mysql --ssl-mode=\(val) disables mandatory TLS"
+                    }
+                }
+                var n = rawOpt
                 for p in ["loose-", "enable-", "disable-", "skip-", "maximum-"] where n.hasPrefix(p) { n = String(n.dropFirst(p.count)) }
                 if n.isEmpty { return "mysql \(a): an option it cannot be sure of" }
                 if mysqlDenied.contains(where: { $0.hasPrefix(n) || n.hasPrefix($0) }) || n.hasPrefix("plugin") || n.hasPrefix("defaults") {
@@ -337,9 +349,10 @@ public enum ListedProgram {
         // Global options may come before the command (`aws --region r configure`), and the CLI takes the command's name
         // only whole and in this case (X2).
         if args.contains("configure") { return "aws configure reads and writes credentials, so it never gets a key" }
-        // The aws CLI takes an unambiguous prefix of a long option (--prof is --profile), as argparse does.
-        for a in args where a.hasPrefix("--") && a.count > 3 {
-            let given = String(a.dropFirst(2).split(separator: "=", maxSplits: 1).first ?? "")
+        // The aws CLI takes an unambiguous prefix of a long option (--p is --profile, --e is --endpoint-url), as argparse does.
+        for a in args where a.hasPrefix("--") && a.count >= 3 {
+            let given = String(a.dropFirst(2).split(separator: "=", maxSplits: 1).first ?? "").lowercased()
+            guard !given.isEmpty else { continue }
             for o in ["profile", "endpoint-url", "ca-bundle", "no-verify-ssl"] where o.hasPrefix(given) {
                 return "aws --\(o) picks other credentials, another endpoint or another trust"
             }
@@ -370,8 +383,9 @@ public enum ListedProgram {
                         ("init.templateDir", "/var/empty"), ("gpg.ssh.defaultKeyCommand", "false"),
                         // ~/.gitconfig could name an attributes file whose filter a clone's checkout runs (G15).
                         ("core.attributesFile", "/dev/null"),
-                        // CRIT-08: repo .git/config could set http.proxy or http.sslCAInfo to hijack HTTPS credentials.
-                        ("http.proxy", ""), ("http.sslCAInfo", "")]
+                        // CRIT-08 / RT-11: repo .git/config could set http.proxy, http.sslCAInfo, or unknown transports.
+                        ("http.proxy", ""), ("http.sslCAInfo", ""),
+                        ("protocol.allow", "never"), ("protocol.https.allow", "always")]
             let pairs = spec + ours
             var e = ["GIT_CONFIG_COUNT": String(pairs.count), "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
                      // A clone checks out the remote's tree: its .gitattributes would pick a filter. The empty tree has none.

@@ -218,21 +218,10 @@ public final class Minter: @unchecked Sendable {
     }
 
     /// RS256 JWT for a GitHub App: iat 60 s in the past, exp 9 min ahead (GitHub allows 10).
+    /// Uses JSONSerialization via `rs256` (no string interpolation) and accepts both PKCS#1 and PKCS#8 RSA PEM keys.
     public static func githubJWT(appId: String, pem: String, now: Date) throws -> String {
-        let b64 = pem.components(separatedBy: .newlines).filter { !$0.hasPrefix("-----") }.joined().filter { !$0.isWhitespace }
-        guard !appId.isEmpty, let der = Data(base64Encoded: b64) else { throw GateError.badIntake("github_app: bad PEM or app id") }
-        let attrs: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeRSA, kSecAttrKeyClass as String: kSecAttrKeyClassPrivate]
-        guard let key = SecKeyCreateWithData(der as CFData, attrs as CFDictionary, nil) else {
-            throw GateError.badIntake("github_app: key must be PKCS#1 (BEGIN RSA PRIVATE KEY), as GitHub issues it")
-        }
-        let url = { (d: Data) in d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
+        guard !appId.isEmpty else { throw GateError.badIntake("github_app: bad PEM or app id") }
         let t = Int(now.timeIntervalSince1970)
-        let head = url(Data(#"{"alg":"RS256","typ":"JWT"}"#.utf8))
-        let claims = url(Data(#"{"iat":\#(t - 60),"exp":\#(t + 540),"iss":"\#(appId)"}"#.utf8))
-        let input = Data("\(head).\(claims)".utf8)
-        guard let sig = SecKeyCreateSignature(key, .rsaSignatureMessagePKCS1v15SHA256, input as CFData, nil) as Data? else {
-            throw GateError.badIntake("github_app: signing failed")
-        }
-        return "\(head).\(claims).\(url(sig))"
+        return try rs256(["iat": t - 60, "exp": t + 540, "iss": appId], pem: pem)
     }
 }

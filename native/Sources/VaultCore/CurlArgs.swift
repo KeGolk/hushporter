@@ -8,16 +8,16 @@ public enum CurlArgs {
 
     /// Options that take a value (the next argument, or the rest of a short cluster), from `curl --help all` (8.7.1).
     /// An option missing here reads as a flag, so its value is checked as a URL and asks: the safe way to be wrong.
-    static let shortValue: Set<Character> = ["E", "C", "b", "c", "d", "F", "P", "H", "m", "U", "Q", "r", "e", "X", "Y", "y", "t", "z", "T", "u", "A"]
+    static let shortValue: Set<Character> = ["E", "C", "b", "d", "F", "P", "H", "m", "U", "Q", "r", "e", "X", "Y", "y", "t", "z", "T", "u", "A"]
     static let longValue: Set<String> = [
         "alt-svc", "aws-sigv4", "cert", "cert-type", "ciphers", "connect-timeout", "continue-at",
-        "cookie", "cookie-jar", "create-file-mode", "crlfile", "curves", "data", "data-ascii", "data-binary", "data-raw",
+        "cookie", "create-file-mode", "crlfile", "curves", "data", "data-ascii", "data-binary", "data-raw",
         "data-urlencode", "delegation", "dns-interface", "dns-ipv4-addr", "dns-ipv6-addr", "egd-file",
-        "etag-compare", "etag-save", "expect100-timeout", "form", "form-string", "ftp-account", "ftp-alternative-to-user",
+        "etag-compare", "expect100-timeout", "form", "form-string", "ftp-account", "ftp-alternative-to-user",
         "ftp-method", "ftp-port", "ftp-ssl-ccc-mode", "happy-eyeballs-timeout-ms", "haproxy-clientip", "header",
         "hostpubmd5", "hostpubsha256", "hsts", "interface", "json", "keepalive-time", "key", "key-type", "krb",
         "limit-rate", "local-port", "login-options", "mail-auth", "mail-from", "mail-rcpt", "max-filesize", "max-redirs",
-        "max-time", "netrc-file", "noproxy", "oauth2-bearer", "output-dir", "parallel-max", "pass",
+        "max-time", "netrc-file", "noproxy", "oauth2-bearer", "parallel-max", "pass",
         "pinnedpubkey", "proto", "proto-default", "proto-redir", "pubkey", "quote", "random-file", "range", "rate",
         "referer", "request", "request-target", "retry", "retry-delay", "retry-max-time", "sasl-authzid", "service-name",
         "speed-limit", "speed-time", "telnet-option", "tftp-blksize", "time-cond", "tls-max", "tls13-ciphers",
@@ -25,11 +25,12 @@ public enum CurlArgs {
         "variable",
     ]
     /// Send the request through another host or socket, read options from a file, drop or override TLS trust, follow
-    /// redirects, run several requests, or write headers/body/output to an unscrubbed file (`CRIT-08`).
-    static let shortRisky: Set<Character> = ["x", "K", "k", ":", "L", "o", "D", "w"]
+    /// redirects, run several requests, or write headers/body/cookies/output to an unscrubbed file (`CRIT-08`, `RT-11`).
+    static let shortRisky: Set<Character> = ["x", "K", "k", ":", "L", "o", "O", "J", "c", "D", "w"]
     static let longRisky: Set<String> = [
         "proxy", "preproxy", "config", "connect-to", "resolve", "insecure", "proxy-insecure", "location", "location-trusted",
-        "cacert", "capath", "output", "dump-header", "write-out",
+        "cacert", "capath", "output", "output-dir", "remote-name", "remote-name-all", "remote-header-name",
+        "cookie-jar", "etag-save", "dump-header", "write-out",
         "doh-url", "doh-insecure", "unix-socket", "abstract-unix-socket", "next", "dns-servers", "ipfs-gateway", "engine",
         "trace", "trace-ascii", "libcurl", "stderr",
     ]
