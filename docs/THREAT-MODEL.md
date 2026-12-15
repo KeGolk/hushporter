@@ -87,6 +87,23 @@ Residuals after 1.0.1 (2026-12-15):
 - Windows typed-code approval: CredUI uses the secure desktop only with the EnableSecureCredentialPrompting policy
   on; without it, UI Automation from the same user could read the code. Turn that policy on. Windows Hello is not
   used yet.
+- Memory: a value shown in the window sits in locked pages that are zeroed when it is hidden, but every Swift
+  `String` it passes through (the keychain read, the text drawn on screen, the copy for pasting) is copied and freed
+  by the runtime, which never zeroes. A memory dump of the running app can still find recent values. Core dumps
+  are off.
+- Other agents: Codex CLI, Cursor and Gemini CLI are guarded through their own pre-tool hooks, which each agent
+  documents as a guardrail, not a boundary. Codex and Gemini let a call through when a hook errors or times out
+  (the Cursor entries fail closed), Codex runs a new hook only after the user trusts it in `/hooks`, and Cursor
+  output is not scrubbed (Cursor has no output rewrite). Not ported from the Claude mod: glob, `cd` and variable
+  resolution of the files a command reaches, and the helper version check. Claude Desktop, VS Code, Windsurf and
+  Zed have no hook: give them keys only through the MCP tools.
+- MCP: `hushporter-mcp` checks that the gate port is served by the installed gate before it fetches the manifest,
+  but a process of the same user could take the port between the check and the fetch. The manifest's free-text
+  notes reach the model as text.
+- `hushporter run` scrub: a partial line that could start an encoded value is held until it is whole or 250 ms
+  pass with no output. That costs latency, not coverage.
+- Linux and Windows verify HPLIC2 licences and the revocation list, but keep no watermark yet: an older token, or a
+  clock turned back, is not refused there.
 
 Rows 3, 4, 5 and 6 are why output scrubbing alone can never be the answer: once a program the agent controls holds
 the value, the agent can get it out. Scrubbing stays as a second layer, not the guarantee.

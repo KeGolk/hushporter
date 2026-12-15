@@ -61,6 +61,22 @@ Security:
   Gpg4win pinentry or CredUI) instead of a message box; `doctor` reports what hardening really did.
 - Windows: Hushporter no longer stops with a crash when it hardens its process before opening the vault. 1.0.0
   looked `WerSetFlags` up in `wer.dll` instead of `kernel32.dll`, so unlock, `doctor` and the gate failed there.
+- `hushporter run` holds back a value written as base64 or hex and wrapped across lines until it is whole, and
+  releases a quiet partial line after 250 ms when it cannot start one. Finished lines still go out at once.
+- `hushporter-mcp` uses the gate port only when it is served by the installed, root-owned gate, offers an api tool
+  only for a file Hushporter vouches for (`hushporter api verify`), and stops the whole process group of a
+  cancelled call.
+- `hushporter integrations import` parses the file only inside the sandboxed import helper.
+- The Claude Code hook accepts the import exception only for the installed helper path, and when the helper's
+  version check fails it withholds tool results instead of passing them.
+- A value shown in the window is kept in locked memory and zeroed when it is hidden, after 30 seconds, on lock,
+  sleep and quit; typed text in a value field shows for 30 seconds at most. Core dumps are off.
+- Licences: HPLIC2 tokens carry a key id and a domain-separated signature, a revocation list ships in the binary,
+  and a per-Mac watermark refuses an older token and a clock turned back. HPLIC1 licences still work. Linux and
+  Windows verify HPLIC2 the same way (one shared test token checks both). A licence is never passed in argv.
+- Codex CLI, Cursor and Gemini CLI get Hushporter's command and file checks through their own hooks
+  (`hushporter agents connect`); Codex and Gemini tool output comes back scrubbed. `agents status` and `doctor`
+  name the installed agents Hushporter does not guard.
 - Takes Stand-in 1.0.1 under `protocol/`.
 
 Changed behaviour:
@@ -78,6 +94,11 @@ Changed behaviour:
   yourself.
 - The gate passes response header names as the server wrote them, adds `User-Agent: hushporter-gate` when a request
   has none, and opens a new connection for each request.
+- API files imported with 1.0.0 are not offered to MCP until you run `hushporter api import` for them again, so
+  Hushporter can vouch for their contents.
+- `hushporter agents connect` adds the Codex, Cursor and Gemini hooks only when the installed helper answers them:
+  install 1.0.1 first, then connect.
+- `hushporter doctor` lists the agents and exits 1 when an installed agent is not guarded.
 - Streamed answers through the gate can arrive a little later, because the scrub holds back enough bytes to see an
   encoded value whole.
 
