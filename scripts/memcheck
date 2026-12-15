@@ -33,7 +33,7 @@ for _ in $(seq 50); do [ -s "$W/state/manifest.json" ] && break; /bin/sleep 0.1;
 [ -s "$W/state/manifest.json" ] || { echo "FAIL: gate did not start"; cat "$W/gate.out"; exit 1; }
 
 mkfifo "$W/in"
-HUSHPORTER_GATE_STATE="$W/state" mcp/.build/debug/hushporter-mcp < "$W/in" > "$W/mcp.out" 2>&1 & MCP=$!
+HUSHPORTER_GATE_STATE="$W/state" HUSHPORTER_TEST_GATE_BIN="$PWD/egress/.build/debug/hushporter-gate" mcp/.build/debug/hushporter-mcp < "$W/in" > "$W/mcp.out" 2>&1 & MCP=$!
 exec 3> "$W/in"
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' >&3
 for i in 2 3 4 5 6; do

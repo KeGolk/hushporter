@@ -21,6 +21,15 @@ var manifest = ProcessInfo.processInfo.environment["HUSHPORTER_GATE_STATE"].map 
 // RT-12 (3): the port in the manifest must be served by the installed gate. Only the debug conformance harness skips it.
 var trustPort: @Sendable (Int) -> Bool = { GateListener.isInstalledGate(port: $0) }
 #if DEBUG
+// The leak and memory checks run a debug gate: HUSHPORTER_TEST_GATE_BIN names that binary's exact path, and the port
+// must still be served by it and nothing else. Debug builds only; a release build always wants the installed gate.
+if let bin = ProcessInfo.processInfo.environment["HUSHPORTER_TEST_GATE_BIN"] {
+    let want = URL(fileURLWithPath: bin).resolvingSymlinksInPath().path
+    trustPort = { port in
+        let pids = GateListener.listeners(port: port)
+        return !pids.isEmpty && pids.allSatisfy { GateListener.executablePath($0) == want }
+    }
+}
 // Stand-in conformance (protocol/conformance/mcp.mjs -- hushporter-mcp --config PATH), debug builds only: the HTTP
 // harness (egress standin-harness) is started with the same config and this server is pointed at it.
 if let i = CommandLine.arguments.firstIndex(of: "--config"), i + 1 < CommandLine.arguments.count {
