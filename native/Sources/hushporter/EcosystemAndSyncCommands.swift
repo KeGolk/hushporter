@@ -111,7 +111,10 @@ enum ExportBundleCommand {
                 note: rule.note, updatedAt: ts, deviceID: dev
             ))
         }
-        guard let blob = try? PortableBundle.seal(passphrase: Data(pw.utf8), deviceID: dev, items: items, cxf: cxf),
+        var pass = Data(pw.utf8)
+        let sealed = try? PortableBundle.seal(passphrase: pass, deviceID: dev, items: items, cxf: cxf)
+        LockedSecret.zero(&pass)
+        guard let blob = sealed,
               FileManager.default.createFile(atPath: bundlePath, contents: blob, attributes: [.posixPermissions: 0o600]) else {
             fail("cannot write encrypted bundle to \(bundlePath)", code: 74)
         }
