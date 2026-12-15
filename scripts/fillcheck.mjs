@@ -13,7 +13,7 @@ import { createServer as createHttp } from "node:http";
 import { readFileSync } from "node:fs";
 import { connect, createServer as createUnix } from "node:net";
 import { spawnSync, spawn } from "node:child_process";
-import { writeFileSync, existsSync } from "node:fs";
+import { writeFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import vm from "node:vm";
@@ -219,5 +219,6 @@ ok(f6.code === 0 && (await inputs(again))[1] === values.password && Object.value
    `after the person approves pairing again it fills (exit ${f6.code})`);
 
 await ctx.close(); https.close(); http.close();
+rmSync(loginFile, { force: true });   // the only file holding the test password; the runner removes the folder too
 console.log(fail ? "FILLCHECK FAIL" : "FILLCHECK PASS");
 process.exit(fail);
