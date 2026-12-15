@@ -16,7 +16,64 @@ public struct PassAsker: Sendable {
     public var pid: pid_t
     public var chain: [String]
     public var path: String?
-    public init(pid: pid_t, chain: [String], path: String? = nil) { self.pid = pid; self.chain = chain; self.path = path }
+    /// RT-11 (5): the peer and its ancestors, nearest first, each named by pid, kernel start time and real path. Empty
+    /// when the kernel could not be read.
+    public var lineage: [PassProcess]
+    public init(pid: pid_t, chain: [String], path: String? = nil, lineage: [PassProcess] = []) {
+        self.pid = pid; self.chain = chain; self.path = path; self.lineage = lineage
+    }
+}
+
+/// One process as the kernel names it: a pid can be reused, a (pid, start time, real path) triple cannot.
+public struct PassProcess: Codable, Equatable, Sendable {
+    public var pid: pid_t
+    public var start: UInt64
+    public var path: String
+    public init(pid: pid_t, start: UInt64, path: String) { self.pid = pid; self.start = start; self.path = path }
+}
+
+/// RT-11 (5): the program a pass was started for. A key, SSH or unlock use is covered only when it comes from that
+/// program's own process tree; a use from anything else gets its panel and is audited.
+public enum PassOwner: Equatable, Sendable {
+    /// The agent above the shells (as a full pass finds it), or for a person in a terminal the shell they typed in.
+    case process(PassProcess)
+    /// The kernel could not name the asker at start: only the very same pid, itself unnamed, matches. A named asker
+    /// (every real one) never does, so this fails closed.
+    case pidOnly(pid_t)
+
+    /// Hushporter's own build is never the owner: every `hushporter pass start` and `run` is a fresh one.
+    static func isOwn(_ path: String, own: String?) -> Bool {
+        path == own || (path as NSString).lastPathComponent == "hushporter"
+    }
+
+    /// Who a pass started from `asker` belongs to.
+    public static func of(_ asker: PassAsker, own: String?) -> PassOwner {
+        let others = asker.lineage.filter { !isOwn($0.path, own: own) }
+        guard let nearest = others.first else { return .pidOnly(asker.pid) }
+        for p in others {
+            let name = (p.path as NSString).lastPathComponent
+            if p.pid <= 1 || FullPass.tooWideNames.contains(name) || FullPass.tooWideApps.contains(where: p.path.contains) { break }
+            if FullPass.shells.contains(p.path) { continue }
+            return .process(p)
+        }
+        // A person in a terminal: no agent above the shell, so the pass belongs to the shell they typed in.
+        return .process(nearest)
+    }
+
+    /// The asker is the owner or runs under it.
+    public func holds(_ asker: PassAsker) -> Bool {
+        switch self {
+        case .process(let p): return asker.lineage.contains(p)
+        case .pidOnly(let pid): return asker.lineage.isEmpty && asker.pid == pid
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .process(let p): return "\((p.path as NSString).lastPathComponent) (pid \(p.pid))"
+        case .pidOnly(let pid): return "pid \(pid)"
+        }
+    }
 }
 
 /// The use pass holder's logic (docs/specs/pass-design.md, build steps 1 and 2). The menu bar app runs one, in its
@@ -43,6 +100,10 @@ public final class PassDesk: @unchecked Sendable {
         public var clearMark: @Sendable () -> Void
         public var now: @Sendable () -> Date
         public var audit: @Sendable (Audit.Entry) -> Void
+        /// RT-11 (5): a pid's lineage from the kernel (an SSH use names the program that asked the agent).
+        public var lineage: @Sendable (pid_t) -> [PassProcess]
+        /// This build's own path, never a pass's owner.
+        public var ownPath: String?
 
         public init(unlockedUntil: @escaping @Sendable () -> Date?, openUntil: @escaping @Sendable (Date) throws -> Void,
                     lock: @escaping @Sendable () -> Void,
@@ -51,10 +112,12 @@ public final class PassDesk: @unchecked Sendable {
                     onExit: @escaping @Sendable (pid_t, @escaping @Sendable () -> Void) -> Void = { _, _ in },
                     saveMark: @escaping @Sendable (PassMark) -> Void = { _ in }, loadMark: @escaping @Sendable () -> PassMark? = { nil },
                     clearMark: @escaping @Sendable () -> Void = {},
-                    now: @escaping @Sendable () -> Date = { Date() }, audit: @escaping @Sendable (Audit.Entry) -> Void = { Audit.log($0) }) {
+                    now: @escaping @Sendable () -> Date = { Date() }, audit: @escaping @Sendable (Audit.Entry) -> Void = { Audit.log($0) },
+                    lineage: @escaping @Sendable (pid_t) -> [PassProcess] = { PassDesk.kernelLineage($0) },
+                    ownPath: String? = Proc.realPath(getpid())) {
             self.unlockedUntil = unlockedUntil; self.openUntil = openUntil; self.lock = lock; self.ask = ask
             self.after = after; self.onExit = onExit; self.saveMark = saveMark; self.loadMark = loadMark; self.clearMark = clearMark
-            self.now = now; self.audit = audit
+            self.now = now; self.audit = audit; self.lineage = lineage; self.ownPath = ownPath
         }
     }
 
@@ -119,6 +182,8 @@ public final class PassDesk: @unchecked Sendable {
     /// kernel's pid) and that card's consumer; any other gets the panel. The consumer is a label the agent chooses, so
     /// binding to it only narrows.
     private var bound: (pid: pid_t, consumer: String)?
+    /// RT-11 (5): the program the running pass was started for. Keys, SSH signs and unlocks answer only its tree.
+    private var owner: PassOwner?
     private var strikes = 0
     /// Pass step 5: the start and end notifications (PassNotice). Set once, before the holder answers anything.
     public var noticed: (@Sendable (PassNotice.Event) -> Void)?
@@ -152,7 +217,10 @@ public final class PassDesk: @unchecked Sendable {
     /// One request from the socket.
     public func handle(_ req: PassRequest, from asker: PassAsker) -> PassAnswer {
         switch req {
-        case .covered(let use): return covered(use, from: asker.pid)
+        case .covered(let use): return covered(use, from: asker)
+        case .coveredFor(let use, let pid):
+            // The SSH agent proxy (our build, checked by the socket) names the program that asked it to sign.
+            return covered(use, from: PassAsker(pid: pid, chain: [], lineage: hooks.lineage(pid)))
         case .refused(let consumer): return struck(consumer: consumer, from: asker.pid)
         case .status:
             guard let c = current else { return PassAnswer.none }
@@ -168,9 +236,24 @@ public final class PassDesk: @unchecked Sendable {
         }
     }
 
-    public func covered(_ use: UsePass.Use, from pid: pid_t) -> PassAnswer {
+    public func covered(_ use: UsePass.Use, from pid: pid_t) -> PassAnswer { covered(use, from: PassAsker(pid: pid, chain: [])) }
+
+    public func covered(_ use: UsePass.Use, from asker: PassAsker) -> PassAnswer {
+        let pid = asker.pid
         let now = hooks.now()
         guard let running = lock.withLock({ book.current }) else { return .notCovered }
+        if case .card = use {} else {
+            // RT-11 (5): a key, SSH sign or unlock is covered only for the program the pass was started for.
+            let mine = lock.withLock { () -> PassOwner? in book.current?.id == running.id ? owner : nil }
+            guard let mine, mine.holds(asker) else {
+                let others = asker.lineage.filter { !PassOwner.isOwn($0.path, own: hooks.ownPath) }
+                let who = (others.first { !FullPass.shells.contains($0.path) } ?? others.first)?.path ?? asker.path
+                hooks.audit(.init(kind: "pass", program: who, outcome: "refused",
+                                  reason: "pass use refused: the asker is not \(mine?.label ?? "the program the pass was started for") or under it",
+                                  pass: running.id))
+                return .notCovered
+            }
+        }
         if now >= running.until { end(.time); return .notCovered }
         // The pass opened the unlock window. No window, or another one (a lock and then a fresh unlock, whichever way
         // the lock came), means the vault was locked since: the pass goes with it.
@@ -231,7 +314,7 @@ public final class PassDesk: @unchecked Sendable {
             hooks.audit(.init(kind: "pass", program: who, outcome: "cancelled", reason: "start panel declined or timed out"))
             return .refused(reason: "declined")
         }
-        return begin(chosen.span, writes: chosen.writes, asker: who)
+        return begin(chosen.span, writes: chosen.writes, asker: who, owner: PassOwner.of(asker, own: hooks.ownPath))
     }
 
     /// A full pass (step 3): only when Preferences allow it, only for an agent (the first process above the shells that
@@ -247,10 +330,12 @@ public final class PassDesk: @unchecked Sendable {
         guard span.isFull else { return refuse("a full pass lasts an hour at most") }
         if full.loadJournal() != nil { return refuse("the last full pass's summary is still open; close it first") }
         let root: FullPass.RootID
+        let rootOwner: PassOwner
         switch FullPass.root(above: full.chain(asker.pid), own: full.ownPath) {
         case .agent(let p):
             guard let t = full.startTime(p.pid) else { return refuse("the agent could not be read") }
             root = .init(pid: p.pid, start: t, name: (p.path as NSString).lastPathComponent)
+            rootOwner = .process(PassProcess(pid: p.pid, start: t, path: p.path))
         case .tooWide(let name): return refuse("a full pass is for one agent; \(name) would cover more than that")
         case .none: return refuse("a full pass is for an agent; none was found above this command")
         }
@@ -270,18 +355,18 @@ public final class PassDesk: @unchecked Sendable {
             hooks.audit(.init(kind: "pass", program: who, outcome: "cancelled", reason: "full pass panel declined or timed out"))
             return .refused(reason: "declined")
         }
-        return begin(chosen, writes: true, asker: who, full: root)
+        return begin(chosen, writes: true, asker: who, full: root, owner: rootOwner)
     }
 
     /// After the person's Touch ID in the start panel.
-    func begin(_ span: UsePass.Span, writes: Bool, asker: String, full root: FullPass.RootID? = nil) -> PassAnswer {
+    func begin(_ span: UsePass.Span, writes: Bool, asker: String, full root: FullPass.RootID? = nil, owner who: PassOwner = .pidOnly(-1)) -> PassAnswer {
         let now = hooks.now()
         let prior = hooks.unlockedUntil()
         let until = PassBook.unlockUntil(starting: span, now: now, current: prior)
         let names = root == nil ? [] : full?.names() ?? []
         guard let pass = lock.withLock({ () -> UsePass? in
             guard let p = try? book.start(span, asker: asker, now: now, priorUnlock: prior, writes: writes, full: root) else { return nil }
-            bound = nil; strikes = 0
+            bound = nil; strikes = 0; owner = who
             return p
         }) else {
             return .refused(reason: "a pass is already running; end it first")
@@ -315,6 +400,17 @@ public final class PassDesk: @unchecked Sendable {
         notify()
         noticed?(.started(pass))
         return .started(pass: pass.id, until: Int(pass.until.timeIntervalSince1970))
+    }
+
+    /// A pid and its ancestors, nearest first, each with its kernel start time. A process whose start time cannot be
+    /// read ends the lineage there: nothing above an unnamed process is trusted to be its ancestor.
+    public static func kernelLineage(_ pid: pid_t) -> [PassProcess] {
+        var out: [PassProcess] = []
+        for p in Proc.ancestors(of: pid, limit: 12) {
+            guard let t = Proc.startTime(p.pid), Proc.realPath(p.pid) == p.path else { break }
+            out.append(PassProcess(pid: p.pid, start: t, path: p.path))
+        }
+        return out
     }
 
     static func writesWord(_ p: UsePass) -> String { p.writesUntil == p.until ? "all of it" : "the first hour" }
