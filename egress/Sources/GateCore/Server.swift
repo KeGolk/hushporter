@@ -58,6 +58,9 @@ public final class Server: @unchecked Sendable {
     public var authority: Authority?
     /// S9: a 401 or 403 for a key also goes to the shared audit, where the menu bar app shows it. Test runs turn it off.
     public var reportRejections = true
+    /// RT-09: how upstream names are resolved (once per request) and where a checked address is dialed. Seams for tests.
+    var resolve: Pinned.Resolver = AddressGuard.resolve
+    var dial: Pinned.Dialer = Pinned.literal
     /// Pass step 2: told the consumer of every refusal, after its receipt (the broker counts three for a use pass).
     public var onRefuse: ((String) -> Void)?
     /// Stand-in 9: the receipt log, when there is one (set with `use(receipts:)`).
@@ -136,27 +139,40 @@ public final class Server: @unchecked Sendable {
                     checkAddr = false
                 }
                 #endif
-                if checkAddr, let h = r.url?.host, let normal = HostName.normalize(h), let why = AddressGuard.refusal(host: normal) {
-                    throw GateError.badIntake("mint SSRF refused: \(why)")
-                }
-                let (d, resp) = try await Server.minterSession.data(for: r)
-                return ((resp as? HTTPURLResponse)?.statusCode ?? 0, d)
+                guard let self, let req = PinnedRequest(r) else { throw GateError.badIntake("mint: bad token URL") }
+                // RT-09: one resolution, refused if any answer is private, then a connection to a checked address.
+                // Token endpoints get the client secret: no proxy, no cookies, no redirects, system anchors only (7.7);
+                // a token request fails after 15 seconds of silence (Stand-in 5.2).
+                let host = HostName.normalize(req.host) ?? req.host
+                let plan = Pinned.plan(host: host, check: checkAddr, resolve: self.resolve)
+                if let why = plan.refusal { throw GateError.badIntake("mint SSRF refused: \(why)") }
+                return try await Server.collect(req, addresses: plan.addresses, check: checkAddr, dial: self.dial, idle: 15, limit: 1 << 20)
             }
         }
     }
 
-    /// Token endpoints get the client secret: no proxy, no cookies, no redirects, system anchors only (Stand-in 7.7).
-    static let minterSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.connectionProxyDictionary = [:]
-        cfg.httpCookieAcceptPolicy = .never
-        cfg.httpShouldSetCookies = false
-        cfg.urlCache = nil
-        // Stand-in 5.2: a token request fails after 15 seconds.
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 15
-        return URLSession(configuration: cfg, delegate: SystemTrustNoRedirect(), delegateQueue: nil)
-    }()
+    /// One whole (small) response over a pinned connection, off the caller's thread.
+    static func collect(_ r: PinnedRequest, addresses: [String], check: Bool, dial: @escaping Pinned.Dialer, idle: TimeInterval,
+                        limit: Int) async throws -> (Int, Data) {
+        final class Box: PinnedSink, @unchecked Sendable {
+            var status = 0, data = Data(), over = false
+            var done: ((Result<(Int, Data), Error>) -> Void)?
+            let limit: Int
+            init(limit: Int) { self.limit = limit }
+            func head(status: Int, headers: [(String, String)]) { self.status = status }
+            func body(_ d: Data) { if data.count + d.count > limit { over = true } else { data.append(d) } }
+            func end(_ error: Error?) {
+                if let error { done?(.failure(error)) }
+                else if over { done?(.failure(PinnedError.badResponse("too large"))) }
+                else { done?(.success((status, data))) }
+            }
+        }
+        return try await withCheckedThrowingContinuation { k in
+            let box = Box(limit: limit)
+            box.done = { k.resume(with: $0) }
+            Thread.detachNewThread { PinnedHTTP.exchange(r, addresses: addresses, check: check, dial: dial, idle: idle, sink: box) }
+        }
+    }
 
     /// SIGTERM (Stand-in C30): no new connections; requests already in flight finish in the caller's grace.
     public func stop() { listener.cancel() }
@@ -351,14 +367,20 @@ public final class Server: @unchecked Sendable {
         headers = Gate.forThisHop(headers).filter { !ours.contains($0.0.lowercased()) }
         let req = Request(method: raw.method, host: host, path: path, headers: headers, body: raw.body)
         // S27: resolve a bound host before the gate decides, so a refused address uses up no rate or quota.
+        // RT-09: this is the only resolution of a bound host for this request; the connection goes to one of these
+        // checked addresses, even after an approval wait, and the name is never resolved again.
         var checkAddress = true
         #if DEBUG
         if testUpstream != nil { checkAddress = false }
         #endif
-        if checkAddress, let normal = HostName.normalize(host), gate.grants.values.contains(where: { $0.hosts.contains(normal) }),
-           let why = AddressGuard.refusal(host: normal) {
-            audit.write(raw.method, normal, path, nil, 403, "address")
-            return refuse(c, raw, host: host, path: path, consumer: who, 403, why)
+        var pinned: [String]?
+        if checkAddress, let normal = HostName.normalize(host), gate.grants.values.contains(where: { $0.hosts.contains(normal) }) {
+            let plan = Pinned.plan(host: normal, check: true, resolve: resolve)
+            if let why = plan.refusal {
+                audit.write(raw.method, normal, path, nil, 403, "address")
+                return refuse(c, raw, host: host, path: path, consumer: who, 403, why)
+            }
+            pinned = plan.addresses
         }
         var now = Date()
         #if DEBUG
@@ -439,11 +461,26 @@ public final class Server: @unchecked Sendable {
                     audit.write(raw.method, normal, path, grant, 400, "the URL would not go out as checked")
                     return refuse(c, raw, host: host, path: path, consumer: who, name: grant, 400, "the request URL does not parse to the checked host and path")
                 }
-                var u = URLRequest(url: url)
-                u.httpMethod = raw.method
-                for (k, v) in out { u.setValue(HTTP.wire(v), forHTTPHeaderField: k) }
-                u.setValue("gzip, deflate", forHTTPHeaderField: "Accept-Encoding")   // C46: only what the swap point decodes
-                if !raw.body.isEmpty { u.httpBody = raw.body }
+                guard var u = PinnedRequest(URLRequest(url: url)) else {
+                    return refuse(c, raw, host: host, path: path, consumer: who, name: grant, 400, "bad path")
+                }
+                u.method = raw.method
+                // One header per name, whatever its case (URLRequest's setValue did the same), in a stable order.
+                var named = Set<String>()
+                u.headers = out.sorted { $0.key < $1.key }.filter { named.insert($0.key.lowercased()).inserted }.map { ($0.key, $0.value) }
+                u.body = raw.body
+                // The addresses checked above; a host checked by no one (no key binds it, or a test upstream) is
+                // resolved here, once.
+                let addresses: [String]
+                if let pinned { addresses = pinned } else {
+                    let plan = Pinned.plan(host: HostName.normalize(u.host) ?? u.host, check: false, resolve: resolve)
+                    guard plan.refusal == nil else {
+                        audit.write(raw.method, normal, path, grant, 502, "does not resolve")
+                        return reply(c, 502, "\(normal) does not resolve", code: "upstream")
+                    }
+                    addresses = plan.addresses
+                }
+                let checkAt = pinned != nil, dialer = dial
                 Task {
                     var extra: [(name: String, value: String)] = []
                     // Stand-in 7.4 step 10: the receipt, and the gate log for a key, before anything leaves (and before a
@@ -462,7 +499,9 @@ public final class Server: @unchecked Sendable {
                             let t = try await m.current(now: now) { [self] in
                                 receipts == nil || receipts!.write([("decision", "mint"), ("of", n), ("name", grant), ("host", tokenHost)]) != nil
                             }
-                            u.setValue(g.format.replacingOccurrences(of: "{value}", with: t), forHTTPHeaderField: g.header)
+                            let h = g.header.lowercased()
+                            u.headers.removeAll { $0.0.lowercased() == h }
+                            u.headers.append((g.header, g.format.replacingOccurrences(of: "{value}", with: t)))
                             extra = m.minted.map { (name: grant, value: $0) }
                         } catch is Minter.AuditFailed {
                             return reply(c, 503, "the receipt for the mint could not be written; nothing was sent", code: "audit-failed")
@@ -488,7 +527,7 @@ public final class Server: @unchecked Sendable {
                         fwd.notice = { KeyProbe.verdict($0) == .rejected ? KeyProbe.rejection(key: grant, host: normal, status: $0) : nil }
                         fwd.key = grant
                     }
-                    fwd.start(u)
+                    fwd.start(u, addresses: addresses, check: checkAt, dial: dialer)
                 }
             }
         }
@@ -566,8 +605,8 @@ extension Server {
 }
 
 /// Streams one upstream response back, scrubbed. Redirects are returned to the agent, never followed, so the
-/// real header never travels to a second host.
-final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+/// real header never travels to a second host. RT-09: the request goes over one pinned connection (PinnedHTTP).
+final class Forward: PinnedSink, @unchecked Sendable {
     let conn: NWConnection
     let scrub: Scrubber
     let headerScrub: Scrubber
@@ -602,58 +641,39 @@ final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     /// Stand-in 9: what the scrub met in this response (a value form, a key shape, a withheld or cut body), once it is
     /// all scrubbed and before its last bytes go, so the notice line comes before the next request's line.
     var onFound: ((_ value: Bool, _ credential: Bool, _ withheld: Bool) -> Void)?
-    /// The shared session delivers every forward's callbacks on one queue; the scrubbing and sending happen here, in
-    /// order for this response, in parallel with other responses.
+    /// The pinned exchange delivers on its own thread; the scrubbing and sending happen here, in order for this
+    /// response, in parallel with other responses.
     let q = DispatchQueue(label: "hushporter-gate.forward")
 
-    /// P1: one session for every forward, so connections to an upstream are reused (a new session per request paid a
-    /// new TCP and TLS handshake each time). Each task has its own delegate (this Forward); the settings are the ones
-    /// every per-request session had.
-    static let session: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.connectionProxyDictionary = [:]          // ignore system and env proxies
-        cfg.httpCookieAcceptPolicy = .never
-        cfg.httpShouldSetCookies = false
-        cfg.urlCache = nil
-        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        // Stand-in 7.7: only the roots macOS ships, never one a trust setting added (a MITM would read the key).
-        return URLSession(configuration: cfg, delegate: SystemTrustDelegate(), delegateQueue: nil)
-    }()
+    /// RT-09: one connection per request, to an address checked when the request came in (no session pool, no
+    /// proxy, no redirects, system anchors only, Stand-in 7.7). A connection the upstream ends is not reused.
+    static let idle: TimeInterval = 60
 
     init(conn: NWConnection, scrub: Scrubber, headerScrub: Scrubber, done: @escaping (Int) -> Void) {
         self.conn = conn; self.scrub = scrub; self.headerScrub = headerScrub; self.done = done
     }
 
-    func start(_ r: URLRequest) {
-        noBody = r.httpMethod == "HEAD"
-        let t = Forward.session.dataTask(with: r)
-        t.delegate = self   // redirects, the response and its body come to this Forward only
-        t.resume()
+    func start(_ r: PinnedRequest, addresses: [String], check: Bool, dial: @escaping Pinned.Dialer) {
+        noBody = r.method.uppercased() == "HEAD"
+        Thread.detachNewThread { PinnedHTTP.exchange(r, addresses: addresses, check: check, dial: dial, idle: Forward.idle, sink: self) }
     }
 
-    func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse,
-                    newRequest: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
+    func head(status: Int, headers: [(String, String)]) { q.async { self.respond(status: status, headers: headers) } }
+    func body(_ d: Data) { q.async { self.received(d) } }
+    func end(_ error: Error?) { q.async { self.complete(error) } }
 
-    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        q.async { self.respond(response); completionHandler(.allow) }
-    }
-
-    func respond(_ response: URLResponse) {
-        let h = response as? HTTPURLResponse
-        status = h?.statusCode ?? 502
+    func respond(status code: Int, headers: [(String, String)]) {
+        status = code
         let drop: Set<String> = ["content-length", "transfer-encoding", "content-encoding", "connection"]
-        // C46 (7.5): gzip, x-gzip and deflate, one coding, are decoded (URLSession does it, and keeps the header) and so
-        // scrubbed. Any other coding (br, zstd, a list, a second header, an unknown name) is bytes the scrub cannot read:
-        // the body is withheld. allHeaderFields joins repeated headers with ", ", so two headers read as a list.
-        if let ce = h?.allHeaderFields.first(where: { Gate.fieldText("\($0.key)") == "content-encoding" })?.value,
-           !["", "identity", "gzip", "x-gzip", "deflate"].contains(Gate.fieldText("\(ce)")),
+        // C46 (7.5): gzip, x-gzip and deflate, one coding, are decoded (PinnedHTTP does it) and so scrubbed. Any other
+        // coding (br, zstd, a list, a second header, an unknown name) is bytes the scrub cannot read: the body is
+        // withheld. Repeated Content-Encoding headers are joined with ", ", so two headers read as a list.
+        let ce = headers.filter { Gate.fieldText($0.0) == "content-encoding" }.map { Gate.fieldText($0.1) }
+        if !ce.isEmpty, ce.count > 1 || !["", "identity", "gzip", "x-gzip", "deflate"].contains(ce[0]),
            !(noBody || status == 204 || status == 304 || status < 200) { codingWithheld = true }
         var head = "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\n"
-        for (k, v) in h?.allHeaderFields ?? [:] {
-            let key = "\(k)"
+        for (k, v) in headers {
+            let key = k
             if drop.contains(key.lowercased()) || key.lowercased().hasPrefix("sti-") { continue }
             // A header NAME holding a value is never legitimate, and URLSession changes its case: dropped whole.
             if headerScrub.holdsSecretIgnoringCase(key) { droppedValueHeader = true; continue }
@@ -696,21 +716,15 @@ final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         conn.send(content: safe, completion: .idempotent)
     }
 
-    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        q.async {
-            if self.headerWithheld { return }
-            if self.codingWithheld { self.sendHead(withheld: true); return }   // C46: never read, never sent
-            var out = self.scrub.feed(data)
-            if let f = self.fields { out = f.feed(out) }
-            if !out.isEmpty {
-                self.sendHead(withheld: false)
-                if !self.headerWithheld { self.conn.send(content: out, completion: .idempotent) }
-            }
+    func received(_ data: Data) {
+        if headerWithheld { return }
+        if codingWithheld { sendHead(withheld: true); return }   // C46: never read, never sent
+        var out = scrub.feed(data)
+        if let f = fields { out = f.feed(out) }
+        if !out.isEmpty {
+            sendHead(withheld: false)
+            if !headerWithheld { conn.send(content: out, completion: .idempotent) }
         }
-    }
-
-    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        q.async { self.complete(error) }
     }
 
     func complete(_ error: Error?) {
