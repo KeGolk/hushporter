@@ -26,10 +26,8 @@ var ErrCanceled = errors.New("canceled")
 const timeout = 2 * time.Minute
 
 var (
-	user32DLL     = windows.NewLazySystemDLL("user32.dll")
 	creduiDLL     = windows.NewLazySystemDLL("credui.dll")
 	ole32DLL      = windows.NewLazySystemDLL("ole32.dll")
-	messageBoxW   = user32DLL.NewProc("MessageBoxW")
 	credUIPrompt  = creduiDLL.NewProc("CredUIPromptForWindowsCredentialsW")
 	credUnpack    = creduiDLL.NewProc("CredUnPackAuthenticationBufferW")
 	coTaskMemFree = ole32DLL.NewProc("CoTaskMemFree")
@@ -85,23 +83,16 @@ func GetPin(title, desc, prompt string) ([]byte, error) {
 	return getPinCredUI(title, desc+"\r\n\r\n"+prompt)
 }
 
-// Confirm asks a yes/no approval question via administrator-owned pinentry or
-// native Win32 topmost MessageBoxW.
+// Confirm asks for an approval that a program on the same desktop cannot give
+// by clicking: the prompt (Gpg4win pinentry if an administrator installed it,
+// otherwise Windows Security, CredUIPromptForWindowsCredentialsW, which runs on
+// the secure desktop when the EnableSecureCredentialPrompting policy is on)
+// shows a random code that must be typed back (RT-06).
 func Confirm(title, desc string) (bool, error) {
 	if bin := findGpgPinentry(); bin != "" {
-		return confirmAssuan(bin, title, desc)
+		return confirmWithCode(title, desc, func(t, d, p string) ([]byte, error) { return getPinAssuan(bin, t, d, p) })
 	}
-	const (
-		mbYesNo         = 0x00000004
-		mbIconWarning   = 0x00000030
-		mbTopmost       = 0x00040000
-		mbSetForeground = 0x00010000
-		idYes           = 6
-	)
-	tPtr, _ := syscall.UTF16PtrFromString(title)
-	dPtr, _ := syscall.UTF16PtrFromString(desc)
-	ret, _, _ := messageBoxW.Call(0, uintptr(unsafe.Pointer(dPtr)), uintptr(unsafe.Pointer(tPtr)), uintptr(mbYesNo|mbIconWarning|mbTopmost|mbSetForeground))
-	return ret == idYes, nil
+	return confirmWithCode(title, desc, func(t, d, p string) ([]byte, error) { return getPinCredUI(t, d+"\r\n\r\n"+p) })
 }
 
 func getPinCredUI(title, message string) ([]byte, error) {
@@ -304,22 +295,4 @@ func getPinAssuan(bin, title, desc, prompt string) ([]byte, error) {
 		return nil, ErrCanceled
 	}
 	return pin, nil
-}
-
-func confirmAssuan(bin, title, desc string) (bool, error) {
-	cmd, in, br, err := startAssuan(bin, title)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _, _ = io.WriteString(in, "BYE\n"); _ = in.Close(); _ = cmd.Process.Kill() }()
-	if _, err := doAssuan(in, br, "SETDESC "+escapeAssuan(desc)); err != nil {
-		return false, err
-	}
-	if _, err := doAssuan(in, br, "CONFIRM"); err != nil {
-		if err == ErrCanceled {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
 }

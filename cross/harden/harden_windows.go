@@ -43,8 +43,9 @@ func Process() error {
 	return nil
 }
 
-// restrictProcessDACL strips PROCESS_VM_READ / PROCESS_VM_WRITE / PROCESS_DUP_HANDLE
-// from same-user processes while preserving SYSTEM access and self termination/query.
+// restrictProcessDACL sets the protected DACL of processACEs: same-user
+// processes lose PROCESS_VM_READ, VM_WRITE, DUP_HANDLE, and (through OWNER
+// RIGHTS) the owner's implicit READ_CONTROL and WRITE_DAC. SYSTEM keeps all.
 func restrictProcessDACL() error {
 	tok := windows.GetCurrentProcessToken()
 	tu, err := tok.GetTokenUser()
@@ -55,28 +56,29 @@ func restrictProcessDACL() error {
 	if err != nil {
 		return fmt.Errorf("WinLocalSystemSid: %w", err)
 	}
-	const userRights = windows.PROCESS_TERMINATE | windows.PROCESS_QUERY_LIMITED_INFORMATION | windows.SYNCHRONIZE
-	entries := []windows.EXPLICIT_ACCESS{
-		{
-			AccessPermissions: userRights,
+	ownerSID, err := windows.CreateWellKnownSid(windows.WinCreatorOwnerRightsSid)
+	if err != nil {
+		return fmt.Errorf("WinCreatorOwnerRightsSid: %w", err)
+	}
+	var entries []windows.EXPLICIT_ACCESS
+	for _, a := range processACEs() {
+		sid, typ := tu.User.Sid, windows.TRUSTEE_TYPE(windows.TRUSTEE_IS_USER)
+		switch a.SID {
+		case sidOwnerRights:
+			sid, typ = ownerSID, windows.TRUSTEE_IS_WELL_KNOWN_GROUP
+		case sidLocalSystem:
+			sid, typ = sysSID, windows.TRUSTEE_IS_WELL_KNOWN_GROUP
+		}
+		entries = append(entries, windows.EXPLICIT_ACCESS{
+			AccessPermissions: windows.ACCESS_MASK(a.Rights),
 			AccessMode:        windows.GRANT_ACCESS,
 			Inheritance:       windows.NO_INHERITANCE,
 			Trustee: windows.TRUSTEE{
 				TrusteeForm:  windows.TRUSTEE_IS_SID,
-				TrusteeType:  windows.TRUSTEE_IS_USER,
-				TrusteeValue: windows.TrusteeValueFromSID(tu.User.Sid),
+				TrusteeType:  typ,
+				TrusteeValue: windows.TrusteeValueFromSID(sid),
 			},
-		},
-		{
-			AccessPermissions: windows.PROCESS_ALL_ACCESS,
-			AccessMode:        windows.GRANT_ACCESS,
-			Inheritance:       windows.NO_INHERITANCE,
-			Trustee: windows.TRUSTEE{
-				TrusteeForm:  windows.TRUSTEE_IS_SID,
-				TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
-				TrusteeValue: windows.TrusteeValueFromSID(sysSID),
-			},
-		},
+		})
 	}
 	dacl, err := windows.ACLFromEntries(entries, nil)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -130,9 +131,13 @@ func Seal(passphrase []byte, deviceID string, privKey ed25519.PrivateKey, state 
 }
 
 // OpenOptions specifies mandatory peer pinning and anti-downgrade bounds (`CRIT-05`).
+// MinRevision is the last revision accepted: a lower one is a rollback, and the
+// same one opens only when the blob is byte-identical to the one accepted
+// (LastAcceptedSHA256), so content cannot be swapped under an old number (RT-04).
 type OpenOptions struct {
-	TrustedPeers []ed25519.PublicKey
-	MinRevision  int
+	TrustedPeers       []ed25519.PublicKey
+	MinRevision        int
+	LastAcceptedSHA256 []byte
 }
 
 // Open verifies the Ed25519 signature against pinned trustedPeers and decrypts HPSYNC1.
@@ -218,6 +223,12 @@ func OpenWithOptions(raw []byte, passphrase []byte, opts OpenOptions) (*SyncStat
 	if st.Revision < opts.MinRevision {
 		return nil, nil, fmt.Errorf("HPSYNC1 downgrade rejected: remote revision %d < local minimum %d", st.Revision, opts.MinRevision)
 	}
+	if opts.MinRevision > 0 && st.Revision == opts.MinRevision {
+		sum := sha256.Sum256(raw)
+		if len(opts.LastAcceptedSHA256) != sha256.Size || subtle.ConstantTimeCompare(sum[:], opts.LastAcceptedSHA256) != 1 {
+			return nil, nil, fmt.Errorf("HPSYNC1 replay rejected: revision %d was already accepted with different content", st.Revision)
+		}
+	}
 	return &st, &hdr, nil
 }
 
@@ -288,6 +299,56 @@ func Merge(localRev int, local []bundle.Item, remoteRev int, remote []bundle.Ite
 		UpdatedCount:     updated,
 		Revision:         maxRev + 1,
 	}
+}
+
+// PullPlan splits a pull into what may be applied after one yes (changes that
+// widen nothing) and what needs its own yes, item by item (a rule that widens
+// hosts or lowers approval, a new key that would not ask, a deletion) (RT-04).
+type PullPlan struct {
+	Apply    []bundle.Item
+	Held     []PendingRuleApproval
+	Revision int
+}
+
+// PlanPull merges a pulled state into the local items and plans the result.
+// It changes nothing itself.
+func PlanPull(localRev int, local []bundle.Item, remoteRev int, remote []bundle.Item) PullPlan {
+	res := Merge(localRev, local, remoteRev, remote)
+	held := make(map[string]bool, len(res.PendingApprovals))
+	for _, p := range res.PendingApprovals {
+		held[p.Key] = true
+	}
+	localBy := make(map[string]bundle.Item, len(local))
+	for _, it := range local {
+		localBy[it.Name] = it
+	}
+	plan := PullPlan{Held: res.PendingApprovals, Revision: res.Revision}
+	for _, it := range res.Merged {
+		if held[it.Name] || it.Deleted {
+			continue
+		}
+		if prev, ok := localBy[it.Name]; ok && sameRule(prev, it) {
+			continue
+		}
+		plan.Apply = append(plan.Apply, it)
+	}
+	return plan
+}
+
+func sameRule(a, b bundle.Item) bool {
+	if a.Value != b.Value || modeRank(a.Mode) != modeRank(b.Mode) || len(a.Hosts) != len(b.Hosts) {
+		return false
+	}
+	have := make(map[string]bool, len(a.Hosts))
+	for _, h := range a.Hosts {
+		have[strings.ToLower(h)] = true
+	}
+	for _, h := range b.Hosts {
+		if !have[strings.ToLower(h)] {
+			return false
+		}
+	}
+	return true
 }
 
 func isNewer(a, b bundle.Item) bool {

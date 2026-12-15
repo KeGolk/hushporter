@@ -141,6 +141,12 @@ func main() {
 }
 
 func runDoctor() {
+	// Harden as serve does, and report what actually took effect (RT-06).
+	herr := harden.Process()
+	fmt.Print(doctorText(herr, harden.Dumpable()))
+}
+
+func doctorText(hardenErr error, dumpable bool) string {
 	vp := gate.DefaultVault()
 	_, err := os.Lstat(vp)
 	lic := readActiveLicense()
@@ -148,8 +154,12 @@ func runDoctor() {
 	if lic != nil {
 		tier = lic.Tier + " (valid until " + lic.ExpiresAt + ")"
 	}
-	fmt.Printf("platform: %s/%s\nvault: %s (exists=%v)\nhardened_capable: true\necosystem_connectors: %d\nlicense: %s\n",
-		runtime.GOOS, runtime.GOARCH, vp, err == nil, len(ecosystem.Builtin), tier)
+	hc := "true"
+	if ok, why := harden.Capable(hardenErr, dumpable); !ok {
+		hc = "false (" + why + ")"
+	}
+	return fmt.Sprintf("platform: %s/%s\nvault: %s (exists=%v)\nhardened_capable: %s\necosystem_connectors: %d\nlicense: %s\n",
+		runtime.GOOS, runtime.GOARCH, vp, err == nil, hc, len(ecosystem.Builtin), tier)
 }
 
 func runIntegrations(args []string) {
@@ -349,16 +359,103 @@ func deriveSyncKey(v *vault.Vault, deviceID string) (ed25519.PublicKey, ed25519.
 	if err != nil {
 		return nil, nil, err
 	}
-	h := sha256.New()
-	h.Write([]byte("hushporter-sync-ed25519-v1\x00"))
-	h.Write(rk)
-	h.Write([]byte{0})
-	h.Write([]byte(deviceID))
-	seed := h.Sum(nil)
+	seed := syncvault.SigningSeed(rk, deviceID)
 	defer clear(seed)
 	priv := ed25519.NewKeyFromSeed(seed)
 	pub := priv.Public().(ed25519.PublicKey)
 	return pub, priv, nil
+}
+
+// openSyncConfig reads sync.json and checks its MAC with a key from the
+// unlocked vault (RT-04). A file with no MAC (1.0.0, or one a process stripped)
+// is migrated only after the user confirms: its private key and pins go, its
+// target, device id and revision stay, and it is sealed.
+func openSyncConfig(cfgPath string, v *vault.Vault) (*syncvault.Config, []byte) {
+	rk, err := v.ReceiptKey()
+	if err != nil {
+		fail(err.Error(), 74)
+	}
+	macKey := syncvault.ConfigMACKey(rk)
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		fail("sync not configured; run hushporter sync init --target ...", 65)
+	}
+	res, err := syncvault.LoadConfig(raw, macKey)
+	if err != nil {
+		fail(err.Error(), 65)
+	}
+	cfg := &res.Config
+	if res.Legacy {
+		if cfg.DeviceID == "" {
+			cfg.DeviceID, _ = os.Hostname()
+		}
+		var b strings.Builder
+		b.WriteString("These sync settings have no seal (written by Hushporter 1.0.0, or changed outside it). Upgrade them?\n\n")
+		fmt.Fprintf(&b, "target: %s\ndevice: %s\nrevision: %d\n\n", cfg.Target, cfg.DeviceID, cfg.Revision)
+		if res.DroppedPrivateKey {
+			b.WriteString("The old private key in sync.json is deleted. ")
+		}
+		b.WriteString("Every peer device must be trusted again with `hushporter sync trust`.")
+		if res.DroppedPeers > 0 {
+			fmt.Fprintf(&b, " (%d unsealed pin(s) are dropped.)", res.DroppedPeers)
+		}
+		ok, err := pinentry.Confirm("Hushporter Sync", b.String())
+		if err != nil || !ok {
+			fail("cancelled; sync.json left as it is", 77)
+		}
+		pub, priv, err := deriveSyncKey(v, cfg.DeviceID)
+		if err != nil {
+			fail(err.Error(), 74)
+		}
+		clear(priv)
+		cfg.PubHex = hex.EncodeToString(pub)
+		cfg.TrustedPeersHex = []string{cfg.PubHex}
+		saveSyncConfig(cfgPath, cfg, macKey)
+		fmt.Fprintf(os.Stderr, "sync.json upgraded and sealed; this device's key is %s\n", cfg.PubHex)
+	}
+	if strings.HasPrefix(cfg.Target, "hushporter-cloud://") {
+		fail("managed cloud sync (hushporter-cloud://) is launching in Hushporter v2.0; use file://, git://, or https://", 69)
+	}
+	if strings.HasPrefix(cfg.Target, "http://") {
+		fail("plaintext http:// sync target refused; use https://, file://, or git://", 64)
+	}
+	return cfg, macKey
+}
+
+func saveSyncConfig(cfgPath string, cfg *syncvault.Config, macKey []byte) {
+	raw, err := cfg.Seal(macKey)
+	if err != nil {
+		fail(err.Error(), 74)
+	}
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		fail(err.Error(), 74)
+	}
+	tmp := cfgPath + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		fail(err.Error(), 74)
+	}
+	if err := os.Rename(tmp, cfgPath); err != nil {
+		fail(err.Error(), 74)
+	}
+}
+
+// describeItem names a sync change for a prompt: never its value.
+func describeItem(it bundle.Item) string {
+	if it.Deleted {
+		return it.Name + ": delete this key and its value"
+	}
+	return fmt.Sprintf("%s: hosts %s, approval %s", it.Name, strings.Join(it.Hosts, ", "), syncApproval(it.Mode))
+}
+
+func syncApproval(mode string) string {
+	switch strings.ToLower(mode) {
+	case "ask", "each":
+		return "each use"
+	case "writes":
+		return "writes"
+	default:
+		return "none (automatic)"
+	}
 }
 
 func runSync(args []string) {
@@ -370,25 +467,21 @@ func runSync(args []string) {
 	target := fs.String("target", "", "sync target (file://DIR, git://DIR, or https://URL)")
 	_ = fs.Parse(args[1:])
 	cfgPath := filepath.Join(filepath.Dir(gate.DefaultVault()), "sync.json")
-
-	type syncCfg struct {
-		Target          string   `json:"target"`
-		DeviceID        string   `json:"device_id"`
-		PubHex          string   `json:"pub_hex"`
-		TrustedPeersHex []string `json:"trusted_peers_hex"`
-		Revision        int      `json:"revision"`
+	refuseTarget := func(t string) {
+		if strings.HasPrefix(t, "hushporter-cloud://") {
+			fail("managed cloud sync (hushporter-cloud://) is launching in Hushporter v2.0; use file://, git://, or https://", 69)
+		}
+		if strings.HasPrefix(t, "http://") {
+			fail("plaintext http:// sync target refused; use https://, file://, or git://", 64)
+		}
 	}
 
-	if sub == "init" {
+	switch sub {
+	case "init":
 		if *target == "" {
 			fail("sync init needs --target DIR|URL", 64)
 		}
-		if strings.HasPrefix(*target, "hushporter-cloud://") {
-			fail("managed cloud sync (hushporter-cloud://) is launching in Hushporter v2.0; use file://, git://, or https://", 69)
-		}
-		if strings.HasPrefix(*target, "http://") {
-			fail("plaintext http:// sync target refused; use https://, file://, or git://", 64)
-		}
+		refuseTarget(*target)
 		if err := harden.Process(); err != nil {
 			fail("refusing to unlock vault: "+err.Error(), 78)
 		}
@@ -403,43 +496,32 @@ func runSync(args []string) {
 			fail(err.Error(), 74)
 		}
 		clear(priv)
-		if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
-			fail(err.Error(), 74)
-		}
+		rk, _ := v.ReceiptKey()
 		pubHex := hex.EncodeToString(pub)
-		raw, _ := json.MarshalIndent(syncCfg{
+		saveSyncConfig(cfgPath, &syncvault.Config{
 			Target:          *target,
 			DeviceID:        host,
 			PubHex:          pubHex,
 			TrustedPeersHex: []string{pubHex},
-			Revision:        0,
-		}, "", "  ")
-		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
-			fail(err.Error(), 74)
-		}
+		}, syncvault.ConfigMACKey(rk))
 		fmt.Printf("sync configured: device=%s target=%s pubkey=%s\n", host, *target, pubHex)
-		return
-	}
-
-	rawCfg, err := os.ReadFile(cfgPath)
-	if err != nil {
-		fail("sync not configured; run hushporter sync init --target ...", 65)
-	}
-	var cfg syncCfg
-	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
-		fail("corrupt sync config", 65)
-	}
-	if *target != "" {
-		cfg.Target = *target
-	}
-	if strings.HasPrefix(cfg.Target, "hushporter-cloud://") {
-		fail("managed cloud sync (hushporter-cloud://) is launching in Hushporter v2.0; use file://, git://, or https://", 69)
-	}
-	if strings.HasPrefix(cfg.Target, "http://") {
-		fail("plaintext http:// sync target refused; use https://, file://, or git://", 64)
-	}
-
-	switch sub {
+	case "status":
+		// Read without unlocking, so its contents are shown unchecked; push,
+		// pull and trust check the seal before they use any of it.
+		raw, err := os.ReadFile(cfgPath)
+		if err != nil {
+			fail("sync not configured; run hushporter sync init --target ...", 65)
+		}
+		var cfg syncvault.Config
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			fail("corrupt sync config", 65)
+		}
+		seal := "sealed (checked when the vault is unlocked)"
+		if cfg.MAC == "" {
+			seal = "not sealed (1.0.0); the next push, pull or trust upgrades it"
+		}
+		fmt.Printf("device: %s\ntarget: %s\nrevision: %d\npubkey: %s\ntrusted_peers: %d\nsync.json: %s\n",
+			cfg.DeviceID, cfg.Target, cfg.Revision, cfg.PubHex, len(cfg.TrustedPeersHex), seal)
 	case "trust":
 		if fs.NArg() != 1 {
 			fail("usage: hushporter sync trust HEX_ED25519_PUBKEY", 64)
@@ -449,7 +531,16 @@ func runSync(args []string) {
 		if err != nil || len(peerBytes) != ed25519.PublicKeySize {
 			fail("invalid Ed25519 peer public key (expected 64 hex chars)", 64)
 		}
-		ok, err := pinentry.Confirm("Hushporter Sync", "Trust peer device signing key "+peerHex[:16]+"…?")
+		if err := harden.Process(); err != nil {
+			fail("refusing to unlock vault: "+err.Error(), 78)
+		}
+		v, err := gate.Unlock(gate.DefaultVault())
+		if err != nil {
+			fail(err.Error(), 78)
+		}
+		defer v.Wipe()
+		cfg, macKey := openSyncConfig(cfgPath, v)
+		ok, err := pinentry.Confirm("Hushporter Sync", "Trust the sync device whose signing key is\n"+peerHex+"?\n\nCompare every character with `hushporter sync status` on that device.")
 		if err != nil || !ok {
 			fail("cancelled", 77)
 		}
@@ -463,76 +554,137 @@ func runSync(args []string) {
 		if !found {
 			cfg.TrustedPeersHex = append(cfg.TrustedPeersHex, peerHex)
 		}
-		updated, _ := json.MarshalIndent(cfg, "", "  ")
-		if err := os.WriteFile(cfgPath, updated, 0o600); err != nil {
-			fail(err.Error(), 74)
-		}
+		saveSyncConfig(cfgPath, cfg, macKey)
 		fmt.Printf("trusted sync peer %s (%d pinned peer(s))\n", peerHex[:16], len(cfg.TrustedPeersHex))
-	case "status":
-		fmt.Printf("device: %s\ntarget: %s\nrevision: %d\npubkey: %s\ntrusted_peers: %d\n",
-			cfg.DeviceID, cfg.Target, cfg.Revision, cfg.PubHex, len(cfg.TrustedPeersHex))
-	case "push", "pull":
+	case "push":
 		if err := harden.Process(); err != nil {
 			fail("refusing to handle secrets: "+err.Error(), 78)
 		}
-		if sub == "push" {
-			v, err := gate.Unlock(gate.DefaultVault())
-			if err != nil {
-				fail(err.Error(), 78)
+		v, err := gate.Unlock(gate.DefaultVault())
+		if err != nil {
+			fail(err.Error(), 78)
+		}
+		defer v.Wipe()
+		cfg, macKey := openSyncConfig(cfgPath, v)
+		if *target != "" {
+			refuseTarget(*target)
+			cfg.Target = *target
+		}
+		_, priv, err := deriveSyncKey(v, cfg.DeviceID)
+		if err != nil {
+			fail(err.Error(), 74)
+		}
+		defer clear(priv)
+		pass, err := pinentry.GetPin("Hushporter Sync", "Enter cross-device sync passphrase.", "Passphrase")
+		if err != nil {
+			fail(err.Error(), 77)
+		}
+		defer clear(pass)
+		// 1.0.1 keeps the 1.0.0 data flow: a signed, encrypted revision marker and no
+		// vault items. Carrying secrets across devices is a separate decision.
+		var items []bundle.Item
+		cfg.Revision++
+		blob, err := syncvault.Seal(pass, cfg.DeviceID, priv, syncvault.SyncState{Revision: cfg.Revision, Items: items}, time.Now())
+		if err != nil {
+			fail(err.Error(), 74)
+		}
+		if err := syncvault.Push(cfg.Target, blob, ""); err != nil {
+			fail(err.Error(), 74)
+		}
+		sum := sha256.Sum256(blob)
+		cfg.LastBlobSHA256 = hex.EncodeToString(sum[:])
+		saveSyncConfig(cfgPath, cfg, macKey)
+		fmt.Printf("pushed encrypted HPSYNC1 revision %d (%d item(s)) to %s\n", cfg.Revision, len(items), cfg.Target)
+	case "pull":
+		if err := harden.Process(); err != nil {
+			fail("refusing to handle secrets: "+err.Error(), 78)
+		}
+		vp := gate.DefaultVault()
+		v, pw, err := gate.UnlockForEdit(vp)
+		if err != nil {
+			fail(err.Error(), 78)
+		}
+		defer v.Wipe()
+		defer clear(pw)
+		cfg, macKey := openSyncConfig(cfgPath, v)
+		if *target != "" {
+			refuseTarget(*target)
+			cfg.Target = *target
+		}
+		pass, err := pinentry.GetPin("Hushporter Sync", "Enter cross-device sync passphrase.", "Passphrase")
+		if err != nil {
+			fail(err.Error(), 77)
+		}
+		defer clear(pass)
+		blob, err := syncvault.Pull(cfg.Target, "")
+		if err != nil {
+			fail(err.Error(), 74)
+		}
+		last, _ := hex.DecodeString(cfg.LastBlobSHA256)
+		st, hdr, err := syncvault.OpenWithOptions(blob, pass, syncvault.OpenOptions{
+			TrustedPeers:       cfg.Peers(),
+			MinRevision:        cfg.Revision,
+			LastAcceptedSHA256: last,
+		})
+		if err != nil {
+			fail(err.Error(), 65)
+		}
+		if st.Revision == cfg.Revision && cfg.Revision > 0 {
+			fmt.Printf("HPSYNC1 revision %d from %s is the one already applied; nothing new\n", st.Revision, hdr.DeviceID)
+			return
+		}
+		local, err := gate.SyncItems(v, cfg.ItemTimestamps, cfg.DeviceID)
+		if err != nil {
+			fail(err.Error(), 65)
+		}
+		plan := syncvault.PlanPull(cfg.Revision, local, st.Revision, st.Items)
+		var apply []bundle.Item
+		if len(plan.Apply) > 0 {
+			var b strings.Builder
+			fmt.Fprintf(&b, "Apply %d synced change(s) from %s? None of them widens a rule.\n\n", len(plan.Apply), hdr.DeviceID)
+			for _, it := range plan.Apply {
+				b.WriteString(describeItem(it) + "\n")
 			}
-			defer v.Wipe()
-			_, priv, err := deriveSyncKey(v, cfg.DeviceID)
-			if err != nil {
-				fail(err.Error(), 74)
+			ok, err := pinentry.Confirm("Hushporter Sync", b.String())
+			if err != nil || !ok {
+				fail("cancelled; sync revision not advanced", 77)
 			}
-			defer clear(priv)
-			pass, err := pinentry.GetPin("Hushporter Sync", "Enter cross-device sync passphrase.", "Passphrase")
-			if err != nil {
-				fail(err.Error(), 77)
+			apply = append(apply, plan.Apply...)
+		}
+		skipped := 0
+		for _, h := range plan.Held {
+			desc := fmt.Sprintf("%s.\n\nFrom %s:\n%s\n\nApply this change?", h.Reason, hdr.DeviceID, describeItem(h.Remote))
+			ok, err := pinentry.Confirm("Hushporter Sync", desc)
+			if err != nil || !ok {
+				skipped++
+				continue
 			}
-			defer clear(pass)
-			// 1.0.1 keeps the 1.0.0 data flow: a signed, encrypted revision marker and no
-			// vault items. Carrying secrets across devices is a separate decision.
-			var items []bundle.Item
-			cfg.Revision++
-			blob, err := syncvault.Seal(pass, cfg.DeviceID, priv, syncvault.SyncState{Revision: cfg.Revision, Items: items}, time.Now())
-			if err != nil {
-				fail(err.Error(), 74)
+			apply = append(apply, h.Remote)
+		}
+		if len(apply) > 0 {
+			if err := gate.ApplySync(v, apply); err != nil {
+				fail(err.Error()+"; nothing applied, sync revision not advanced", 65)
 			}
-			if err := syncvault.Push(cfg.Target, blob, ""); err != nil {
-				fail(err.Error(), 74)
+			if err := v.Save(vp, pw); err != nil {
+				fail("cannot save the vault: "+err.Error()+"; sync revision not advanced", 74)
 			}
-			updated, _ := json.MarshalIndent(cfg, "", "  ")
-			_ = os.WriteFile(cfgPath, updated, 0o600)
-			fmt.Printf("pushed encrypted HPSYNC1 revision %d (%d item(s)) to %s\n", cfg.Revision, len(items), cfg.Target)
-		} else {
-			var peers []ed25519.PublicKey
-			for _, h := range append([]string{cfg.PubHex}, cfg.TrustedPeersHex...) {
-				if b, err := hex.DecodeString(h); err == nil && len(b) == ed25519.PublicKeySize {
-					peers = append(peers, ed25519.PublicKey(b))
+			if cfg.ItemTimestamps == nil {
+				cfg.ItemTimestamps = map[string]string{}
+			}
+			for _, it := range apply {
+				if it.Deleted {
+					delete(cfg.ItemTimestamps, it.Name)
+				} else {
+					cfg.ItemTimestamps[it.Name] = it.UpdatedAt
 				}
 			}
-			pass, err := pinentry.GetPin("Hushporter Sync", "Enter cross-device sync passphrase.", "Passphrase")
-			if err != nil {
-				fail(err.Error(), 77)
-			}
-			defer clear(pass)
-			blob, err := syncvault.Pull(cfg.Target, "")
-			if err != nil {
-				fail(err.Error(), 74)
-			}
-			st, hdr, err := syncvault.OpenWithOptions(blob, pass, syncvault.OpenOptions{
-				TrustedPeers: peers,
-				MinRevision:  cfg.Revision,
-			})
-			if err != nil {
-				fail(err.Error(), 65)
-			}
-			cfg.Revision = st.Revision
-			updated, _ := json.MarshalIndent(cfg, "", "  ")
-			_ = os.WriteFile(cfgPath, updated, 0o600)
-			fmt.Printf("verified HPSYNC1 revision %d from %s (%d item(s))\n", st.Revision, hdr.DeviceID, len(st.Items))
 		}
+		sum := sha256.Sum256(blob)
+		cfg.Revision = st.Revision
+		cfg.LastBlobSHA256 = hex.EncodeToString(sum[:])
+		saveSyncConfig(cfgPath, cfg, macKey)
+		fmt.Printf("synced HPSYNC1 revision %d from %s: %d item(s), %d applied, %d held change(s) refused\n",
+			st.Revision, hdr.DeviceID, len(st.Items), len(apply), skipped)
 	default:
 		fail("unknown sync subcommand "+sub, 64)
 	}
