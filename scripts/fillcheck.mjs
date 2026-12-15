@@ -15,6 +15,98 @@ import { spawnSync, spawn } from "node:child_process";
 import { writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
+import vm from "node:vm";
+
+// RT-10 unit checks, no extension and no host: `node fillcheck.mjs --unit EXTDIR`. The extension's own originOf,
+// matches and fillPage (loaded from background.js) and focus.js, on pages Playwright serves itself over https.
+if (process.argv[2] === "--unit") {
+  const ext = process.argv[3];
+  const src = readFileSync(join(ext, "background.js"), "utf8"), focusSrc = readFileSync(join(ext, "focus.js"), "utf8");
+  const listener = { addListener() {} };
+  const sandbox = { URL, console, setTimeout() {}, chrome: { runtime: { onStartup: listener, onInstalled: listener, connectNative() { throw new Error("no host") } } } };
+  vm.createContext(sandbox); vm.runInContext(src, sandbox);
+  let bad = 0;
+  const check = (c, m) => { console.log(`${c ? "ok  " : "FAIL"} ${m}`); if (!c) bad = 1 };
+  const { originOf, matches, fillPage } = sandbox;
+  check(matches("https://github.com/login", "https://github.com"), "the login's own origin matches");
+  for (const [url, why] of [["https://gist.github.com/", "a subdomain"], ["https://github.com:8443/", "another port"],
+                            ["http://github.com/", "plain http"], ["https://github.com.evil.test/", "a lookalike host"],
+                            ["https://evilgithub.com/", "a suffix host"]]) check(!matches(url, "https://github.com"), `${why} does not match`);
+  check(originOf("https://u:p@github.com") === null && originOf("http://github.com") === null, "credentials in a site, or http, give no origin");
+
+  const browser = await chromium.launch({ headless: true });
+  const page = async html => {
+    const p = await browser.newPage();
+    await p.addInitScript(focusSrc);
+    await p.route("https://login.test/**", r => r.fulfill({ status: 200, contentType: "text/html", body: html }));
+    await p.goto("https://login.test/login");
+    return p;
+  };
+  const fill = async (p, test = true) => { const r = await p.evaluate(([f, args]) => (0, eval)("(" + f + ")")(...args), [fillPage.toString(), ["https://login.test", "ivan@example.test", "pw-unit-check", "123456", { test }]]); return Array.isArray(r) ? { filled: r, why: "" } : r; };
+  const values = p => p.evaluate(() => Object.fromEntries([...document.querySelectorAll("input")].map(i => [i.name, i.value])));
+  const form = `<form action="/session"><input name="user" autocomplete="username"><input type="password" name="pw"><input name="otp" autocomplete="one-time-code"><input name="postal" autocomplete="postal-code"><input name="promo_code"></form>`;
+
+  let p = await page(form);
+  await p.click("input[name=pw]");
+  let r = await fill(p);
+  let v = await values(p);
+  check(r.filled.join() === "username,password,one-time code" && v.user && v.pw === "pw-unit-check" && v.otp === "123456", `a form the person clicked in is filled (${r.filled})`);
+  check(v.postal === "" && v.promo_code === "", "only autocomplete=one-time-code gets the code: postal and promo fields stay empty");
+  await p.close();
+
+  p = await page(form);
+  await p.click("input[name=pw]");
+  r = await fill(p, false);
+  check(r.filled.length === 0 && /automation/.test(r.why) && (await values(p)).pw === "", `navigator.webdriver: refused (${r.why})`);
+  await p.close();
+
+  p = await page(form);
+  r = await fill(p);
+  check(r.filled.length === 0 && /click into/.test(r.why), `no click or key by the person: refused (${r.why})`);
+  await p.evaluate(() => { const el = document.querySelector("input[name=pw]"); el.focus(); el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true })); });
+  r = await fill(p);
+  check(r.filled.length === 0 && (await values(p)).pw === "", "the page's own focus() and synthetic events do not count as the person");
+  await p.click("input[name=pw]");
+  await p.evaluate(() => { self.__hushporterFocus.t = Date.now() - 31000; });
+  r = await fill(p);
+  check(r.filled.length === 0, "a click more than 30 s ago does not count");
+  await p.close();
+
+  p = await page(`<form id="a"><input name="user" autocomplete="username"><input type="password" name="pw"></form>
+    <form id="b"><input name="user2" autocomplete="username"><input type="password" name="pw2"></form>`);
+  await p.click("input[name=pw2]");
+  r = await fill(p); v = await values(p);
+  check(v.pw === "" && v.user === "" && v.pw2 === "pw-unit-check", "only the form the person clicked in is filled");
+  await p.close();
+
+  p = await page(`<form><input name="user" autocomplete="username">
+    <input type="password" name="trap" style="opacity:0">
+    <div style="visibility:hidden"><input type="password" name="trap2"></div>
+    <input type="password" name="pw"></form>`);
+  await p.click("input[name=user]");
+  r = await fill(p); v = await values(p);
+  check(v.trap === "" && v.trap2 === "" && v.pw === "pw-unit-check", "hidden honeypot fields stay empty, the visible one is filled");
+  await p.close();
+
+  p = await page(`<form><div style="position:relative"><input type="password" name="pw" style="width:240px;height:40px">
+    <label for="pwid" style="position:absolute;left:0;top:0;width:240px;height:40px">Password</label></div></form>`);
+  await p.evaluate(() => { document.querySelector("input[name=pw]").id = "pwid"; });
+  await p.click("input[name=pw]", { force: true });
+  r = await fill(p);
+  check((await values(p)).pw === "pw-unit-check", `a field under its own floating label is filled (${r.why || r.filled})`);
+  await p.close();
+
+  p = await page(`<form action="https://evil.test/steal"><input name="user" autocomplete="username"><input type="password" name="pw"></form>`);
+  await p.click("input[name=pw]");
+  r = await fill(p);
+  check(r.filled.length === 0 && (await values(p)).pw === "", "a form that posts to another site is refused");
+  await p.close();
+
+  await browser.close();
+  console.log(bad ? "FILLCHECK UNIT FAIL" : "FILLCHECK UNIT PASS");
+  process.exit(bad);
+}
+
 const [work, extDir, bin] = process.argv.slice(2);
 const page = `<!doctype html><form><input name="login" autocomplete="username"><input type="password" name="pw"><input name="otp" autocomplete="one-time-code"></form>`;
 const opts = { key: readFileSync(join(work, "key.pem")), cert: readFileSync(join(work, "cert.pem")) };
