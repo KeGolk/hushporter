@@ -56,49 +56,81 @@ stagemod() {
   mkdir -p "$stage/browser"
   cp -R "$here/browser/chrome" "$stage/browser/chrome"
 }
-put() {
-  bin_path="$1"
-  expected_bin_sha=$(shasum -a 256 "$bin_path" | cut -d' ' -f1)
-  expected_sums_sha=""
-  if [ -f "$stage/SHA256SUMS" ]; then
-    expected_sums_sha=$(shasum -a 256 "$stage/SHA256SUMS" | cut -d' ' -f1)
-  fi
-  # RT-03: copy into a root-owned 0700 temp dir inside sudo and verify SHA256SUMS + binary digest
-  # before touching $dest, closing the post-handover / pre-sudo staging TOCTOU window.
-  SUDO_ASKPASS="$bin_path" DISPLAY="${DISPLAY:-:0}" sudo -A sh -c "
+# --- rt03 begin (native/Tests/VaultCoreTests/InstallerTests.swift runs these functions by extracting them)
+# RT-03: who may answer sudo's password prompt. Only an installed build nothing running as you could have replaced:
+# a regular file owned by root, every folder above it owned by root, none of them group or world writable, and a
+# valid signature. A first install, or any doubt, gets plain sudo, which asks in this terminal. Never a file in $stage:
+# any program running as you can write there.
+trusted_askpass() {
+  f=$1
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  d=$f
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    [ ! -L "$d" ] || return 1
+    o=$(stat -f '%Su' "$d") && m=$(stat -f '%Lp' "$d") || return 1
+    [ "$o" = root ] || return 1
+    case "$m" in *[2367]? | *[2367]) return 1 ;; esac
+    d=$(dirname "$d")
+  done
+  codesign --verify --strict "$f" >/dev/null 2>&1
+}
+# sudo with the installed build's panel when it is trusted, else in this terminal.
+rsudo() {
+  for a in "$dest/hushporter" "$legacy"; do
+    if trusted_askpass "$a"; then SUDO_ASKPASS="$a" DISPLAY="${DISPLAY:-:0}" sudo -A "$@"; return; fi
+  done
+  sudo "$@"
+}
+
+# RT-03: the hashes of the signed files are taken right after signing, before any panel waits, and travel to root on
+# sudo's stdin. Root copies $stage into a folder only root can write and keeps the copy only if every file in it
+# matches those hashes (and nothing else is there): a file swapped while the panel waited aborts the install. The
+# handover and the install both use that copy, never $stage again. The record is root's, 0400.
+rdir=""
+record() {
+  expected=$(cd "$stage" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do shasum -a 256 "$f"; done)
+  [ -n "$expected" ] || { echo "install.sh: nothing staged" >&2; exit 1; }
+  rdir=$(printf '%s\n' "$expected" | rsudo sh -c "
     set -eu
-    rstage=\$(mktemp -d /var/root/hp-stage.XXXXXX 2>/dev/null || mktemp -d /tmp/hp-root-stage.XXXXXX)
-    trap 'rm -rf \"\$rstage\"' EXIT
-    chmod 700 \"\$rstage\"
-    chown root:wheel \"\$rstage\"
-    cp '$bin_path' \"\$rstage/hushporter\"
-    got_bin=\$(shasum -a 256 \"\$rstage/hushporter\" | cut -d' ' -f1)
-    [ \"\$got_bin\" = '$expected_bin_sha' ] || { echo 'install.sh: staged hushporter changed before sudo; aborting' >&2; exit 1; }
-    cp '$stage/gate/hushporter-gate' \"\$rstage/hushporter-gate\"
-    cp '$stage/mcp/hushporter-mcp' \"\$rstage/hushporter-mcp\"
-    cp '$stage/import/hushporter-import-helper' \"\$rstage/hushporter-import-helper\"
-    cp '$here/native/Resources/zxcvbn.js' \"\$rstage/zxcvbn.js\"
-    cp '$here/native/Resources/zxcvbn-LICENSE.txt' \"\$rstage/zxcvbn-LICENSE.txt\"
-    cp -R '$stage/mod' \"\$rstage/mod\"
-    cp -R '$stage/browser' \"\$rstage/browser\"
-    if [ -n '$expected_sums_sha' ]; then
-      cp '$stage/SHA256SUMS' \"\$rstage/SHA256SUMS\"
-      got_sums=\$(shasum -a 256 \"\$rstage/SHA256SUMS\" | cut -d' ' -f1)
-      [ \"\$got_sums\" = '$expected_sums_sha' ] || { echo 'install.sh: SHA256SUMS changed before sudo; aborting' >&2; exit 1; }
-      (cd \"\$rstage\" && shasum -a 256 -c SHA256SUMS >/dev/null) || { echo 'install.sh: staged file tampered before sudo; aborting' >&2; exit 1; }
-    fi
+    r=\$(mktemp -d /private/var/tmp/hushporter-install.XXXXXX)
+    chown root:wheel \"\$r\" && chmod 700 \"\$r\"
+    cat > \"\$r/EXPECTED\"
+    cp -R '$stage/.' \"\$r/\"
+    bad() { rm -rf \"\$r\"; echo \"install.sh: \$1; nothing was installed\" >&2; exit 1; }
+    [ -z \"\$(find \"\$r\" -type l)\" ] || bad 'a staged file is a link'
+    [ \"\$(cd \"\$r\" && find . -type f ! -name EXPECTED | wc -l | tr -d ' ')\" = \"\$(wc -l < \"\$r/EXPECTED\" | tr -d ' ')\" ] || bad 'the staged files changed before sudo'
+    (cd \"\$r\" && shasum -a 256 -c EXPECTED >/dev/null 2>&1) || bad 'a staged file changed before sudo'
+    [ \"\$(shasum -a 256 \"\$r/zxcvbn.js\" | cut -d' ' -f1)\" = f42c651f40506acb6b662490f338dd47a5951d3312039c4ab8fe5090484f351a ] || bad 'zxcvbn.js is not the pinned file'
+    [ \"\$(shasum -a 256 \"\$r/zxcvbn-LICENSE.txt\" | cut -d' ' -f1)\" = 8fd6c9ffe44291acd207a4d3cf7d6db5ac05f585ee1cf45db9fc6b153b08990f ] || bad 'the zxcvbn licence is not the pinned file'
+    chown -R root:wheel \"\$r\" && chmod -R go-w,a+rX \"\$r\" && chmod 0400 \"\$r/EXPECTED\"
+    echo \"\$r\"
+  ") || { echo "install.sh: could not make the root-owned copy of the build; nothing was installed" >&2; exit 1; }
+  case "$rdir" in /private/var/tmp/hushporter-install.*) ;; *) echo "install.sh: unexpected root copy path; refusing" >&2; exit 1 ;; esac
+  [ "$(stat -f '%Su %Lp' "$rdir")" = "root 755" ] || { echo "install.sh: the build copy is not root-owned; refusing" >&2; exit 1; }
+}
+put() {
+  which=$1
+  # Inside the root shell: the recorded hashes, read as root from the 0400 file, must still match every file.
+  rsudo sh -c "
+    set -eu
+    r='$rdir'
+    [ \"\$(stat -f '%Su %Lp' \"\$r/EXPECTED\")\" = 'root 400' ] || { echo 'install.sh: hash record changed; aborting' >&2; exit 1; }
+    (cd \"\$r\" && shasum -a 256 -c EXPECTED >/dev/null) || { echo 'install.sh: the build copy changed; aborting' >&2; exit 1; }
     install -d -o root -g wheel -m 755 '$dest'
-    rm -rf '$mod' && cp -R \"\$rstage/mod\" '$mod' && chown -R root:wheel '$mod' && chmod -R go-w,a+rX '$mod'
-    rm -rf '$dest/browser' && cp -R \"\$rstage/browser\" '$dest/browser' && chown -R root:wheel '$dest/browser' && chmod -R go-w,a+rX '$dest/browser'
-    install -o root -g wheel -m 755 \"\$rstage/hushporter\" '$dest/hushporter'
-    install -o root -g wheel -m 755 \"\$rstage/hushporter-gate\" '$dest/hushporter-gate'
-    install -o root -g wheel -m 755 \"\$rstage/hushporter-mcp\" '$dest/hushporter-mcp'
-    install -o root -g wheel -m 755 \"\$rstage/hushporter-import-helper\" '$dest/hushporter-import-helper'
-    install -o root -g wheel -m 644 \"\$rstage/zxcvbn.js\" '$dest/zxcvbn.js'
-    install -o root -g wheel -m 644 \"\$rstage/zxcvbn-LICENSE.txt\" '$dest/zxcvbn-LICENSE.txt'
-    [ ! -f \"\$rstage/SHA256SUMS\" ] || install -o root -g wheel -m 644 \"\$rstage/SHA256SUMS\" '$dest/SHA256SUMS'
+    rm -rf '$mod' && cp -R \"\$r/mod\" '$mod' && chown -R root:wheel '$mod' && chmod -R go-w,a+rX '$mod'
+    rm -rf '$dest/browser' && cp -R \"\$r/browser\" '$dest/browser' && chown -R root:wheel '$dest/browser' && chmod -R go-w,a+rX '$dest/browser'
+    install -o root -g wheel -m 755 \"\$r/$which/hushporter\" '$dest/hushporter'
+    install -o root -g wheel -m 755 \"\$r/gate/hushporter-gate\" '$dest/hushporter-gate'
+    install -o root -g wheel -m 755 \"\$r/mcp/hushporter-mcp\" '$dest/hushporter-mcp'
+    install -o root -g wheel -m 755 \"\$r/import/hushporter-import-helper\" '$dest/hushporter-import-helper'
+    install -o root -g wheel -m 644 \"\$r/zxcvbn.js\" '$dest/zxcvbn.js'
+    install -o root -g wheel -m 644 \"\$r/zxcvbn-LICENSE.txt\" '$dest/zxcvbn-LICENSE.txt'
+    if [ -f \"\$r/SHA256SUMS\" ]; then install -o root -g wheel -m 644 \"\$r/SHA256SUMS\" '$dest/SHA256SUMS'; else rm -f '$dest/SHA256SUMS'; fi
+    if [ '$which' = new ]; then rm -rf \"\$r\"; fi
   "
 }
+
+# --- rt03 end
 
 # M20: SHA256SUMS next to the install, one line per installed file, sorted by path, so a copy of this install can be
 # checked with `shasum -a 256 -c`. write_sums DIR OUT hashes every file under DIR (paths relative to DIR, byte order)
@@ -122,36 +154,19 @@ sign hushporter-gate "$stage/gate/hushporter-gate" "$here/egress/.build/release/
 sign hushporter-mcp "$stage/mcp/hushporter-mcp" "$here/mcp/.build/release/hushporter-mcp"
 # P21: the import parser, sandboxed to pure computation by its own first lines (built with native above).
 sign hushporter-import-helper "$stage/import/hushporter-import-helper" "$here/native/.build/release/hushporter-import-helper"
-
-# What the Touch ID panel must show, printed here before it asks: the panel's code hash is the build the vault goes to.
-commit=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo unknown)
-git -C "$here" diff --quiet HEAD 2>/dev/null || commit="$commit plus uncommitted changes"
-echo "new build: commit $commit, code hash cdhash:$(codesign -dvvv "$stage/new/hushporter" 2>&1 | sed -n 's/^CDHash=//p')"
-echo "the vault move panel must show this code hash; cancel it if it shows another"
-# M14: a first install (no earlier Hushporter, no askpass 0.2) opens the window once, so the Get Started card shows.
+cp "$here/native/Resources/zxcvbn.js" "$here/native/Resources/zxcvbn-LICENSE.txt" "$stage/"
 fresh=1
+upgrade=none
 if [ -x "$dest/hushporter" ] && "$dest/hushporter" --version >/dev/null 2>&1; then
-  fresh=0
-  cmp -s "$stage/new/hushporter" "$dest/hushporter" || "$dest/hushporter" handover "$stage/new/hushporter"
+  fresh=0; upgrade=installed
 elif [ -x "$legacy" ]; then
-  fresh=0
-  echo "moving the askpass 0.2 vault into Hushporter (two sudo panels)"
+  fresh=0; upgrade=legacy
   # The bridge carries 0.2's own identifier, read from its signature: 0.2 hands over only to that.
   old_id=$(codesign -dv "$legacy" 2>&1 | sed -n 's/^Identifier=//p')
   sign "$old_id" "$stage/bridge/hushporter"
-  "$legacy" handover "$stage/bridge/hushporter"
-  put "$stage/bridge/hushporter"
-  "$dest/hushporter" handover "$stage/new/hushporter"
-  # The 0.2 menu bar app holds nothing now; its login item gives way to Hushporter's below.
-  for f in "$HOME"/Library/LaunchAgents/*.plist; do
-    if /usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$f" 2>/dev/null | grep -qx "$legacy"; then
-      launchctl bootout "gui/$(id -u)" "$f" 2>/dev/null || true
-      rm -f "$f"
-    fi
-  done
 fi
-# M20: the list of what is about to be installed; the same sudo step installs it with the files.
-# Never fatal: the vault is already handed over here, so a failure only skips the list and says so.
+# M20: the list of what is about to be installed, one line per installed file; the install step installs it with them.
+# Never fatal: a failure only skips the list and says so.
 # Chained with &&: set -e does not apply on the left of ||, so one failed copy must stop the list, never shorten it.
 image="$stage/image"
 { mkdir -p "$image" \
@@ -162,8 +177,35 @@ image="$stage/image"
   && cp -R "$stage/browser" "$image/browser" \
   && write_sums "$image" "$stage/SHA256SUMS"; \
 } || { rm -f "$stage/SHA256SUMS"; echo "warning: could not write SHA256SUMS; installing without it"; }
-# The new build asks: it now owns the vault, so "Use Touch ID next time" saves the password where it can read it.
-put "$stage/new/hushporter"
+rm -rf "$image"
+# RT-03: from here on only the root-owned copy is used.
+record
+new="$rdir/new/hushporter"
+
+# What the Touch ID panel must show, printed here before it asks: the panel's code hash is the build the vault goes to.
+commit=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo unknown)
+git -C "$here" diff --quiet HEAD 2>/dev/null || commit="$commit plus uncommitted changes"
+echo "new build: commit $commit, code hash cdhash:$(codesign -dvvv "$new" 2>&1 | sed -n 's/^CDHash=//p')"
+echo "the vault move panel must show this code hash; cancel it if it shows another"
+# M14: a first install (no earlier Hushporter, no askpass 0.2) opens the window once, so the Get Started card shows.
+if [ "$upgrade" = installed ]; then
+  cmp -s "$new" "$dest/hushporter" || "$dest/hushporter" handover "$new"
+elif [ "$upgrade" = legacy ]; then
+  echo "moving the askpass 0.2 vault into Hushporter (two sudo panels)"
+  "$legacy" handover "$rdir/bridge/hushporter"
+  put bridge
+  "$dest/hushporter" handover "$new"
+  # The 0.2 menu bar app holds nothing now; its login item gives way to Hushporter's below.
+  for f in "$HOME"/Library/LaunchAgents/*.plist; do
+    if /usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$f" 2>/dev/null | grep -qx "$legacy"; then
+      launchctl bootout "gui/$(id -u)" "$f" 2>/dev/null || true
+      rm -f "$f"
+    fi
+  done
+fi
+# The new build is installed from the root-owned copy; sudo asks through the installed build's panel when that build
+# is trusted (an upgrade), else in this terminal.
+put new
 ls -l "$dest/hushporter" "$dest/hushporter-gate" "$dest/hushporter-mcp" "$dest/hushporter-import-helper" "$dest/zxcvbn.js" "$dest/zxcvbn-LICENSE.txt"
 shasum -a 256 "$stage/new/hushporter" "$dest/hushporter"
 

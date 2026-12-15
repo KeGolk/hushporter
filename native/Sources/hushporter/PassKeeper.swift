@@ -28,7 +28,10 @@ enum PassKeeper {
             Audit.log(.init(kind: "pass", program: pid.flatMap(Proc.realPath), outcome: "refused",
                             reason: "the pass socket refused a program that is not this build of Hushporter"
                                 + (skipped > 0 ? " (and \(skipped) more from it in the minute before, not written)" : "")))
-        }) { req, peer in shared.handle(req, from: PassAsker(pid: peer.pid, chain: chain(of: peer.pid), path: askerPath(of: peer.pid))) }
+        }) { req, peer in
+            shared.handle(req, from: PassAsker(pid: peer.pid, chain: chain(of: peer.pid), path: askerPath(of: peer.pid),
+                                               lineage: PassDesk.kernelLineage(peer.pid)))
+        }
         // A pass the app never ended (a crash, SIGKILL) gives its unlock window back before anything else; a full pass's
         // journal left behind shows its summary.
         FullPassKeeper.install()
