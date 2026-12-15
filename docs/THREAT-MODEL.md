@@ -49,6 +49,15 @@ Residuals after SPEC-1 (vault-health, 2026-10-24, 26/26 unit tests, lands after 
 - Bindings are by real path, not content hash: an in-place rewrite of `/opt/homebrew/bin/gh` keeps its binding.
   Fix path: record the code-signing identity or cdhash at bind time and refuse on change (ROADMAP, new MUST M7).
 
+Residuals after 1.0.1 (2026-12-15):
+- A listed psql run can still write the server's answers to a file from inside its checked SQL (`\o FILE`,
+  `\g FILE`, `\copy ... to FILE`), past the output scrub. The key is not in reach there: psql holds the password
+  only in its environment, and every way to read it into SQL (`\getenv`, a backquote, `\setenv`) is refused. The
+  run's own `-o` and `-L` are refused, and the `-f` file psql runs is the one that was checked (read once, given
+  on standard input).
+- Real egress on Windows trusts the Local Machine ROOT store only. A root Windows would fetch on first use and has
+  not yet put in that store is refused as untrusted: the call fails closed, it is not sent.
+
 Rows 3, 4, 5 and 6 are why output scrubbing alone can never be the answer: once a program the agent controls holds
 the value, the agent can get it out. Scrubbing stays as a second layer, not the guarantee.
 
