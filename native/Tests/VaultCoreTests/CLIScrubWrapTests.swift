@@ -62,3 +62,28 @@ private func wrapped(_ s: String, every n: Int, nl: String) -> [String] {
         #expect(!s.isCut)
     }
 }
+
+/// Leak check seam: with HUSHPORTER_PLANT_FILE set, the value in that file (never printed) goes through the CLI scrubber
+/// base64-wrapped at several widths, fed line by line with idle flushes, and the output lands in HUSHPORTER_PLANT_OUT.
+@Suite struct PlantedScrubRun {
+    @Test func plantedValueThroughTheScrubber() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let pf = env["HUSHPORTER_PLANT_FILE"], let outPath = env["HUSHPORTER_PLANT_OUT"] else { return }
+        let plant = try String(contentsOfFile: pf, encoding: .utf8).split(separator: "\n").first.map(String.init) ?? ""
+        #expect(plant.count >= 24)
+        var out = Data()
+        for width in [76, 16, 3, 1] {
+            let s = Scrubber(secrets: [(name: "PLANT", value: plant)], shapes: false, standIn: false)
+            let b64 = Data(plant.utf8).base64EncodedString()
+            var i = b64.startIndex
+            while i < b64.endIndex {
+                let j = b64.index(i, offsetBy: width, limitedBy: b64.endIndex) ?? b64.endIndex
+                out += s.feed(Data((b64[i..<j] + "\r\n").utf8))
+                out += s.flushIdle()
+                i = j
+            }
+            out += s.feed(Data("plain \(plant) end\n".utf8)) + s.finish()
+        }
+        try out.write(to: URL(fileURLWithPath: outPath))
+    }
+}

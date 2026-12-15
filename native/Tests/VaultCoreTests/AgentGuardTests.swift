@@ -55,6 +55,11 @@ import Testing
         #expect(hso["hookEventName"] as? String == "PreToolUse" && hso["permissionDecision"] as? String == "deny")
         #expect(!(hso["permissionDecisionReason"] as? String ?? "").isEmpty)
         #expect(AgentGuard.beforeOutput(.codex, .allow) == nil, "Codex treats allow without updatedInput as a failed hook")
+        // A shell read of an export under an innocent name, found by its first bytes relative to the agent's folder.
+        let csv: (String) -> Data? = { $0 == "/work/notes.txt" ? Data("name,url,username,password\n".utf8) : nil }
+        #expect(denied(AgentGuard.before(.codex, payload: ["cwd": "/work", "tool_name": "Bash", "tool_input": ["command": "cat notes.txt"]], head: csv)))
+        #expect(denied(AgentGuard.before(.cursor, payload: ["cwd": "/work", "command": "head -5 notes.txt"], head: csv)))
+        #expect(AgentGuard.before(.codex, payload: ["cwd": "/work", "tool_name": "Bash", "tool_input": ["command": "cat other.txt"]], head: csv) == .allow)
         // Codex MCP clipboard tool.
         #expect(denied(AgentGuard.before(.codex, payload: ["tool_name": "mcp__computer__read_clipboard", "tool_input": [:]], head: none)))
 

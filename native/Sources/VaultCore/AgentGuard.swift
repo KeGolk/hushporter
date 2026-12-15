@@ -259,7 +259,7 @@ public enum AgentGuard {
     public static func before(_ agent: Agent, payload: [String: Any], head: (String) -> Data?) -> Verdict {
         switch agent {
         case .cursor:
-            if let cmd = payload["command"] as? String, payload["tool_name"] == nil { return shell(cmd) }
+            if let cmd = payload["command"] as? String, payload["tool_name"] == nil { return shellAndFiles(cmd, cwd: payload["cwd"] as? String, head: head) }
             if let p = payload["file_path"] as? String {
                 let content = (payload["content"] as? String).map { Data($0.utf8) }
                 return path(p, head: content ?? head(p))
@@ -277,12 +277,30 @@ public enum AgentGuard {
             if ["Bash", "run_shell_command", "shell", "exec_command", "local_shell"].contains(tool) || (agent == .codex && tool == "apply_patch") {
                 if tool == "apply_patch" { return .allow }
                 let cmd = (input as? [String: Any])?["command"]
-                if let s = cmd as? String { return shell(s) }
-                if let a = cmd as? [String] { return shell(a.joined(separator: " ")) }
+                let cwd = ((input as? [String: Any])?["dir_path"] as? String) ?? (payload["cwd"] as? String)
+                if let s = cmd as? String { return shellAndFiles(s, cwd: cwd, head: head) }
+                if let a = cmd as? [String] { return shellAndFiles(a.joined(separator: " "), cwd: cwd, head: head) }
                 return .allow
             }
             return pathsVerdict(paths(in: input), head: head)
         }
+    }
+
+    /// A shell command, and the files its plain words name (relative to `cwd`) by their first 4 KB: an export under an
+    /// innocent name is caught as the mod catches it. Globs, `cd` and variables are not resolved (see the type's note).
+    static func shellAndFiles(_ command: String, cwd: String?, head: (String) -> Data?) -> Verdict {
+        if case .deny(let m) = shell(command) { return .deny(m) }
+        let home = NSHomeDirectory()
+        for seg in segments(command) {
+            for w in seg.dropFirst() where !w.hasPrefix("-") && !w.isEmpty && w.rangeOfCharacter(from: CharacterSet(charactersIn: "*?[{$")) == nil {
+                var p = w.hasPrefix("~/") ? home + w.dropFirst() : w
+                if !p.hasPrefix("/") { guard let cwd else { continue }; p = (cwd as NSString).appendingPathComponent(p) }
+                if let h = head(p), let why = exportSignature(h) {
+                    return .deny("hushporter: refused, this command touches a password manager export (\(w) \(why)); reading it would put every password in it into the transcript. Import it instead: `\(bin) import FILE`.")
+                }
+            }
+        }
+        return .allow
     }
 
     static func pathsVerdict(_ ps: [String], head: (String) -> Data?) -> Verdict {
