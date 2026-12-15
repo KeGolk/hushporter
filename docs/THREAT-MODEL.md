@@ -97,6 +97,9 @@ Residuals after 1.0.1 (2026-12-15):
   output is not scrubbed (Cursor has no output rewrite). Not ported from the Claude mod: glob, `cd` and variable
   resolution of the files a command reaches, and the helper version check. Claude Desktop, VS Code, Windsurf and
   Zed have no hook: give them keys only through the MCP tools.
+  Codex CLI and Cursor were run live with the hooks on 2026-12-15 (a planted export was refused, a printed token
+  came back as its shape). Gemini CLI could not log in from this Mac, so its adapter is checked against the
+  documented hook payloads only.
 - MCP: `hushporter-mcp` checks that the gate port is served by the installed gate before it fetches the manifest,
   but a process of the same user could take the port between the check and the fetch. The manifest's free-text
   notes reach the model as text.
