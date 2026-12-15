@@ -105,10 +105,24 @@ function fillPage(wantOrigin, username, password, otp, opts) {
   return filled.length ? { filled } : refuse("no eligible same-origin login fields in that form");
 }
 
+// RT-02: the token the host gave this extension when a person paired it (Touch ID in Hushporter's panel). Every message
+// to the host carries it; the host keeps only its hash, and believes nothing from a copy of this extension without it.
+const TOKEN_KEY = "hushporterPairToken";
+async function pairToken() {
+  try { const t = (await chrome.storage.local.get(TOKEN_KEY))[TOKEN_KEY]; return typeof t === "string" ? t : null; } catch { return null; }
+}
+
 async function onRequest(msg, from) {
-  if (msg.type !== "fill") return;
+  const token = await pairToken();
   // On the port the request came in on: a reply on another port goes to a host nobody is waiting on.
-  const answer = extra => { try { from.postMessage({ id: msg.id, ...extra }); } catch { /* the host is gone */ } };
+  const send = body => { try { from.postMessage(body); } catch { /* the host is gone */ } };
+  if (msg.type === "pair") {
+    if (typeof msg.token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(msg.token)) return send({ id: msg.id, ok: false, token });
+    await chrome.storage.local.set({ [TOKEN_KEY]: msg.token });
+    return send({ id: msg.id, ok: true, token: msg.token });
+  }
+  if (msg.type !== "fill") return;
+  const answer = extra => send({ id: msg.id, ...extra, token });
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab || !tab.url) return answer({ ok: false, why: "no tab is in front" });
   const wantOrigin = originOf(msg.site);
@@ -148,6 +162,7 @@ function connect() {
     const p = chrome.runtime.connectNative(HOST);
     port = p;
     p.onMessage.addListener(m => { retry = 5000; onRequest(m, p); });
+    pairToken().then(token => { try { p.postMessage({ type: "hello", token }); } catch { /* the host is gone */ } });
     p.onDisconnect.addListener(() => {
       if (port === p) port = null;
       retry = Date.now() - started < 10000 ? Math.min(retry * 2, 300000) : 5000;
