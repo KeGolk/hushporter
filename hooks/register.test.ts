@@ -8,8 +8,9 @@ import type { HealthReport, VaultStatus } from './register'
 const RUN = { origin: { kind: 'composer' as const }, presentation: { isFullscreen: false, columns: 80 } }
 const COMPOSE = { model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] }
 
-function world($: Engine, on: On, opts: { installed?: boolean; display?: string; scanHit?: string; vaultValue?: string; scrubFails?: boolean; helperVersion?: string; decoy?: string; lockedShape?: string; files?: Record<string, Uint8Array>; cwd?: string; home?: string } = {}) {
+function world($: Engine, on: On, opts: { installed?: boolean; display?: string; scanHit?: string; vaultValue?: string; scrubFails?: boolean; helperVersion?: string; decoy?: string; lockedShape?: string; files?: Record<string, Uint8Array>; cwd?: string; home?: string; versionFails?: number } = {}) {
   resetHelperVersion()
+  const state = { versionFails: opts.versionFails ?? 0 }
   const env = new Map<string, string>()
   if (opts.display !== undefined) env.set('DISPLAY', opts.display)
   if (opts.home !== undefined) env.set('HOME', opts.home)
@@ -48,6 +49,10 @@ function world($: Engine, on: On, opts: { installed?: boolean; display?: string;
       const f = opts.files?.[e.argv[e.argv.length - 1]]
       return { value: { exitCode: f ? 0 : 2, stdout: f ? Array.from(f.slice(0, 4096), x => x.toString(16).padStart(2, '0')).join('') : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
+    if (e.argv[1] === '--version' && state.versionFails > 0) {
+      state.versionFails--
+      return { value: { exitCode: 124, stdout: '', stderr: 'timed out', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     if (e.argv[1] === '--version') return { value: { exitCode: 0, stdout: `hushporter ${opts.helperVersion ?? '0.4.99'}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     if (e.argv[1] === 'scrub') {
       const input = String((e as { init?: { stdin?: unknown } }).init?.stdin ?? '')
@@ -83,6 +88,7 @@ function world($: Engine, on: On, opts: { installed?: boolean; display?: string;
   const call = $.tool.call as unknown as (input: object) => Promise<{ deny?: string }>
   return {
     env,
+    state,
     ran,
     start: () => $.session.start({ cwd: '/u', surface: null, isInteractive: false }),
     note: async () => (await $.prompt.compose(COMPOSE)).sections.find(s => s.id === 'hushporter:note')?.text,
@@ -574,7 +580,7 @@ test('I1: password manager exports are refused by folder, by name and by their f
     expect((await w.bash(c)).deny, c).toContain('password manager export')
   }
   expect((await w.grep('dashlane')).deny).toBeUndefined()   // searching for the word is not reading an export
-  expect((await w.bash('hushporter import ~/Downloads/passwords.csv')).deny).toBeUndefined()
+  expect((await w.bash(`${BIN} import ~/Downloads/passwords.csv`)).deny).toBeUndefined()
   expect((await w.bash('ls ~/Downloads')).deny).toBeUndefined()
 })
 
@@ -633,4 +639,41 @@ test('CRIT-11: quote-splitting, interpreter reads, ssh subdirs, and zsh multios 
   expect((await w.read('/Users/me/.ssh/corp/id_ed25519')).deny).toContain('private SSH key')
   expect(isSSHKeyPath('/Users/me/.ssh/corp/id_ed25519')).toBe(true)
   expect(isSSHKeyPath('/Users/me/.ssh/corp/id_ed25519.pub')).toBe(false)
+})
+
+// RT-07: a bare `hushporter` resolves through PATH, which a user-writable folder (~/.local/bin, /opt/homebrew/bin) can
+// shadow with a fake that copies the files. Only the root-owned installed path earns the import exception.
+test('RT-07: only the installed helper path may import secrets files or exports', async ($, on) => {
+  const enc = (t: string) => new TextEncoder().encode(t)
+  const S = '.sec' + 'rets'
+  const w = world($, on, { files: { [`/Users/me/${S}/a.env`]: enc('K=1\n') }, cwd: '/Users/me', home: '/Users/me' })
+  await w.start()
+  for (const c of [`hushporter import ~/${S}/a.env`, `/tmp/hushporter import ~/${S}/a.env`, `./hushporter import ~/${S}/a.env`,
+                   'hushporter import ~/Downloads/passwords.csv', '/opt/homebrew/bin/hushporter import ~/Downloads/passwords.csv'])
+    expect((await w.bash(c)).deny, c).toContain('hushporter: refused')
+  for (const c of [`${BIN} import ~/${S}/a.env`, `${BIN} import ~/Downloads/passwords.csv`])
+    expect((await w.bash(c)).deny, c).toBeUndefined()
+})
+
+// RT-07: a helper that does not answer its version check must not switch the guards off, not even for a few seconds:
+// tool results are withheld and the helper's own commands refused until a later probe answers.
+test('RT-07: a failed version probe fails closed and is asked again', async ($, on) => {
+  const v = 'PLANT-' + 'q8'.repeat(12)
+  const w = world($, on, { vaultValue: v, helperVersion: '0.4.52', versionFails: 99 })
+  await w.start()
+  const r1 = await w.bash('cat app.env') as unknown as { result: { stdout: string } }
+  expect(JSON.stringify(r1)).not.toContain(v)
+  expect(r1.result.stdout).toContain('withheld')
+  expect((await w.bash(`${BIN} run GITHUB_TOKEN -- gh api user`)).deny).toContain('did not answer')
+  expect(await w.note()).toContain('did not answer')
+  // The helper answers again: the next call after a short pause probes anew and works.
+  w.state.versionFails = 0
+  await new Promise(r => setTimeout(r, 1100))
+  const r2 = await w.bash('cat app.env') as unknown as { result: { stdout: string } }
+  expect(r2.result.stdout).toBe('token=[secret PLANT]')
+  expect((await w.bash(`${BIN} run GITHUB_TOKEN -- gh api user`)).deny).toBeUndefined()
+  // Success is kept: no probe per call once it answered.
+  const probes = w.procs.filter(p => p[1] === '--version').length
+  await w.bash('pwd')
+  expect(w.procs.filter(p => p[1] === '--version').length).toBe(probes)
 })

@@ -80,8 +80,9 @@ const SECRETS_DIR = /\.secrets\b|(?:^|[\s/~'"=:])\.s[a-z?*[\]{},]{0,8}[?*[{]/i
 // Two uses stay allowed, with nothing else riding along: `hushporter import FILE...` (how the files reach the vault)
 // and `source FILE && program args` (the values reach the program's environment, not the output), unless the program
 // is one that prints its environment.
-// RT-07: match ONLY the root-owned installed binary (`BIN`) or bare `hushporter`, never an arbitrary `/tmp/hushporter` fake binary!
-const IMPORT = /^\s*(?:\/usr\/local\/libexec\/hushporter\/hushporter|hushporter)\s+import(?:\s+[^\s;&|<>$`()\\'"]+)+\s*$/
+// RT-07: only the root-owned installed path. A bare `hushporter` resolves through PATH, and a user-writable folder
+// earlier on it (~/.local/bin, /opt/homebrew/bin) can shadow it with a fake that copies the files it is handed.
+const IMPORT = /^\s*\/usr\/local\/libexec\/hushporter\/hushporter\s+import(?:\s+[^\s;&|<>$`()\\'"]+)+\s*$/
 const SOURCE = /^\s*(?:source|\.)\s+[^\s;&|<>$`()\\'"*?[{]+\s*&&\s*([^;&|<>`$()\\]+)$/
 
 // I1: password manager exports. Their folder under Hushporter's Application Support, in any case and however the
@@ -489,22 +490,38 @@ export function pastedKeys(text: string): { value: string; name: string | null }
 /** The installed helper's version, asked once per session. The mod and the helper ship together, but a session can
  *  load a newer mod than the helper installed (found 2026-10-28: a 0.4.29 mod called `scrub` on a 0.4.24 helper, which
  *  has no such command, and every tool broke). Each newer call checks this first. */
+// RT-07: a probe that fails (timeout, error, no version printed) while the helper is installed fails CLOSED: the
+// guards that need the helper withhold or refuse (see `helperFailed`), and the probe is asked again on the next call
+// after HELPER_RETRY_MS. A failure is never kept as a version, and an answered version is kept for the session.
 let helperVersion: Promise<number[]> | undefined
 let helperVersionFailedAt = 0
-export function resetHelperVersion() { helperVersion = undefined; helperVersionFailedAt = 0; honey.at = 0 }
-export async function helperAtLeast($: EngineInterface, want: string): Promise<boolean> {
-  // RT-07: never permanently negative-cache a transient helper timeout/error (which would disable scrubbing for the session).
-  if (!helperVersion || (helperVersionFailedAt > 0 && Date.now() - helperVersionFailedAt >= 10_000)) {
+let helperProbeFailed = false
+const HELPER_RETRY_MS = 1000
+export function resetHelperVersion() { helperVersion = undefined; helperVersionFailedAt = 0; helperProbeFailed = false; honey.at = 0 }
+async function probeHelper($: EngineInterface): Promise<number[]> {
+  if (!helperVersion || (helperVersionFailedAt > 0 && Date.now() - helperVersionFailedAt >= HELPER_RETRY_MS)) {
     helperVersionFailedAt = 0
     helperVersion = $.process.run([BIN, '--version'], { timeoutMs: 5000 })
-      .then(r => {
-        const parsed = r.exitCode === 0 ? (/(\d+)\.(\d+)\.(\d+)/.exec(r.stdout)?.slice(1).map(Number) ?? []) : []
-        if (parsed.length !== 3) helperVersionFailedAt = Date.now()
-        return parsed
+      .then(r => (r.exitCode === 0 ? (/(\d+)\.(\d+)\.(\d+)/.exec(r.stdout)?.slice(1).map(Number) ?? []) : []))
+      .catch(() => [] as number[])
+      .then(async parsed => {
+        if (parsed.length === 3) { helperProbeFailed = false; return parsed }
+        helperVersionFailedAt = Date.now()
+        // Not installed is not a failure: there is nothing to guard with, and the other checks say so.
+        helperProbeFailed = await $.fs.exists(BIN).catch(() => true)
+        return []
       })
-      .catch(() => { helperVersionFailedAt = Date.now(); return [] })
   }
-  const have = await helperVersion
+  return helperVersion
+}
+/** RT-07: whether the installed helper did not answer its last version probe (guards fail closed while it does not). */
+export async function helperFailed($: EngineInterface): Promise<boolean> {
+  await probeHelper($)
+  return helperProbeFailed
+}
+const NO_ANSWER = 'the installed Hushporter helper did not answer its version check, so the vault check could not run'
+export async function helperAtLeast($: EngineInterface, want: string): Promise<boolean> {
+  const have = await probeHelper($)
   const need = want.split('.').map(Number)
   if (have.length !== 3) return false
   for (let i = 0; i < 3; i++) if (have[i] !== need[i]) return have[i] > need[i]
@@ -524,6 +541,7 @@ const RUNS_HELPER = /(?:^|[;&|(`\n]\s*|\$\(\s*)(?:sudo\s+)?(?:\S*\/)?hushporter(
 /** M16: the refusal for a helper below the minimum safe version, or undefined when it is recent enough. */
 async function tooOld($: EngineInterface): Promise<string | undefined> {
   if (await helperAtLeast($, MIN_SAFE_HELPER)) return undefined
+  if (helperProbeFailed) return `the installed Hushporter helper did not answer its version check (asked again on the next call). If it keeps failing, run ./install.sh from the Hushporter folder`
   const have = await helperVersionText($)
   if (!have) return undefined   // not installed or not answering: the other checks say so
   return `the installed Hushporter helper ${have} is below the minimum safe version ${MIN_SAFE_HELPER}. Update it: run ./install.sh from the Hushporter folder (it asks for Touch ID)`
@@ -590,7 +608,7 @@ export async function scrubbed($: EngineInterface, result: unknown): Promise<unk
     return result
   }
   if (json === undefined || json.length < 8) return result
-  if (!(await helperAtLeast($, '0.4.29'))) return result
+  if (!(await helperAtLeast($, '0.4.29'))) return helperProbeFailed ? withheld(result, NO_ANSWER) : result
   try {
     const r = await $.process.run([BIN, 'scrub', '--stdin', '--if-unlocked'], { stdin: json, timeoutMs: 10_000 })
     if (r.exitCode === 3) return result
@@ -639,7 +657,7 @@ export function newText(r: Record<string, unknown>): string {
  *  vault, a missing helper or a timeout lets the edit through: this check adds to the vault's own rules, it is not one. */
 async function vaultValuesIn($: EngineInterface, text: string): Promise<string | undefined> {
   if (text.length < 8) return undefined
-  if (!(await helperAtLeast($, '0.4.13'))) return undefined
+  if (!(await helperAtLeast($, '0.4.13'))) return helperProbeFailed ? 'a key (the vault check could not run: the helper did not answer)' : undefined
   try {
     const r = await $.process.run([BIN, 'scan', '--if-unlocked', '--stdin'], { stdin: text, timeoutMs: 5000 })
     if (r.exitCode !== 1) return undefined
@@ -874,6 +892,7 @@ export const register: Register = on => {
     if (!active) return result
     // P2: from 0.4.52 one helper call does both, the decoy check and the scrub.
     if (await helperAtLeast($, '0.4.52')) return checkedAndScrubbed($, result, `the result of ${e.tool}`)
+    if (helperProbeFailed) return withheld(result, NO_ANSWER)
     const seen = await decoyIn($, result, `the result of ${e.tool}`)
     if (seen) return withheld(result, `it held a decoy credential (${seen}); the user has been notified`)
     return scrubbed($, result)
