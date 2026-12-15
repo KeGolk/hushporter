@@ -333,6 +333,8 @@ test('rclone commands that print its config or a token are refused; the ones tha
     'rclone config create gdrive drive scope drive', 'rclone config update gdrive scope drive', 'rclone config reconnect gdrive:', 'rclone config unset gdrive team_drive',
     'rclone config reconnect gdrive: 2>/dev/null', 'rclone config create gdrive drive > /tmp/out.txt', 'rclone config reconnect gdrive: && echo done >/dev/null',
     'rclone config reconnect gdrive: | tee /dev/null', 'rclone config create a drive >/dev/null; rclone config create b drive',
+    // A write the plain text hides behind quotes is refused even when another write in the line goes to /dev/null.
+    'rclone config create a drive >/dev/null; rclone con""fig create b drive', 'rclone config create --help; rclone "config" create b drive >/dev/null',
     // A backslash at a line's end joins the lines into one command.
     'rclone config \\\n  show', 'rclone \\\n  config create gdrive drive \\\n  scope drive', 'rclone --config /tmp/c \\\n  reveal fixture-value-not-a-key']) {
     const deny = (await w.bash(c)).deny

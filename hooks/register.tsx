@@ -386,6 +386,9 @@ function dequotedLeakOf(command: string): string | undefined {
   const src = SOURCE.exec(command)
   const allowSource = Boolean(src && !DUMPS.test(src[1]))
   const allowImport = IMPORT.test(command)
+  const plainRcloneWrites = [...joined.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, '""').matchAll(RCLONE_WRITES)]
+    .filter(m => !/\s(?:-h|--help)(?=\s|$)/.test(m[1])).length
+  let rcloneWrites = 0
   for (const seg of shellWords(joined, '~')) {
     const words = seg.map(w => (w === undefined ? '' : unescapeGlob(w)))
     let p = 0
@@ -418,9 +421,11 @@ function dequotedLeakOf(command: string): string | undefined {
     if (progLower === 'rclone') {
       const reconstructed = words.slice(p).join(' ')
       for (const [re, why] of LEAKS) if (re.test(reconstructed)) return why
+      // shellWords drops redirections, so `>/dev/null` cannot be judged here. leakOf already judged every write it
+      // could read in the plain text; a write seen only once the quotes are gone (`rclone con""fig create`) is refused.
       for (const m of reconstructed.matchAll(RCLONE_WRITES)) {
-        const after = reconstructed.slice((m.index ?? 0) + m[0].length)
-        if (!rcloneWriteOnlyToNull(m[1], after)) return 'prints the rclone remote it writes, token included (add `>/dev/null` to it)'
+        if (/\s(?:-h|--help)(?=\s|$)/.test(m[1])) continue
+        if (++rcloneWrites > plainRcloneWrites) return 'prints the rclone remote it writes, token included (add `>/dev/null` to it)'
       }
     }
     for (const rawW of words) {
