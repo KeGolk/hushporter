@@ -42,9 +42,9 @@ private func wrapped(_ s: String, every n: Int, nl: String) -> [String] {
         #expect(String(decoding: s.flushIdle(), as: UTF8.self) == "ready> ")
         // The first line of a wrapped encoding stays held while the program is quiet...
         let lines = wrapped(b64, every: 8, nl: "\n")
-        _ = s.feed(Data(("note\n" + lines[0]).utf8))
-        let idle = String(decoding: s.flushIdle(), as: UTF8.self)
-        #expect(idle == "note\n")
+        // (a finished line that cannot start a value goes out from feed at once; the timer adds nothing of the encoding)
+        let now = s.feed(Data(("note\n" + lines[0]).utf8)) + s.flushIdle()
+        #expect(String(decoding: now, as: UTF8.self) == "note\n")
         // ...and the rest arriving later is cut, with none of the encoding out.
         var rest = Data()
         for l in lines.dropFirst() { rest += s.feed(Data(l.utf8)); rest += s.flushIdle() }

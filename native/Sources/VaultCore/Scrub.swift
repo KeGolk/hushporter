@@ -671,7 +671,19 @@ public final class Scrubber: @unchecked Sendable {
         cut = max(table.decodedCut(pending, at: cut), lineEnd)
         // RT-08 (CLI): a run scrubber keeps `wrapHold` bytes back, whole lines included, so a value encoded and wrapped
         // across lines is still whole in `pending` when the composed check runs. `flushIdle` releases what cannot start one.
-        if !standIn, table.wrapHold > 0 { cut = min(cut, max(0, pending.count - table.wrapHold)) }
+        if !standIn, table.wrapHold > 0 {
+            cut = min(cut, max(0, pending.count - table.wrapHold))
+            // Finished lines still go out at once when nothing in them could start a value in any form: only the lines
+            // from the first such position on are held for the wrapped check.
+            if lineEnd > cut, !stopped {
+                let p = [UInt8](pending)
+                var first = lineEnd
+                for i in cut..<lineEnd where p[i] != 0x0A && p[i] != 0x0D {
+                    if p[i] == 0x25 || p[i] == 0x5C || p[i] == 0x26 || table.couldStartMatch(Array(p[i...])) { first = i; break }
+                }
+                if let nl = p[cut..<first].lastIndex(of: 0x0A) { cut = nl + 1 }
+            }
+        }
         if stopped { pending = Data(); return Data() }
         // Never cut inside an escape: one split there reads as other characters on both sides. Padding is collapsed,
         // so an entity, %XX, %25XX or \\uXXXX is at most 16 bytes.
