@@ -48,7 +48,11 @@ enum AgentsCommand {
                 catch { print("\(s.agent.name): could not write \(where_): \(error.localizedDescription)"); failed = true }
             }
         }
-        for g in AgentGuard.Agent.allCases { failed = !guardHooks(g, home: home, dry: dry, undo: undo) || failed }
+        // The hooks run the installed helper: one that cannot answer them yet (an older install) would make Cursor block
+        // every command, so they are added only once it answers.
+        let helperAnswers = undo || dry || test || installedHelperAnswers()
+        if !helperAnswers { print("Agent hooks: the installed helper does not answer them yet. Install this version (./install.sh), then run hushporter agents connect again") }
+        for g in AgentGuard.Agent.allCases where helperAnswers { failed = !guardHooks(g, home: home, dry: dry, undo: undo) || failed }
         if !test { failed = !claudeCode(server: server, dry: dry, undo: undo) || failed }
         if !undo { for line in unguardedLines(home: home) { print(line) } }
         print(undo ? "done. Restart the agents that were running." : "done. Restart the agents that were running; then `hushporter doctor agents` checks them.")
@@ -155,6 +159,18 @@ enum AgentsCommand {
         let clean = String(decoding: s.feed(Data(text.utf8)) + s.finish(), as: UTF8.self)
         if clean != text, let out = AgentGuard.afterOutput(g, scrubbed: clean) { FileHandle.standardOutput.write(out) }
         exit(0)
+    }
+
+    /// Whether the installed helper answers a hook call: an allowed Cursor shell check comes back as allow.
+    static func installedHelperAnswers() -> Bool {
+        let p = Process(), inp = Pipe(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: AgentGuard.bin); p.arguments = ["agents", "hook", "cursor", "pre"]
+        p.standardInput = inp; p.standardOutput = out; p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        inp.fileHandleForWriting.write(Data(#"{"command":"true","cwd":"/"}"#.utf8)); try? inp.fileHandleForWriting.close()
+        let d = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return p.terminationStatus == 0 && ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["permission"] as? String == "allow"
     }
 
     /// The first 4 KB of a regular file, never following a final symlink; nil when it is not one.
