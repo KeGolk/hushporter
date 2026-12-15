@@ -114,7 +114,7 @@ public final class MCPServer: @unchecked Sendable {
 
     private static let legacyProtocol = "2025-06-18"
     private static let modernProtocol = "2026-07-28"
-    private static let serverInfo = ["name": "hushporter", "version": "1.0.0"]
+    private static let serverInfo = ["name": "hushporter", "version": "1.0.1"]
     private static let instructions = "Use list_keys, then http_request or run_with_keys. You never see key values; do not ask the user to paste one."
 
     /// Version and capabilities belong to this request. Legacy tool calls arrive without them.

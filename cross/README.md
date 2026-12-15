@@ -1,6 +1,6 @@
 # Hushporter for Linux and Windows
 
-Status: Version 1.0.0 released (2026-12-11) for Linux (`amd64`/`arm64`), Windows (`amd64`/`arm64`), and cross-testing on macOS. The Mac keeps its Swift gate (`native/` + `egress/` + `mcp/`).
+Status: Version 1.0.1 released (security release, 2026-12-15; first public release 1.0.0 on 2026-12-11) for Linux (`amd64`/`arm64`), Windows (`amd64`/`arm64`), and cross-testing on macOS. The Mac keeps its Swift gate (`native/` + `egress/` + `mcp/`).
 
 The gate on these systems is the Stand-in Go swap point (`../protocol/impl-go`, package `swappoint`), wrapped by `cross/cmd/hushporter` with OS hardening, native prompt adapters, 22 open-source ecosystem connectors, `HPVAULT1` portable bundles, `HPSYNC1` cross-device sync, and `HPLIC1` offline licensing.
 

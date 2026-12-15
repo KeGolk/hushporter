@@ -4,7 +4,7 @@ import VaultCore
 // hushporter: one binary, several roles. As SUDO_ASKPASS / SSH_ASKPASS it is called with the prompt as its
 // only argument, so any first argument that is not a known command means "askpass". No command prints a value.
 
-let appVersion = "1.0.0"
+let appVersion = "1.0.1"
 
 @MainActor
 func askpass(prompt: String) -> Never {

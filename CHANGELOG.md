@@ -3,6 +3,51 @@
 Every security-relevant change, in plain words. Newest first. Versions are the helper's (`hushporter --version`);
 the mod's version in `.claude-plugin/plugin.json` moves with it.
 
+## 1.0.1 (2026-12-15)
+
+Security release. Vault format, stand-in handles and the Stand-in wire format are unchanged.
+
+Security:
+- The gate gives legacy `sigv4` grants the same approval, hold, quota, rate and hours checks as every other grant,
+  needs exactly one handle and one `Authorization`, refuses repeated `x-amz-*` headers and presigned queries, and
+  computes the body hash itself instead of signing one the client chose.
+- The gate's scrub catches a value written as base64 (any alignment, URL-safe, unpadded, line-wrapped), hex,
+  JSON-escaped or percent-encoded, in buffered and streamed answers.
+- Paths with `;`, `\`, `//`, `.`/`..` segments or encoded separators are refused where a grant denies paths, and a
+  second `Content-Type`, `Content-Length` or `Authorization` header is refused. Request heads have a size limit.
+- The Postgres gate verifies its upstream against the system trust roots only, needs TLS 1.2 or later, and finishes
+  SCRAM before it accepts the server. MD5 and cleartext passwords are refused unless the grant sets
+  `tls: require`, and then only after TLS is up.
+- `hushporter run`: a child's `PATH` holds the program's real directory and the system directories, plus the fixed
+  interpreter homes (`/opt/homebrew/bin`, `/usr/local/bin`) when the program is a script that names one. Listed
+  programs refuse more escapes: `gh -q` clusters, short `aws` option prefixes, and git proxy, CA and protocol
+  settings. Git uses the system CA bundle. `curl` is https only, and flags that write unscrubbed output ask first.
+- Bitwarden passthrough always needs Touch ID. The browser socket only answers this build's own processes. Filling a
+  login needs the page's exact origin and port, skips hidden fields, and fills a one-time code only into a field
+  marked `autocomplete="one-time-code"`.
+- A pending MCP pin is sealed with a keychain key and checked again at approval; JSON-RPC batches are refused.
+- Full-pass approval treats more changes as widening (automatic mode, approvals off, temporary Postgres roles, rate,
+  quota, hours, new hosts, listed subcommands). The item store refuses a rolled-back or tampered manifest.
+- The GitHub App JWT is built from structured claims, and PKCS#8 keys are accepted.
+- The Claude Code hook checks quoted and split words, zsh multi-redirects and the Grep tool for exported values,
+  and asks the helper again after a failed version check.
+- Linux and Windows: real egress uses the system trust roots only; the sync signing key is derived from the
+  unlocked vault and never written to `sync.json`; sync pins the peers it trusts and refuses an older revision;
+  `http://` sync targets are refused; bundles and the vault are only opened after process hardening succeeds.
+- Takes Stand-in 1.0.1 under `protocol/`.
+
+Changed behaviour:
+- `hushporter sync` on Linux and Windows: run `hushporter sync init --target ...` again on each device after updating,
+  then `hushporter sync trust KEY` for each peer. A 1.0.0 `sync.json` keeps its old key fields until then. Push
+  still sends a signed, encrypted revision and no vault items.
+- `hushporter-cloud://` sync targets are refused until Hushporter 2.0.
+- `hushporter mcp` on Linux and Windows now stops with a message that points to `standin --mcp`; the 1.0.0 adapter
+  sent requests to a path the gate does not serve.
+- The hook may refuse a command that only names a protected path such as `~/.ssh`. Reword the command, or run it
+  yourself.
+- Streamed answers through the gate can arrive a little later, because the scrub holds back enough bytes to see an
+  encoded value whole.
+
 ## 1.0.0 (2026-12-11)
 
 Security:

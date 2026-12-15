@@ -8,7 +8,7 @@
 Hushporter lets Claude Code, Codex, Cursor and other AI agents use API keys, tokens, passwords and logins without the
 real value ever reaching the model, a transcript, a log, a command line or a cloud session across **macOS, Linux, and Windows**. Keys live on your device in an encrypted vault (hardware-bound Keychain with Touch ID on macOS; Argon2id + AES-256-GCM with hardened OS prompts on Linux and Windows). When an agent needs one, an approval prompt shows you who is asking and for what, you approve, and the value goes straight to the program or the API that needs it. If anything prints it back, the agent sees `[secret NAME]`.
 
-Release 1.0.0 · macOS (Touch ID), Linux & Windows (`x64`/`arm64`) · FSL-1.1-ALv2 public release
+Release 1.0.1 · macOS (Touch ID), Linux & Windows (`x64`/`arm64`) · FSL-1.1-ALv2 public release
 
 ## What it does
 
@@ -66,7 +66,7 @@ cd hushporter
 
 ### Linux & Windows
 
-Download the `1.0.0` release archive for `linux/amd64`, `linux/arm64`, `windows/amd64`, or `windows/arm64`, or build from `cross/` with Go 1.26+:
+Download the `1.0.1` release archive for `linux/amd64`, `linux/arm64`, `windows/amd64`, or `windows/arm64`, or build from `cross/` with Go 1.26+:
 
 ```bash
 # Linux
