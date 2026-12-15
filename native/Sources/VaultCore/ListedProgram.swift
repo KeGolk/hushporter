@@ -35,6 +35,64 @@ public enum ListedProgram {
         }
     }
 
+    /// What a run reads from a file it was given, read once.
+    public enum Pinned: Equatable { case none, pinned(args: [String], bytes: [UInt8]), refused(String) }
+
+    /// RT-11 (3): psql opens its `-f` file again after the check, so the file could be swapped in between. The runner
+    /// reads the file once, checks those bytes, and gives psql `-f -` with the same bytes on standard input.
+    public static func pinnedInput(_ name: String, _ args: [String]) -> Pinned {
+        guard name == "psql", case .options(let opts, _) = getopt(args, short: psqlShort, long: psqlLong, program: "psql") else { return .none }
+        let files = opts.filter { $0.name == "file" }
+        guard !files.isEmpty else { return .none }
+        guard files.count == 1, let path = files[0].value, !isNonRegularPath(path),
+              let data = readRegularFileBoundedData(path, maxBytes: 1 << 20) else {
+            return .refused("psql -f: one readable regular file <= 1 MiB (stdin, /dev/fd and FIFOs are refused)")
+        }
+        if let why = psqlMeta(String(decoding: data, as: UTF8.self)) { return .refused("psql -f: \(why)") }
+        // The same walk as getopt, rewriting the one file option to `-f -`.
+        var out: [String] = []
+        var i = 0
+        while i < args.count {
+            let a = args[i]
+            if a == "--" { out += args[i...]; break }
+            if a.hasPrefix("--") {
+                let body = a.dropFirst(2)
+                let given = String(body.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)[0])
+                let full = psqlLong[given] != nil ? given : (psqlLong.keys.first { $0.hasPrefix(given) } ?? given)
+                let inline = body.contains("=")
+                if full == "file" {
+                    out += ["-f", "-"]
+                    if !inline { i += 1 }
+                } else {
+                    out.append(a)
+                    if psqlLong[full] == true, !inline, i + 1 < args.count { out.append(args[i + 1]); i += 1 }
+                }
+            } else if a.hasPrefix("-"), a.count > 1 {
+                var rest = Substring(a.dropFirst()), before = ""
+                var done = false
+                while let c = rest.first, !done {
+                    rest = rest.dropFirst()
+                    guard let (full, takes) = psqlShort[c] else { break }
+                    if !takes { before.append(c); continue }
+                    done = true
+                    if full == "file" {
+                        if !before.isEmpty { out.append("-" + before) }
+                        out += ["-f", "-"]
+                        if rest.isEmpty { i += 1 }
+                    } else {
+                        out.append(a)
+                        if rest.isEmpty, i + 1 < args.count { out.append(args[i + 1]); i += 1 }
+                    }
+                }
+                if !done { out.append(a) }
+            } else {
+                out.append(a)
+            }
+            i += 1
+        }
+        return .pinned(args: out, bytes: [UInt8](data))
+    }
+
     // MARK: option parsing
 
     /// One option as the program reads it: its canonical long name and its value, if it takes one.
@@ -110,10 +168,21 @@ public enum ListedProgram {
         let opts: [Opt]
         switch getopt(args, short: psqlShort, long: psqlLong, program: "psql") {
         case .refused(let why): return why
-        case .options(let o, _): opts = o
+        case .options(let o, let positional):
+            opts = o
+            if positional.contains(where: { !psqlLocalConninfo($0) }) {
+                return "psql: a connection string can name another server; use -h, -p and a plain database name"
+            }
+        }
+        // RT-11 (3): getopt keeps the last -h or -p, so a second one beats the host a listed command names; a
+        // connection string or URI as the database names its own server.
+        for n in ["host", "port", "file"] where opts.filter({ $0.name == n }).count > 1 {
+            return "psql takes one --\(n) (a later one would replace the first)"
         }
         for o in opts {
             switch o.name {
+            case "dbname":
+                if let v = o.value, !psqlLocalConninfo(v) { return "psql: a connection string can name another server; use -h, -p and a plain database name" }
             case "command": if let why = psqlMeta(o.value ?? "") { return why }
             case "set", "variable": if let why = psqlMeta(o.value ?? "") { return why }
             case "file":
@@ -124,11 +193,36 @@ public enum ListedProgram {
                 if let why = psqlMeta(text) { return why }
             case "output", "log-file":
                 if (o.value ?? "").trimmingCharacters(in: .whitespaces).hasPrefix("|") { return "psql --\(o.name) |command runs a program" }
+                return "psql --\(o.name) writes to a file the output scrub never sees; let psql print"
             case "single-step", "list": return "psql --\(o.name) waits for typed input or lists databases"
             default: break
             }
         }
         return nil
+    }
+
+    /// A database argument that is a plain name, or a `key=value` connection string whose every host is a socket
+    /// directory (an absolute path) and that names no `hostaddr` or `service` (a service file can name any host). A URI
+    /// is never local enough to check, so it is refused.
+    static func psqlLocalConninfo(_ v: String) -> Bool {
+        if v.contains("://") { return false }
+        guard v.contains("=") else { return true }
+        let pair = try! NSRegularExpression(pattern: #"([A-Za-z_]+)\s*=\s*('(?:[^'\\]|\\.)*'|\S*)"#)
+        var hosts = 0
+        for m in pair.matches(in: v, range: NSRange(v.startIndex..., in: v)) {
+            guard let kr = Range(m.range(at: 1), in: v), let vr = Range(m.range(at: 2), in: v) else { return false }
+            let key = v[kr].lowercased()
+            var val = String(v[vr])
+            if val.hasPrefix("'"), val.hasSuffix("'"), val.count >= 2 { val = String(val.dropFirst().dropLast()) }
+            switch key {
+            case "hostaddr", "service": return false
+            case "host":
+                hosts += 1
+                if val.split(separator: ",", omittingEmptySubsequences: false).contains(where: { !$0.hasPrefix("/") }) { return false }
+            default: break
+            }
+        }
+        return hosts <= 1
     }
 
     static func isNonRegularPath(_ p: String) -> Bool {
@@ -137,6 +231,10 @@ public enum ListedProgram {
 
     /// Reads up to `maxBytes` from a regular file without blocking on FIFOs/devices (`CRIT-08`).
     static func readRegularFileBounded(_ path: String, maxBytes: Int) -> String? {
+        readRegularFileBoundedData(path, maxBytes: maxBytes).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    static func readRegularFileBoundedData(_ path: String, maxBytes: Int) -> Data? {
         let fd = open(path, O_RDONLY | O_NONBLOCK)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
@@ -151,7 +249,7 @@ public enum ListedProgram {
             out.append(buf, count: n)
             if out.count > maxBytes { return nil }
         }
-        return String(data: out, encoding: .utf8)
+        return out
     }
 
     /// psql meta-commands that run a shell or an editor, pipe output to one, change or read the environment, or read
@@ -181,26 +279,33 @@ public enum ListedProgram {
         }
         if args.contains(where: { $0.contains("\n") || $0.contains("\r") }) { return "mysql SQL with a line break is not run with a key (a client command can follow a comment line)" }
         var sql: [String] = []
+        var hosts = 0, ports = 0
         var i = 0
         while i < args.count {
             let a = args[i]
             if a == "--" { break }
             if a.hasPrefix("--") {
                 let rawOpt = String(a.dropFirst(2).split(separator: "=", maxSplits: 1)[0]).lowercased().replacingOccurrences(of: "_", with: "-")
-                if rawOpt == "skip-ssl" || rawOpt == "disable-ssl" || rawOpt == "skip-ssl-verify-server-cert" || rawOpt == "disable-ssl-verify-server-cert" {
-                    return "mysql \(a) disables TLS protection"
+                var n = rawOpt, off = false
+                for p in ["loose-", "enable-", "disable-", "skip-", "maximum-"] where n.hasPrefix(p) {
+                    n = String(n.dropFirst(p.count))
+                    if p == "disable-" || p == "skip-" { off = true }
                 }
-                if rawOpt == "ssl-mode" || rawOpt.hasPrefix("ssl-mode") {
-                    let val: String = a.contains("=")
-                        ? String(a.split(separator: "=", maxSplits: 1)[1]).lowercased()
-                        : (i + 1 < args.count ? args[i + 1].lowercased() : "")
-                    if val == "disabled" || val == "preferred" {
-                        return "mysql --ssl-mode=\(val) disables mandatory TLS"
+                if n.isEmpty { return "mysql \(a): an option it cannot be sure of" }
+                // RT-11 (3): every spelling mysql reads (loose-, abbreviated, _ for -) that turns TLS off or down.
+                let inline = a.contains("=") ? String(a.split(separator: "=", maxSplits: 1)[1]).lowercased() : nil
+                let falsy = ["0", "off", "false"]
+                if n.hasPrefix("ssl"), off { return "mysql \(a) disables TLS protection" }
+                if n == "ssl", let v = inline, falsy.contains(v) { return "mysql \(a) disables TLS protection" }
+                if n.count >= 5, "ssl-verify-server-cert".hasPrefix(n), let v = inline, falsy.contains(v) { return "mysql \(a) disables TLS protection" }
+                if n.count >= 5, "ssl-mode".hasPrefix(n) {
+                    let val = (inline ?? (i + 1 < args.count ? args[i + 1].lowercased() : "")).replacingOccurrences(of: "-", with: "_")
+                    if !["required", "verify_ca", "verify_identity"].contains(val) {
+                        return "mysql --ssl-mode=\(val) does not require TLS"
                     }
                 }
-                var n = rawOpt
-                for p in ["loose-", "enable-", "disable-", "skip-", "maximum-"] where n.hasPrefix(p) { n = String(n.dropFirst(p.count)) }
-                if n.isEmpty { return "mysql \(a): an option it cannot be sure of" }
+                if n.count >= 2, "host".hasPrefix(n) { hosts += 1 }
+                if n.count >= 2, "port".hasPrefix(n) { ports += 1 }
                 if mysqlDenied.contains(where: { $0.hasPrefix(n) || n.hasPrefix($0) }) || n.hasPrefix("plugin") || n.hasPrefix("defaults") {
                     return "mysql --\(n) can run or load another program, or read another configuration"
                 }
@@ -216,6 +321,8 @@ public enum ListedProgram {
                 while let c = rest.first {
                     rest = rest.dropFirst()
                     if "euhPDS".contains(c) {
+                        if c == "h" { hosts += 1 }
+                        if c == "P" { ports += 1 }
                         let v = rest.isEmpty ? (i + 1 < args.count ? args[i + 1] : "") : String(rest)
                         if rest.isEmpty { i += 1 }
                         if c == "e" { sql.append(v) }
@@ -226,6 +333,7 @@ public enum ListedProgram {
             }
             i += 1
         }
+        if hosts > 1 || ports > 1 { return "mysql takes one --host and one --port (a later one would replace the first)" }
         // Anywhere, not only at a line start: mysql reads a client command after a comment (/* x */system), so a
         // backslash or a command word anywhere refuses the run.
         for s in sql where s.contains("\\") || s.range(of: #"\b(system|pager|nopager|edit|source|tee|notee|connect|delimiter)\b"#, options: [.regularExpression, .caseInsensitive]) != nil {

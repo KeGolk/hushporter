@@ -369,6 +369,23 @@ enum Spawn {
                     onStart: ((pid_t) -> Void)? = nil, extraFD: (child: Int32, from: Int32)? = nil) -> Int32 {
         // H4: -q must come first to keep curl from reading a .curlrc the caller wrote (a proxy, a config, -k).
         let name = (program as NSString).lastPathComponent
+        // RT-11 (3): a psql -f file is read once here, checked, and handed over on standard input, so a file swapped
+        // after the check is never what psql reads.
+        var args = args
+        var feed: [UInt8]? = nil
+        switch ListedProgram.pinnedInput(name, args) {
+        case .none: break
+        case .refused(let why):
+            FileHandle.standardError.write(Data("hushporter: refused: \(why)\n".utf8))
+            return 77
+        case .pinned(let pinnedArgs, let bytes):
+            guard stdin == nil else {
+                FileHandle.standardError.write(Data("hushporter: refused: psql -f cannot be pinned on this path\n".utf8))
+                return 77
+            }
+            args = pinnedArgs
+            feed = bytes
+        }
         let argv = [program] + (Program.isCurl(program) ? ["-q"] + args : ListedProgram.leadingArgs(name) + args)
         // The caller's environment is never passed whole; keys go in after. A listed
         // program (git, psql, ...) gets only the variables on its list: a denylist let GIT_EDITOR, GIT_EXTERNAL_DIFF
@@ -391,7 +408,7 @@ enum Spawn {
         for (k, v) in ListedProgram.env(name) { env[k] = v }
         if stdin == nil { for (k, v) in secrets { env[k] = v } }
         let out = Pipe(), err = Pipe()
-        let input: Pipe? = stdin != nil ? Pipe() : nil
+        let input: Pipe? = stdin != nil || feed != nil ? Pipe() : nil
 
         // posix_spawn, suspended. Only 0, 1 and 2 reach the child (as Foundation's Process does); signals at default.
         var fa: posix_spawn_file_actions_t?
@@ -491,10 +508,9 @@ enum Spawn {
         pump(err, scrubErr, .standardError)
         kill(pid, SIGCONT)
         onStart?(pid)
-        if let input, let stdin {
+        if let input, let bytes = feed ?? stdin.map({ Array($0.utf8) }) {
             let w = input.fileHandleForWriting.fileDescriptor
             _ = fcntl(w, F_SETNOSIGPIPE, 1)   // a program that exits without reading its stdin must not kill us
-            let bytes = Array(stdin.utf8)
             var off = 0
             while off < bytes.count {
                 let n = bytes[off...].withUnsafeBytes { Darwin.write(w, $0.baseAddress, $0.count) }
