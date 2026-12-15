@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="hp-sign-") as scratch:
         proc = subprocess.Popen(cli, start_new_session=True, **dict(quiet, stderr=subprocess.PIPE))
         try:
             _, error = proc.communicate(timeout=15)
-            if key == "invalid" and b"the CA key did not load" not in error:
+            if key == "invalid" and b"invalid Ed25519 OpenSSH CA private key" not in error:
                 raise SystemExit("FAIL invalid: the intended key-load failure was not observed")
             if proc.returncode != expected or group_exists(proc.pid) or any(state.glob("hp-ca-*")):
                 raise SystemExit(f"FAIL {key}: unexpected signing status or a signing helper remained")
