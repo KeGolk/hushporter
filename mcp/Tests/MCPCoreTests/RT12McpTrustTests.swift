@@ -96,3 +96,9 @@ private func manifestDir(port: Int) throws -> URL {
     if !gone { kill(gpid, SIGKILL) }
     try? FileManager.default.removeItem(atPath: marker)
 }
+
+/// Positive control on a Mac with Hushporter installed and a gate running: HUSHPORTER_LIVE_GATE_PORT=8899 swift test.
+@Test func theLiveInstalledGateIsTrusted() {
+    guard let p = ProcessInfo.processInfo.environment["HUSHPORTER_LIVE_GATE_PORT"].flatMap(Int.init) else { return }
+    #expect(GateListener.isInstalledGate(port: p))
+}
