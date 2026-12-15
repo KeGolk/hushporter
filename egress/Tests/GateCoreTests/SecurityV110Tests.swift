@@ -133,5 +133,19 @@ import VaultCore
         let authOK = PG.message("R", PG.u32(0))
         let upSkipFinal = MockConn([saslInit, authOK])
         #expect(!pg.login(upSkipFinal, nil, user: "app", password: g.value))
+
+        // 4. Over TLS checked against the system anchors (tls require), MD5 and cleartext still log in: older RDS
+        // parameter groups and PgBouncer auth_type=md5 use them (1.0.1 regression, refused with no way back).
+        let gTLS = try JSONDecoder().decode(
+            PGGate.Grant.self,
+            from: Data(#"{"name":"PG","value":"secret_pg_12345678","host":"db.example.com","user":"app","tls":"require"}"#.utf8)
+        )
+        let pgTLS = try PGGate(grant: gTLS, audit: Audit(url: nil))
+        let upMD5TLS = MockConn([PG.message("R", PG.u32(5) + [1, 2, 3, 4])])
+        _ = pgTLS.login(upMD5TLS, nil, user: "app", password: gTLS.value)
+        #expect(upMD5TLS.sent.count == 1)
+        let upClearTLS = MockConn([PG.message("R", PG.u32(3))])
+        _ = pgTLS.login(upClearTLS, nil, user: "app", password: gTLS.value)
+        #expect(upClearTLS.sent.count == 1)
     }
 }

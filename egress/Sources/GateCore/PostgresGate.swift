@@ -30,8 +30,10 @@ public final class PGGate: @unchecked Sendable {
     public let grant: Grant
     public let placeholder: String
     let audit: Audit
-    /// Opt-in flag to allow legacy MD5/cleartext over TLS; defaults to false (SCRAM-SHA-256 required).
-    public var allowWeakAuth = false
+    /// MD5 and cleartext password logins go only over TLS checked against the system's trust anchors
+    /// (`tls: require`): the server proved who it is before it sees anything derived from the password. Without TLS
+    /// only SCRAM-SHA-256, which proves the server too. (1.0.1; 1.0.0 sent either over a plain connection.)
+    var allowWeakAuth: Bool { grant.tls == "require" }
     /// Vault-lock check: when returning true, new logins are refused and active sessions can be terminated via `closeAllActive()`.
     public var isLocked: (@Sendable () -> Bool)?
     private let activeLock = NSLock()
@@ -158,16 +160,16 @@ public final class PGGate: @unchecked Sendable {
                 return client.write(frame(t, body))
             case 3:
                 // Never send cleartext passwords without TLS and explicit weak-auth opt-in.
-                guard grant.tls == "require", allowWeakAuth else {
+                guard allowWeakAuth else {
                     audit.write("CONNECT", grant.host, "/postgres", grant.name, 403, "cleartext password auth refused")
-                    _ = client?.write(PG.error("28000", "hushporter: cleartext password authentication is refused; use SCRAM-SHA-256 over TLS"))
+                    _ = client?.write(PG.error("28000", "hushporter: a cleartext password goes only over TLS (tls require); use it, or SCRAM-SHA-256"))
                     return false
                 }
                 guard up.write(PG.message("p", Array(password.utf8) + [0])) else { return false }
             case 5 where b.count >= 8:
                 guard allowWeakAuth else {
                     audit.write("CONNECT", grant.host, "/postgres", grant.name, 403, "MD5 auth refused")
-                    _ = client?.write(PG.error("28000", "hushporter: MD5 authentication is refused; use SCRAM-SHA-256"))
+                    _ = client?.write(PG.error("28000", "hushporter: MD5 goes only over TLS (tls require); use it, or SCRAM-SHA-256"))
                     return false
                 }
                 guard up.write(PG.message("p", Array(PG.md5Password(password, user: user, salt: Array(b[4..<8])).utf8) + [0])) else { return false }

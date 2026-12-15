@@ -19,6 +19,35 @@ public enum SafeEnv {
     public static let neverAllowed = ["DYLD_", "LD_", "NODE_OPTIONS"]
     public static let systemPath = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
+    /// Where a fixed set of package managers put interpreters: looked up instead of the caller's PATH, which the agent
+    /// controls (a `node` it planted first on its PATH would run with the key).
+    public static let interpreterHomes = ["/opt/homebrew/bin", "/usr/local/bin"]
+
+    /// The folder a script's `#!/usr/bin/env NAME` line finds NAME in, so the child can start it. Since 1.0.1 the child's
+    /// PATH no longer holds the folder of the symlink the agent named (`CRIT-08`), which broke every npm-installed CLI
+    /// (wrangler, vercel: their real file is `.../lib/node_modules/PKG/bin/x.js`, and node is not beside it). The
+    /// folder comes from where the program really is (`PREFIX/lib/node_modules/...` gives `PREFIX/bin`, as npm lays
+    /// it out, nvm and Volta included) or from `interpreterHomes`, never from the caller. Nothing for a Mach-O
+    /// program or an absolute interpreter (`#!/bin/sh`), which need no lookup.
+    public static func interpreterDirs(program: String, homes: [String] = interpreterHomes) -> [String] {
+        let real = (program as NSString).resolvingSymlinksInPath
+        guard let fh = FileHandle(forReadingAtPath: real) else { return [] }
+        defer { try? fh.close() }
+        let head = (try? fh.read(upToCount: 256)) ?? Data()
+        guard head.starts(with: [0x23, 0x21]), let line = String(data: head.prefix { $0 != 0x0A }, encoding: .utf8) else { return [] }
+        var words = line.dropFirst(2).split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        guard let first = words.first, (first as NSString).lastPathComponent == "env" else { return [] }
+        words.removeFirst()
+        while let w = words.first, w.hasPrefix("-") || w.contains("=") { words.removeFirst() }
+        guard let name = words.first, !name.isEmpty, !name.contains("/") else { return [] }
+        var candidates: [String] = []
+        if let r = real.range(of: "/lib/node_modules/") { candidates.append(String(real[..<r.lowerBound]) + "/bin") }
+        candidates += homes
+        let fm = FileManager.default
+        for d in candidates where fm.isExecutableFile(atPath: d + "/" + name) { return [d] }
+        return []
+    }
+
     public static func isSteering(_ name: String) -> Bool {
         let n = name.uppercased()
         return exact.contains(n) || prefixes.contains { n.hasPrefix($0) } || suffixes.contains { n.hasSuffix($0) }

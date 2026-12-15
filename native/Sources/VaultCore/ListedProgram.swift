@@ -383,8 +383,10 @@ public enum ListedProgram {
                         ("init.templateDir", "/var/empty"), ("gpg.ssh.defaultKeyCommand", "false"),
                         // ~/.gitconfig could name an attributes file whose filter a clone's checkout runs (G15).
                         ("core.attributesFile", "/dev/null"),
-                        // CRIT-08 / RT-11: repo .git/config could set http.proxy, http.sslCAInfo, or unknown transports.
-                        ("http.proxy", ""), ("http.sslCAInfo", ""),
+                        // CRIT-08 / RT-11: repo .git/config could set http.proxy, http.sslCAInfo, or unknown transports. The CA file is
+                        // the root-owned system bundle: an empty value stops every HTTPS fetch ("error setting certificate verify
+                        // locations", seen on the first 1.0.1 build).
+                        ("http.proxy", ""), ("http.sslCAInfo", "/etc/ssl/cert.pem"),
                         ("protocol.allow", "never"), ("protocol.https.allow", "always")]
             let pairs = spec + ours
             var e = ["GIT_CONFIG_COUNT": String(pairs.count), "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",

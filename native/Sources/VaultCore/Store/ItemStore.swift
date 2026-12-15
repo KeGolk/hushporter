@@ -129,7 +129,9 @@ public final class ItemStore {
     private func check() throws -> [StoreProblem] {
         var found: [StoreProblem] = []
         let expected = keys.counter()
-        if manifest.counter == expected + 1 {
+        // `counter()` gives UInt64.max when the keychain refuses the counter item (fail closed); `expected + 1` would
+        // then trap, so that case goes straight to the comparisons below.
+        if expected < UInt64.max, manifest.counter == expected + 1 {
             // A commit that stopped after its manifest rename but before the counter write (spec section 5).
             try keys.setCounter(manifest.counter)
         } else if manifest.counter < expected {

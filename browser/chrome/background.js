@@ -110,14 +110,22 @@ async function onRequest(msg, from) {
 
 // One host at a time. The worker runs this at load and again on onStartup and onInstalled; each connectNative starts
 // a host, and the one that binds the socket last (an order load decides) was not always the one answers went to.
+// A host that exits at once (another browser or profile already holds the socket, so this one refuses to take it
+// over) is retried later and later, up to five minutes, instead of every five seconds all day (1.0.1).
+let retry = 5000;
 function connect() {
   if (port) return;
+  const started = Date.now();
   try {
     const p = chrome.runtime.connectNative(HOST);
     port = p;
-    p.onMessage.addListener(m => { onRequest(m, p); });
-    p.onDisconnect.addListener(() => { if (port === p) port = null; setTimeout(connect, 5000); });
-  } catch { setTimeout(connect, 5000); }
+    p.onMessage.addListener(m => { retry = 5000; onRequest(m, p); });
+    p.onDisconnect.addListener(() => {
+      if (port === p) port = null;
+      retry = Date.now() - started < 10000 ? Math.min(retry * 2, 300000) : 5000;
+      setTimeout(connect, retry);
+    });
+  } catch { retry = Math.min(retry * 2, 300000); setTimeout(connect, retry); }
 }
 
 chrome.runtime.onStartup.addListener(connect);
