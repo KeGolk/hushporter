@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// MCP server whose tools USE keys and never return them. This process never holds a value at all: HTTP goes
@@ -15,21 +16,39 @@ public final class MCPServer: @unchecked Sendable {
     let fetch: Fetch
     let run: Run
     let apisDir: URL?
+    /// RT-12 (3): whether the manifest's port is served by Hushporter's installed gate (the real check by default).
+    let trustPort: @Sendable (Int) -> Bool
     static let maxBody = 100_000
 
-    public init(manifestURL: URL, apisDir: URL? = nil, fetch: @escaping Fetch, run: @escaping Run) {
-        self.manifestURL = manifestURL; self.apisDir = apisDir; self.fetch = fetch; self.run = run
+    public init(manifestURL: URL, apisDir: URL? = nil, trustPort: @escaping @Sendable (Int) -> Bool = { GateListener.isInstalledGate(port: $0) },
+                fetch: @escaping Fetch, run: @escaping Run) {
+        self.manifestURL = manifestURL; self.apisDir = apisDir; self.trustPort = trustPort; self.fetch = fetch; self.run = run
     }
+
+    static func sha256Hex(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
 
     /// S12: tools imported with `hushporter api import`. Offering one is not permission: the gate holds each
     /// operation's allow, ask or block rule, and the call goes through http_request like any other.
     struct ApiTool { var name, method, path, description, key, base: String; var params: [(name: String, location: String, required: Bool)]; var body: Bool }
 
-    func apiTools() -> [ApiTool] {
+    /// RT-12 (3): the apis folder is agent-writable, so a file is used only when the broker (root-owned, keychain
+    /// access) vouches for its SHA-256: `hushporter api verify NAME=HEX...` prints the names whose hash matches the
+    /// keychain HMAC record `api import` wrote. The bytes hashed are the bytes parsed, so a swap after the check is
+    /// not read. A broker that cannot vouch (older, failing) means no api tools. Symlinks and non-files are skipped.
+    func apiTools() async -> [ApiTool] {
         guard let dir = apisDir, let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [] }
-        return names.filter { $0.hasSuffix(".json") }.sorted().flatMap { n -> [ApiTool] in
-            guard let d = try? Data(contentsOf: dir.appendingPathComponent(n)),
-                  let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+        var files: [(String, Data)] = []
+        for n in names.filter({ $0.hasSuffix(".json") && $0.range(of: "^[A-Za-z0-9._-]{1,128}$", options: .regularExpression) != nil }).sorted() {
+            let path = dir.appendingPathComponent(n).path
+            var st = stat()
+            guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size <= 4 << 20,
+                  let d = FileManager.default.contents(atPath: path) else { continue }
+            files.append((n, d))
+        }
+        guard !files.isEmpty, let (code, out) = try? await run(["api", "verify"] + files.map { "\($0.0)=\(MCPServer.sha256Hex($0.1))" }), code == 0 else { return [] }
+        let vouched = Set(out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) })
+        return files.filter { vouched.contains($0.0) }.flatMap { (_, d) -> [ApiTool] in
+            guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
                   let key = j["key"] as? String, let base = j["base"] as? String, let tools = j["tools"] as? [[String: Any]] else { return [] }
             return tools.compactMap { t in
                 guard let name = t["name"] as? String, let m = t["method"] as? String, let p = t["path"] as? String,
@@ -44,8 +63,8 @@ public final class MCPServer: @unchecked Sendable {
         }
     }
 
-    func listed() -> [[String: Any]] {
-        MCPServer.tools + apiTools().map { t in
+    func listed() async -> [[String: Any]] {
+        MCPServer.tools + (await apiTools()).map { t in
             var props: [String: Any] = [:]
             for p in t.params { props[p.name] = ["type": "string", "description": "\(p.location) parameter"] }
             if t.body { props["body"] = ["type": "string", "description": "request body (JSON text)"] }
@@ -166,7 +185,7 @@ public final class MCPServer: @unchecked Sendable {
             return ok(["protocolVersion": Self.legacyProtocol, "capabilities": toolsCapability,
                        "serverInfo": Self.serverInfo, "instructions": Self.instructions])
         case "ping" where !modern: return ok([:])
-        case "tools/list": return ok(["tools": listed()])
+        case "tools/list": return ok(["tools": await listed()])
         case "tools/call":
             // Stand-in 7.3: the text a client shows (unchanged), and structuredContent for one that reads it. A refusal
             // is isError with the section 7.6 problem object.
@@ -199,6 +218,10 @@ public final class MCPServer: @unchecked Sendable {
         guard let d = try? Data(contentsOf: manifestURL),
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let port = j["port"] as? Int else {
             throw ToolError("hushporter-gate is not running. Ask the user to start it: hushporter gate KEY...")
+        }
+        // RT-12 (3): the manifest is agent-writable; its port must be served by the installed, root-owned gate.
+        guard trustPort(port) else {
+            throw ToolError("the gate manifest names port \(port), which is not served by Hushporter's installed gate; refused. Ask the user to restart it: hushporter gate KEY...", code: "gate-untrusted")
         }
         let keys = (j["keys"] as? [[String: Any]] ?? []).compactMap { k -> Key? in
             guard let n = k["name"] as? String, let ph = k["placeholder"] as? String else { return nil }
@@ -327,7 +350,7 @@ public final class MCPServer: @unchecked Sendable {
             return code == 0 ? "stored \(name). It is usable once the user starts the gate with it (hushporter gate \(name)); call list_keys then."
                              : "not stored (the user cancelled or the panel failed, exit \(code))"
         default:
-            guard let t = apiTools().first(where: { $0.name == name }) else { throw UnknownTool() }
+            guard let t = await apiTools().first(where: { $0.name == name }) else { throw UnknownTool() }
             return try await callApi(t, a)
         }
     }

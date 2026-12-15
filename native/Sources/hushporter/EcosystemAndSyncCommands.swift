@@ -47,14 +47,17 @@ enum IntegrationsCommand {
         case "import" where args.count >= 3:
             let format = args[1]
             let path = (args[2] as NSString).expandingTildeInPath
-            let attrs = try? FileManager.default.attributesOfItem(atPath: path)
-            if let sz = attrs?[.size] as? Int, sz > 16 * 1024 * 1024 {
+            // RT-07: the file is parsed only in the sandboxed import helper, never in this (vault) process.
+            guard EcosystemIntegrations.importFormats.contains(format.lowercased()) else {
+                fail("unknown format \(format); formats: \(EcosystemIntegrations.importFormats.sorted().joined(separator: ", "))", code: 64)
+            }
+            guard let helper = ImportCommand.helper else { fail("the import reader (hushporter-import-helper) is not installed; run ./install.sh", code: 69) }
+            let recs: [EcosystemIntegrations.ImportedRecord]
+            do { recs = try EcosystemIntegrations.parseImportSandboxed(format: format, file: path, helper: helper) } catch CocoaError.fileReadTooLarge {
                 fail("import file exceeds 16 MiB limit", code: 65)
-            }
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), data.count <= 16 * 1024 * 1024 else {
+            } catch CocoaError.fileReadNoSuchFile {
                 fail("cannot read \(args[2])", code: 66)
-            }
-            guard let recs = try? EcosystemIntegrations.parseImport(format: format, data: data) else {
+            } catch {
                 fail("failed to parse \(format) export", code: 65)
             }
             guard Auth.confirm("import \(recs.count) key(s) from \(format)") else { fail("cancelled", code: 77) }
@@ -108,7 +111,10 @@ enum ExportBundleCommand {
                 note: rule.note, updatedAt: ts, deviceID: dev
             ))
         }
-        guard let blob = try? PortableBundle.seal(passphrase: Data(pw.utf8), deviceID: dev, items: items, cxf: cxf),
+        var pass = Data(pw.utf8)
+        let sealed = try? PortableBundle.seal(passphrase: pass, deviceID: dev, items: items, cxf: cxf)
+        LockedSecret.zero(&pass)
+        guard let blob = sealed,
               FileManager.default.createFile(atPath: bundlePath, contents: blob, attributes: [.posixPermissions: 0o600]) else {
             fail("cannot write encrypted bundle to \(bundlePath)", code: 74)
         }
@@ -319,10 +325,25 @@ enum SyncCommand {
 @MainActor
 enum LicenseCommand {
     static var licenseFile: URL { Audit.dir.appendingPathComponent("license.token") }
+    /// RT-13 (3): the newest licence issue time and clock this Mac accepted, in the keychain (not in a file the agent can edit).
+    static let watermarkAccount = "_license.watermark"
+
+    static func watermark() -> ProLicense.Watermark? { Keychain.read(watermarkAccount).flatMap(ProLicense.Watermark.decode) }
+
+    /// Moves the watermark forward (newest issue time, latest clock); written at most once an hour for the clock alone.
+    static func advance(_ claims: ProLicense.Claims?, now: Date = Date()) {
+        let old = watermark()
+        let new = ProLicense.Watermark.advanced(old, by: claims, now: now)
+        guard new != old else { return }
+        if let old, new.newestIssuedAt == old.newestIssuedAt, new.newestNow.timeIntervalSince(old.newestNow) < 3600 { return }
+        try? Keychain.write(watermarkAccount, new.encoded(), label: "hushporter: licence watermark")
+    }
 
     static func activeClaims() -> ProLicense.Claims? {
-        guard let raw = try? String(contentsOf: licenseFile, encoding: .utf8) else { return nil }
-        return try? ProLicense.verify(raw)
+        guard let raw = try? String(contentsOf: licenseFile, encoding: .utf8),
+              let claims = try? ProLicense.verify(raw, watermark: watermark()) else { return nil }
+        advance(claims)
+        return claims
     }
 
     static func run(_ args: [String]) -> Never {
@@ -353,15 +374,19 @@ enum LicenseCommand {
                 guard let s = try? String(contentsOfFile: p, encoding: .utf8) else { fail("cannot read license file \(args[2])", code: 66) }
                 tok = s.trimmingCharacters(in: .whitespacesAndNewlines)
             } else {
-                FileHandle.standardError.write(Data("warning: passing license tokens via argv exposes them to `ps`; prefer `hushporter license activate --stdin` or `--file PATH`\n".utf8))
-                tok = args[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                // RT-13 (3): a token in argv is visible to every process through ps; refuse it rather than warn.
+                fail("refused: a licence token in the command line is visible to other programs. Use: hushporter license activate --stdin (or --file PATH)", code: 64)
             }
-            guard let claims = try? ProLicense.verify(tok) else {
-                fail("invalid or expired HPLIC1 license token", code: 65)
+            let claims: ProLicense.Claims
+            do { claims = try ProLicense.verify(tok, watermark: watermark()) } catch let e as ProLicense.Failure {
+                fail("\(e)", code: 65)
+            } catch {
+                fail("invalid or expired license token", code: 65)
             }
             guard FileManager.default.createFile(atPath: licenseFile.path, contents: Data((tok + "\n").utf8), attributes: [.posixPermissions: 0o600]) else {
                 fail("cannot save license token", code: 74)
             }
+            advance(claims)
             Audit.log(.init(kind: "rule", key: "license", outcome: "allowed", reason: "\(claims.tier) \(claims.id)"))
             print("activated \(claims.tier) license (\(claims.id), expires \(claims.expiresAt))")
             exit(0)
