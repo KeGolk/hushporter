@@ -19,7 +19,7 @@ struct AgentRunnerTests {
 
     @Test func claudeCodeIsToldWhereItsKeyGoes() throws {
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/claude/versions").path
-        let real = (try? FileManager.default.contentsOfDirectory(atPath: dir).sorted().last).map { "\(dir)/\($0)" } ?? "/opt/homebrew/bin/claude"
+        let real = (try? FileManager.default.contentsOfDirectory(atPath: dir).filter({ $0.range(of: #"^[0-9][0-9.]*$"#, options: .regularExpression) != nil }).sorted(by: { $0.compare($1, options: .numeric) == .orderedAscending }).last).map { ("\(dir)/\($0)" as NSString).resolvingSymlinksInPath } ?? "/opt/homebrew/bin/claude"
         let why = try #require(Program.refusal(real))
         #expect(why.contains("hushporter claude"), "\(why)")
     }
@@ -47,7 +47,7 @@ struct BuiltEnvTests {
 struct ClaudeBindingGraceTests {
     var claude: String {
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/claude/versions").path
-        return (try? FileManager.default.contentsOfDirectory(atPath: dir).sorted().last).map { "\(dir)/\($0)" } ?? "/opt/homebrew/bin/claude"
+        return (try? FileManager.default.contentsOfDirectory(atPath: dir).filter({ $0.range(of: #"^[0-9][0-9.]*$"#, options: .regularExpression) != nil }).sorted(by: { $0.compare($1, options: .numeric) == .orderedAscending }).last).map { ("\(dir)/\($0)" as NSString).resolvingSymlinksInPath } ?? "/opt/homebrew/bin/claude"
     }
 
     @Test func anExistingBindingRunsAndANewOneIsRefused() {
