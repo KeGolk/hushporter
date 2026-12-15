@@ -36,3 +36,5 @@ a42971a413efb22459a59758429936335621be11:egress/Tests/GateCoreTests/GrantChainTe
 567a6938f1b260294c9a477a8c4484b7660f0717:native/Tests/VaultCoreTests/Fixtures/Import/protonpass-json/proton-pass-edge.json:generic-api-key:130
 # Recovery core 2026-11-10: a Swift type annotation (a stored property's CryptoKit type), no value.
 0e09781f35f1ba0a1b25808dc1975dd5f4a7cddf:native/Sources/VaultCore/Recovery/RecoveryKeys.swift:generic-api-key:83
+# 1.0.1 P2 sweep test: a PEM header line only, no key material (checked 2026-12-15).
+6cbf9507ab8efc7b2acc78e90df6dc292d3bfdf4:egress/Tests/GateCoreTests/P2NetworkTests.swift:private-key:164
