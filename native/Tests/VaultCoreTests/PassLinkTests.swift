@@ -75,8 +75,9 @@ import Testing
         let fake = try Self.python("""
         import socket,sys
         s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(3)
-        s.sendall(b'{"consumer":"local","method":"GET","op":"covered","use":"card"}\\n')
-        try: d=s.recv(4096)
+        try:
+            s.sendall(b'{"consumer":"local","method":"GET","op":"covered","use":"card"}\\n')
+            d=s.recv(4096)
         except Exception: d=b''
         sys.stdout.write(d.decode(errors='replace'))
         """, [path])

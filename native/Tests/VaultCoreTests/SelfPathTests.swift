@@ -28,8 +28,14 @@ private func spawnWithArgv0(_ exe: String, argv0: String, args: [String], env: [
     let argv: [UnsafeMutablePointer<CChar>?] = ([argv0] + args).map { strdup($0) } + [nil]
     let envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
     defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
+    // Only the three descriptors above reach the child: without CLOEXEC_DEFAULT it would also hold every socket that
+    // tests running alongside have open, and keep a listener they just closed answering.
+    var attr: posix_spawnattr_t?
+    posix_spawnattr_init(&attr)
+    defer { posix_spawnattr_destroy(&attr) }
+    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
     var pid: pid_t = 0
-    let rc = posix_spawn(&pid, exe, &actions, nil, argv, envp)
+    let rc = posix_spawn(&pid, exe, &actions, &attr, argv, envp)
     close(fds[1])
     guard rc == 0 else { close(fds[0]); throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EIO) }
     let out = FileHandle(fileDescriptor: fds[0], closeOnDealloc: true).readDataToEndOfFile()

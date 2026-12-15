@@ -229,7 +229,11 @@ public enum PassLink {
 
     static func socketFD() -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        if fd >= 0 { var on: Int32 = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) }
+        if fd >= 0 {
+            var on: Int32 = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+            // A child started without CLOEXEC_DEFAULT must not inherit a pass socket and keep it alive.
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        }
         return fd
     }
 
