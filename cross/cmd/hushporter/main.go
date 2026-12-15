@@ -361,35 +361,6 @@ func deriveSyncKey(v *vault.Vault, deviceID string) (ed25519.PublicKey, ed25519.
 	return pub, priv, nil
 }
 
-func vaultItems(v *vault.Vault, deviceID string) []bundle.Item {
-	var p struct {
-		Keys []struct {
-			Name      string   `json:"name"`
-			Locations []string `json:"locations"`
-			Approval  string   `json:"approval"`
-		} `json:"keys"`
-	}
-	_ = json.Unmarshal(v.Policy(), &p)
-	ts := time.Now().UTC().Format(time.RFC3339)
-	items := make([]bundle.Item, 0, len(p.Keys))
-	for _, k := range p.Keys {
-		val, err := v.Value(k.Name)
-		if err != nil {
-			continue
-		}
-		items = append(items, bundle.Item{
-			Name:      k.Name,
-			Kind:      "api_key",
-			Value:     string(val),
-			Hosts:     k.Locations,
-			Mode:      k.Approval,
-			UpdatedAt: ts,
-			DeviceID:  deviceID,
-		})
-	}
-	return items
-}
-
 func runSync(args []string) {
 	if len(args) == 0 {
 		fail("usage: hushporter sync init --target DIR|URL | trust HEX_PUBKEY | status | push | pull", 64)
@@ -520,7 +491,9 @@ func runSync(args []string) {
 				fail(err.Error(), 77)
 			}
 			defer clear(pass)
-			items := vaultItems(v, cfg.DeviceID)
+			// 1.0.1 keeps the 1.0.0 data flow: a signed, encrypted revision marker and no
+			// vault items. Carrying secrets across devices is a separate decision.
+			var items []bundle.Item
 			cfg.Revision++
 			blob, err := syncvault.Seal(pass, cfg.DeviceID, priv, syncvault.SyncState{Revision: cfg.Revision, Items: items}, time.Now())
 			if err != nil {
