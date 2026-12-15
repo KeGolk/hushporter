@@ -57,6 +57,18 @@ Residuals after 1.0.1 (2026-12-15):
   on standard input).
 - Real egress on Windows trusts the Local Machine ROOT store only. A root Windows would fetch on first use and has
   not yet put in that store is refused as untrusted: the call fails closed, it is not sent.
+- A filled field can be read by the page's own scripts on its exact origin, as with every password manager.
+  Hushporter narrows when: after Touch ID, only into the form the person clicked or typed in within 30 seconds
+  (trusted events only), in the top frame of the exact HTTPS origin, never under automation or with a debugger seen
+  in Chrome's target list at fill time. A debugger attached after that check is not seen.
+- The extension's pairing token is in its storage inside the Chrome profile; a program running as the same user can
+  read it, but to use it would also need a copy of the extension with Hushporter's id running in a real Chrome data
+  folder. The panel names the Chrome data folder, not the profile: the native host is not told which profile asked.
+- A program running as the same user can change the source tree before `install.sh` builds it; the installer
+  cannot tell that from the person's own edit. A crash inside the vault move's last copy or delete can leave items
+  split between the old and the new build (each in one of them); staged copies under `hushporter.handover-stage` are
+  cleared by the next move.
+- A use pass covers a program the covered one starts later, under the same process line, by design.
 - The Postgres gate's SQL guard is narrow: it refuses the named server-side programs and file functions, and the
   fast-path call entirely, but not SQL built at run time (`EXECUTE`, `format()`), `COPY ... TO/FROM 'path'` or
   other administrator functions. Give the bound role no superuser or file rights; that is the real control.

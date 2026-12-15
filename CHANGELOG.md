@@ -34,6 +34,15 @@ Security:
 - Bitwarden passthrough always needs Touch ID. The browser socket only answers this build's own processes. Filling a
   login needs the page's exact origin and port, skips hidden fields, and fills a one-time code only into a field
   marked `autocomplete="one-time-code"`.
+- Filling a login also needs a click or keypress by the person in that form within the last 30 seconds, and is
+  refused when the browser is under automation or a debugger is attached to the tab or browser. The native host only
+  runs under a Chrome started without remote debugging or a foreign extension, pairs with the extension on first
+  fill, and never takes over a socket another live host is using.
+- A use pass covers only the program it was started for (its process line by pid, start time and path), the SSH
+  agent proxy included.
+- `install.sh` answers sudo only from a root-owned, signed copy, and stops if a staged file changes while the sudo
+  panel waits. Moving the vault to a new build is two-phase: the old build keeps every item until the new one has
+  confirmed it holds them.
 - A pending MCP pin is sealed with a keychain key and checked again at approval; JSON-RPC batches are refused.
 - Full-pass approval treats more changes as widening (automatic mode, approvals off, temporary Postgres roles, rate,
   quota, hours, new hosts, listed subcommands). The item store refuses a rolled-back or tampered manifest.
@@ -63,6 +72,8 @@ Changed behaviour:
 - `hushporter-cloud://` sync targets are refused until Hushporter 2.0.
 - `hushporter mcp` on Linux and Windows now stops with a message that points to `standin --mcp`; the 1.0.0 adapter
   sent requests to a path the gate does not serve.
+- The Chrome extension asks for two more permissions (`debugger`, to see an attached debugger, and `storage`, for its
+  pairing token); Chrome shows them when the extension reloads. The first fill after updating pairs the extension.
 - The hook may refuse a command that only names a protected path such as `~/.ssh`. Reword the command, or run it
   yourself.
 - The gate passes response header names as the server wrote them, adds `User-Agent: hushporter-gate` when a request
