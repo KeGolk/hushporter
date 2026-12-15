@@ -22,6 +22,8 @@ Security:
   interpreter homes (`/opt/homebrew/bin`, `/usr/local/bin`) when the program is a script that names one. Listed
   programs refuse more escapes: `gh -q` clusters, short `aws` option prefixes, and git proxy, CA and protocol
   settings. Git uses the system CA bundle. `curl` is https only, and flags that write unscrubbed output ask first.
+  psql and mysql take one host and one port, refuse a connection string or URI that names a network host and every
+  mysql form that turns TLS off, and psql `-o` and `-L` are refused; psql runs the `-f` file it checked.
 - Bitwarden passthrough always needs Touch ID. The browser socket only answers this build's own processes. Filling a
   login needs the page's exact origin and port, skips hidden fields, and fills a one-time code only into a field
   marked `autocomplete="one-time-code"`.
@@ -34,12 +36,21 @@ Security:
 - Linux and Windows: real egress uses the system trust roots only; the sync signing key is derived from the
   unlocked vault and never written to `sync.json`; sync pins the peers it trusts and refuses an older revision;
   `http://` sync targets are refused; bundles and the vault are only opened after process hardening succeeds.
+- Linux and Windows sync pull merges instead of replacing: changes that widen nothing apply after one yes, and a
+  widening rule, a new key that would not ask, or a deletion each need their own yes. `sync.json` is sealed with a
+  key from the unlocked vault, so edited pins, revisions or targets are refused, and a blob at an already accepted
+  revision opens only if it is the same blob.
+- Windows: the process DACL leaves the owner no way to rewrite it; the vault key also needs a device secret held by
+  DPAPI, so a copied vault does not open under another account; approvals need a random code typed back (through
+  Gpg4win pinentry or CredUI) instead of a message box; `doctor` reports what hardening really did.
 - Takes Stand-in 1.0.1 under `protocol/`.
 
 Changed behaviour:
-- `hushporter sync` on Linux and Windows: run `hushporter sync init --target ...` again on each device after updating,
-  then `hushporter sync trust KEY` for each peer. A 1.0.0 `sync.json` keeps its old key fields until then. Push
-  still sends a signed, encrypted revision and no vault items.
+- `hushporter sync` on Linux and Windows: a 1.0.0 `sync.json` is upgraded on the first unlock after you confirm it;
+  its key and pins are dropped (target, device id and revision are kept). Then run `hushporter sync trust KEY` for
+  each peer. Push still sends a signed, encrypted revision and no vault items.
+- Windows: a 1.0.0 vault is bound to this account's DPAPI secret on its first unlock. Approvals ask you to type
+  back a short code.
 - `hushporter-cloud://` sync targets are refused until Hushporter 2.0.
 - `hushporter mcp` on Linux and Windows now stops with a message that points to `standin --mcp`; the 1.0.0 adapter
   sent requests to a path the gate does not serve.

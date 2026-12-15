@@ -57,6 +57,15 @@ Residuals after 1.0.1 (2026-12-15):
   on standard input).
 - Real egress on Windows trusts the Local Machine ROOT store only. A root Windows would fetch on first use and has
   not yet put in that store is refused as untrusted: the call fails closed, it is not sent.
+- Linux and Windows sync: a process of the same user can delete the seal on `sync.json` and so bring up the
+  "upgrade sync settings" question again. Saying yes resets trust to this device only; it cannot add a peer.
+- Windows process DACL: the parent that started Hushporter keeps the handle it was given, and an administrator or a
+  holder of SeDebugPrivilege passes any DACL. Start the gate from a launcher you trust.
+- Windows DPAPI binds the vault to the account, not to Hushporter: a roaming profile or a domain backup key can open
+  it on another machine of the same user. The master password (Argon2id) is still needed.
+- Windows typed-code approval: CredUI uses the secure desktop only with the EnableSecureCredentialPrompting policy
+  on; without it, UI Automation from the same user could read the code. Turn that policy on. Windows Hello is not
+  used yet.
 
 Rows 3, 4, 5 and 6 are why output scrubbing alone can never be the answer: once a program the agent controls holds
 the value, the agent can get it out. Scrubbing stays as a second layer, not the guarantee.
