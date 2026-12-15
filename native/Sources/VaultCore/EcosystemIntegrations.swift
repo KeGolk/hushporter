@@ -44,7 +44,7 @@ public enum EcosystemIntegrations {
         }
     }
 
-    public struct ImportedRecord: Equatable, Sendable {
+    public struct ImportedRecord: Codable, Equatable, Sendable {
         public var name: String
         public var kind: String
         public var hostHint: String?
@@ -191,7 +191,61 @@ public enum EcosystemIntegrations {
         }
     }
 
+    /// RT-07: the formats `integrations import` reads. Anything else is refused before a helper starts.
+    public static let importFormats: Set<String> = ["dotenv", "openbao-kv", "vault-kv-json", "sops-json", "infisical-json", "bws-json",
+                                                    "bruno-env", "insomnia-v4", "k8s-secret", "aegis-json", "twofas-json"]
+    /// RT-07 test seam: how many times `parseImport` ran on the calling thread. The vault process must keep it at 0:
+    /// untrusted files are parsed only inside the sandboxed `hushporter-import-helper`. Per thread, so tests that call
+    /// `parseImport` directly on other threads do not disturb the count.
+    public static var inProcessParses: Int { (Thread.current.threadDictionary[parseKey] as? Int) ?? 0 }
+    private static let parseKey = "hushporter.integrations.inProcessParses"
+    private static func bumpParses() { Thread.current.threadDictionary[parseKey] = inProcessParses + 1 }
+    public static let maxImportBytes = 16 * 1024 * 1024
+
+    /// The reply of the helper's `--integrations FORMAT` mode, framed like the import helper's (4-byte length, binary plist).
+    public enum HelperReply: Codable, Sendable {
+        case records([ImportedRecord])
+        case failure(String)
+    }
+
+    /// RT-07: parse an `integrations import` file in the sandboxed helper. The vault process opens the file and hands the
+    /// open descriptor over as the helper's stdin, so it never reads the untrusted bytes itself; the helper (no files,
+    /// no network, CPU limit) parses and returns only the record list. A crash, a limit or a refusal imports nothing.
+    public static func parseImportSandboxed(format: String, file: String, helper: URL, timeout: TimeInterval = 120) throws -> [ImportedRecord] {
+        let fmt = format.lowercased()
+        guard importFormats.contains(fmt) else { throw CocoaError(.featureUnsupported) }
+        let fd = open(file, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoSuchFile) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { throw CocoaError(.fileReadUnknown) }
+        guard st.st_size <= off_t(maxImportBytes) else { throw CocoaError(.fileReadTooLarge) }
+        let p = Process()
+        p.executableURL = helper
+        p.arguments = ["--integrations", fmt]
+        p.environment = [:]
+        let stdout = Pipe()
+        p.standardInput = handle; p.standardOutput = stdout; p.standardError = FileHandle.nullDevice
+        try p.run()
+        try? handle.close()
+        let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
+        defer { timer.cancel() }
+        let out = stdout.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0, out.count >= 4 else { throw CocoaError(.fileReadCorruptFile) }
+        let n = Int(out.prefix(4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.bigEndian)
+        guard out.count == 4 + n, let reply = try? PropertyListDecoder().decode(HelperReply.self, from: out.dropFirst(4)) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        switch reply {
+        case .records(let r): return r
+        case .failure: throw CocoaError(.fileReadCorruptFile)
+        }
+    }
+
     public static func parseImport(format: String, data: Data) throws -> [ImportedRecord] {
+        bumpParses()
         switch format.lowercased() {
         case "dotenv":
             return parseDotEnv(data)

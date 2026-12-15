@@ -47,14 +47,17 @@ enum IntegrationsCommand {
         case "import" where args.count >= 3:
             let format = args[1]
             let path = (args[2] as NSString).expandingTildeInPath
-            let attrs = try? FileManager.default.attributesOfItem(atPath: path)
-            if let sz = attrs?[.size] as? Int, sz > 16 * 1024 * 1024 {
+            // RT-07: the file is parsed only in the sandboxed import helper, never in this (vault) process.
+            guard EcosystemIntegrations.importFormats.contains(format.lowercased()) else {
+                fail("unknown format \(format); formats: \(EcosystemIntegrations.importFormats.sorted().joined(separator: ", "))", code: 64)
+            }
+            guard let helper = ImportCommand.helper else { fail("the import reader (hushporter-import-helper) is not installed; run ./install.sh", code: 69) }
+            let recs: [EcosystemIntegrations.ImportedRecord]
+            do { recs = try EcosystemIntegrations.parseImportSandboxed(format: format, file: path, helper: helper) } catch CocoaError.fileReadTooLarge {
                 fail("import file exceeds 16 MiB limit", code: 65)
-            }
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), data.count <= 16 * 1024 * 1024 else {
+            } catch CocoaError.fileReadNoSuchFile {
                 fail("cannot read \(args[2])", code: 66)
-            }
-            guard let recs = try? EcosystemIntegrations.parseImport(format: format, data: data) else {
+            } catch {
                 fail("failed to parse \(format) export", code: 65)
             }
             guard Auth.confirm("import \(recs.count) key(s) from \(format)") else { fail("cancelled", code: 77) }

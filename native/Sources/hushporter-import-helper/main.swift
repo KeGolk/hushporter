@@ -40,6 +40,27 @@ if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--probe" {
 }
 #endif
 
+// RT-07: `--integrations FORMAT`: stdin is the export file itself (the vault process passes the open descriptor), the
+// reply is only the parsed record list.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--integrations" {
+    let format = CommandLine.arguments[2]
+    let data = FileHandle.standardInput.readData(ofLength: EcosystemIntegrations.maxImportBytes + 1)
+    let reply: EcosystemIntegrations.HelperReply
+    if data.count > EcosystemIntegrations.maxImportBytes || !EcosystemIntegrations.importFormats.contains(format) {
+        reply = .failure("This file could not be read. Nothing was imported.")
+    } else if let recs = try? EcosystemIntegrations.parseImport(format: format, data: data) {
+        reply = .records(recs)
+    } else {
+        reply = .failure("This file could not be read. Nothing was imported.")
+    }
+    let enc = PropertyListEncoder()
+    enc.outputFormat = .binary
+    guard let out = try? enc.encode(reply) else { refuse("could not encode the reply") }
+    var n = UInt32(out.count).bigEndian
+    FileHandle.standardOutput.write(Data(bytes: &n, count: 4) + out)
+    exit(0)
+}
+
 let input = FileHandle.standardInput.readDataToEndOfFile()
 guard let request = try? PropertyListDecoder().decode(ImportHelperRequest.self, from: input) else { refuse("bad request") }
 let reply: ImportHelperReply
