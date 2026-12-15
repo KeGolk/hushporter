@@ -152,7 +152,7 @@ struct LocSourceTests {
         "ApiCommand.swift": 20,
         "App.swift": 52,
         "Backup.swift": 33,
-        "BrowserCommand.swift": 4,
+        "BrowserCommand.swift": 3,
         "ConnectCommand.swift": 8,
         "Flows.swift": 32,
         "FullPassAsk.swift": 7,

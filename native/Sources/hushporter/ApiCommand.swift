@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import VaultCore
 
@@ -6,7 +7,19 @@ import VaultCore
 /// holds or refuses the request however the agent sends it. Reads are allowed and everything else asks by default.
 @MainActor
 enum ApiCommand {
-    static let usage = "usage: hushporter api import NAME KEY SPEC.json [--base https://HOST/PATH] | policy NAME TOOL allow|ask|block | list | remove NAME"
+    static let usage = "usage: hushporter api import NAME KEY SPEC.json [--base https://HOST/PATH] | policy NAME TOOL allow|ask|block | list | remove NAME | verify FILE=SHA256..."
+    /// RT-12 (3): the SHA-256 of each tools file this command wrote, in the keychain, where an agent cannot write. The
+    /// apis folder is the agent's to edit, so hushporter-mcp offers only the files `api verify` vouches for.
+    static let vouchAccount = "_api_files"
+    static func vouched() -> [String: String] {
+        Keychain.read(vouchAccount).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+    }
+    static func vouch(_ fileName: String, _ bytes: Data?) throws {
+        var v = vouched()
+        v[fileName] = bytes.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+        let enc = JSONEncoder(); enc.outputFormatting = .sortedKeys
+        try Keychain.write(vouchAccount, enc.encode(v), label: "hushporter: api tool files")
+    }
     static var dir: URL { Audit.dir.appendingPathComponent("apis", isDirectory: true) }
     static func file(_ api: String) -> URL { dir.appendingPathComponent("\(api).json") }
 
@@ -91,9 +104,19 @@ enum ApiCommand {
                                       rows: [("Key", t.key), ("Operations", "\(t.tools.count)")],
                                       action: "Confirm with Touch ID", reason: "remove the \(a[1]) API rules") else { fail("cancelled", code: 77) }
             if var r = p.keys[t.key], let ops = r.gate?.operations { r.gate!.operations = t.without(ops); p.keys[t.key] = r }
-            do { try Store.save(p); try FileManager.default.removeItem(at: file(a[1])) } catch { fail("\(error)") }
+            do { try Store.save(p); try FileManager.default.removeItem(at: file(a[1])); try vouch(file(a[1]).lastPathComponent, nil) } catch { fail("\(error)") }
             Audit.log(.init(kind: "rule", key: t.key, outcome: "allowed", reason: "api remove \(a[1])"))
             print("removed \(a[1])")
+            exit(0)
+        case "verify" where a.count >= 2:
+            // Prints the file names whose SHA-256 is the one `api import` or `api policy` wrote; nothing else. No panel:
+            // it reveals no value, and MCP calls it whenever it lists its tools.
+            let v = vouched()
+            for arg in a.dropFirst() {
+                guard let eq = arg.firstIndex(of: "=") else { continue }
+                let name = String(arg[..<eq]), hex = arg[arg.index(after: eq)...].lowercased()
+                if let want = v[name], want.count == 64, want == hex { print(name) }
+            }
             exit(0)
         default: fail(usage, code: 64)
         }
@@ -132,7 +155,9 @@ enum ApiCommand {
             if let t {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-                try enc.encode(t).write(to: file(t.api), options: .atomic)
+                let bytes = try enc.encode(t)
+                try bytes.write(to: file(t.api), options: .atomic)
+                try vouch(file(t.api).lastPathComponent, bytes)
             }
         } catch { fail("\(error)") }
         Audit.log(.init(kind: "rule", key: t?.key ?? "api", outcome: "allowed", reason: "api " + what))

@@ -169,7 +169,22 @@ enum Broker {
         if let d = g.pgDatabase { line["database"] = d }
         if let t = g.pgTempRole { line["tempRole"] = t }
         guard let d = try? JSONSerialization.data(withJSONObject: line) else { fail("cannot build the grant") }
-        exit(Spawn.run(program: gatePath, args: args, argv0: gatePath, secrets: values, stdin: String(decoding: d, as: UTF8.self) + "\n"))
+        // RT-05: the vault's lock state reaches the Postgres gate the way it reaches `gate` (fd 3, "L" and "U"): a lock
+        // closes every live session and refuses new ones; this process ending closes the pipe and stops the gate.
+        var lockPipe: [Int32] = [0, 0]
+        guard pipe(&lockPipe) == 0 else { fail("cannot make the lock channel") }
+        let lockRead = lockPipe[0]
+        GateLockWatch.channel = lockPipe[1]
+        _ = fcntl(lockPipe[1], F_SETNOSIGPIPE, 1)
+        _ = fcntl(lockPipe[1], F_SETFD, FD_CLOEXEC)
+        let spawnArgs = args + ["--lock-fd", "3"], intake = String(decoding: d, as: UTF8.self) + "\n"
+        Thread.detachNewThread {
+            exit(Spawn.run(program: gatePath, args: spawnArgs, argv0: gatePath, secrets: values, stdin: intake,
+                           onOutput: { GateLockWatch.begin() }, extraFD: (child: 3, from: lockRead)))
+        }
+        // GateLockWatch's timers and notifications run on the main run loop; the port keeps it from returning.
+        RunLoop.main.add(Port(), forMode: .default)
+        while true { RunLoop.main.run() }
     }
 
     static func gate(_ raw: [String]) -> Never {
@@ -492,13 +507,29 @@ enum Spawn {
                     }
                     if end, !held.isEmpty { to.write(lines(held)); held = Data() }
                 }
+                // RT-08: while the program is quiet, what can no longer start a value goes out every 250 ms. Feed and
+                // flush take one lock, so the output keeps its order.
+                let order = NSLock()
+                let idle = DispatchSource.makeTimerSource(queue: .global())
+                idle.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250))
+                idle.setEventHandler {
+                    order.lock(); defer { order.unlock() }
+                    let d = s.flushIdle()
+                    if !d.isEmpty { emit(d, end: false) }
+                }
+                idle.resume()
                 while true {
                     let chunk = h.availableData
                     if chunk.isEmpty { break }
+                    order.lock()
                     first?(); first = nil
                     emit(s.feed(chunk), end: false)
+                    order.unlock()
                 }
+                idle.cancel()
+                order.lock()
                 emit(s.finish(), end: true)
+                order.unlock()
                 // Stand-in 7.8 step 9: a stream the scrub stopped says so, once, on standard error.
                 if s.isCut { FileHandle.standardError.write(Data("[output withheld: a secret was still readable in it after scrubbing]\n".utf8)) }
                 group.leave()

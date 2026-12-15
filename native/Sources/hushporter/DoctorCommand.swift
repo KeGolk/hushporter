@@ -21,7 +21,10 @@ enum DoctorCommand {
             if rs.contains(where: { $0["result"] as? String == "FAIL" }) { print("  a runtime failed: rerun scripts/conformance after fixing it") }
         }
         if let port = GateProbe.possiblyOldGate() { print(GateProbe.oldGateNote(port: port)) }
-        if list.isEmpty { print("nothing to change"); exit(0) }
+        // RT-13 (4d): which agents Hushporter's hooks guard, as `agents status` says it.
+        let (agentLines, agentsOpen) = AgentsCommand.statusLines()
+        print("agents:"); for l in agentLines { print("  \(l)") }
+        if list.isEmpty { print(agentsOpen ? "nothing to change in the settings; see the agents above" : "nothing to change"); exit(agentsOpen ? 1 : 0) }
         for agent in Array(Set(list.map(\.agent))).sorted() {
             print("\n\(agent)")
             for f in list where f.agent == agent { print("  - \(f.text)") }

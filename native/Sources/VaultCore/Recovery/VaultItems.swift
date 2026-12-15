@@ -21,6 +21,8 @@ public enum VaultItems {
         Account(name: "_policy", backedUp: true, how: "rules, pins, settings; without the fingerprints cache, which is rebuilt per Mac"),
         Account(name: "_store_root", backedUp: false, how: "never the root key; the items travel decrypted inside the sealed backup and restore writes a new store"),
         Account(name: "_store_counter", backedUp: false, how: "never; restore writes a new store with its own counter"),
+        Account(name: "_api_files", backedUp: false, how: "SHA-256 of each api tools file this Mac wrote (MCP lists only those); never backed up"),
+        Account(name: "_license.watermark", backedUp: false, how: "per-Mac licence watermark (newest issuedAt and clock seen); never backed up"),
         Account(name: "_honey", backedUp: true, how: "decoy tokens; a decoy that stops matching is a dead alarm"),
         Account(name: "_team", backedUp: true, how: "the team signing key (owner)"),
         Account(name: "_team_local", backedUp: true, how: "the team this Mac trusts"),

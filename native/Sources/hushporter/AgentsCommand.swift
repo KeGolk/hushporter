@@ -117,20 +117,24 @@ enum AgentsCommand {
 
     /// `agents status`: one line per agent, read-only. Exits 1 when an installed agent is not guarded.
     static func status() -> Never {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        var open = false
-        print("Claude Code: guarded by the Hushporter mod while it is installed (claude plugin list)")
+        let (lines, open) = statusLines()
+        for l in lines { print(l) }
+        exit(open ? 1 : 0)
+    }
+
+    /// The lines of `agents status`, and whether an installed agent is not guarded (doctor prints the same).
+    static func statusLines(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> (lines: [String], open: Bool) {
+        var out = ["Claude Code: guarded by the Hushporter mod while it is installed (claude plugin list)"], open = false
         for g in AgentGuard.Agent.allCases {
             switch AgentHooks.state(g, home: home) {
-            case .notInstalled: print("\(g.name): not installed")
-            case .guarded: print("\(g.name): guarded (hooks in \((AgentHooks.location(g, home: home).file.path as NSString).abbreviatingWithTildeInPath))")
-            case .unguarded: print("\(g.name): not guarded yet. Run: hushporter agents connect"); open = true
-            case .unreadable: print("\(g.name): its hooks file is not plain JSON; see hushporter agents connect --dry-run"); open = true
+            case .notInstalled: out.append("\(g.name): not installed")
+            case .guarded: out.append("\(g.name): guarded (hooks in \((AgentHooks.location(g, home: home).file.path as NSString).abbreviatingWithTildeInPath))")
+            case .unguarded: out.append("\(g.name): not guarded yet. Run: hushporter agents connect"); open = true
+            case .unreadable: out.append("\(g.name): its hooks file is not plain JSON; see hushporter agents connect --dry-run"); open = true
             }
         }
-        let lines = unguardedLines(home: home)
-        for l in lines { print(l) }
-        exit(open || !lines.isEmpty ? 1 : 0)
+        let unguarded = unguardedLines(home: home)
+        return (out + unguarded, open || !unguarded.isEmpty)
     }
 
     /// `agents hook AGENT pre|post`, run by the agent with its hook JSON on stdin. Answers on stdout in that agent's
