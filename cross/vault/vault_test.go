@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -35,7 +36,8 @@ func TestVaultOpensWithItsPasswordOnly(t *testing.T) {
 		t.Fatal("another password opened it")
 	}
 	fi, _ := os.Stat(p)
-	if fi.Mode().Perm() != 0o600 {
+	// Unix modes only: Windows reports 0666 for any writable file, and the vault there is in the user's own profile.
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", fi.Mode().Perm())
 	}
 }
@@ -95,7 +97,8 @@ func TestVaultRefusesAnyChange(t *testing.T) {
 		"another nonce":       func(g map[string]any) { g["nonce"] = base64.StdEncoding.EncodeToString(plant()[:12]) },
 	} {
 		os.WriteFile(p, edit(fn), 0o600)
-		if _, err := Open(p, pw); err != ErrOpen {
+		// On Windows the salt is also DPAPI's entropy, so a changed salt is refused there first, as ErrOtherAccount.
+		if _, err := Open(p, pw); err != ErrOpen && err != ErrOtherAccount {
 			t.Errorf("%s: it opened (%v)", what, err)
 		}
 	}

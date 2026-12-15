@@ -85,7 +85,7 @@ var ErrOpen = errors.New("the vault does not open with this password, or it was 
 
 // ErrOtherAccount is a vault bound to an OS account (DPAPI) that is not this
 // one: a copied file, or the binding's secret gone.
-var ErrOtherAccount = errors.New("the vault is bound to another Windows account or machine and does not open here")
+var ErrOtherAccount = errors.New("the vault is bound to another Windows account or machine, or it was changed, and does not open here")
 
 // bounds keeps a file from asking for a KDF that costs too little to matter or
 // so much that opening it stalls the machine.

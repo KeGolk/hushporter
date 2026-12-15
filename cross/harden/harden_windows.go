@@ -12,10 +12,9 @@ import (
 
 var (
 	kernel32DLL         = windows.NewLazySystemDLL("kernel32.dll")
-	werDLL              = windows.NewLazySystemDLL("wer.dll")
 	setErrorMode        = kernel32DLL.NewProc("SetErrorMode")
 	setMitigationPolicy = kernel32DLL.NewProc("SetProcessMitigationPolicy")
-	werSetFlags         = werDLL.NewProc("WerSetFlags")
+	werSetFlags         = kernel32DLL.NewProc("WerSetFlags") // kernel32, not wer.dll (1.0.0 panicked here)
 	hardened            atomic.Bool
 )
 
@@ -31,6 +30,12 @@ func Process() error {
 		werFaultReportingNoHeap = 0x0001
 		werFaultReportingNoUI   = 0x0020
 	)
+	// A missing export fails closed with an error; LazyProc.Call would panic.
+	for _, p := range []*windows.LazyProc{setErrorMode, werSetFlags, setMitigationPolicy} {
+		if err := p.Find(); err != nil {
+			return fmt.Errorf("%s: %w", p.Name, err)
+		}
+	}
 	setErrorMode.Call(uintptr(semFailCriticalErrors | semNoGPFaultErrorBox))
 	if hr, _, _ := werSetFlags.Call(uintptr(werFaultReportingNoHeap | werFaultReportingNoUI)); hr != 0 {
 		return fmt.Errorf("WerSetFlags failed: 0x%x", hr)

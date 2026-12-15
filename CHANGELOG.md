@@ -43,6 +43,8 @@ Security:
 - Windows: the process DACL leaves the owner no way to rewrite it; the vault key also needs a device secret held by
   DPAPI, so a copied vault does not open under another account; approvals need a random code typed back (through
   Gpg4win pinentry or CredUI) instead of a message box; `doctor` reports what hardening really did.
+- Windows: Hushporter no longer stops with a crash when it hardens its process before opening the vault. 1.0.0
+  looked `WerSetFlags` up in `wer.dll` instead of `kernel32.dll`, so unlock, `doctor` and the gate failed there.
 - Takes Stand-in 1.0.1 under `protocol/`.
 
 Changed behaviour:
