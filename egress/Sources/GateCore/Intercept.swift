@@ -10,62 +10,88 @@ public final class Authority: @unchecked Sendable {
     let dir: URL
     let lock = NSLock()
     var identities: [String: SecIdentity] = [:]
+    /// RT-12 (1): the CA's private key lives only in this process's memory for the gate's life. openssl gets it on a
+    /// pipe (stdin), never as a file or an argument; every private key (the CA's and each leaf's) is made on a pipe too.
+    /// Only public material (the CA certificate, a CSR, a leaf certificate, an extensions file) is ever written, to a
+    /// 0700 folder under $TMPDIR.
+    private let caKey: Data
     public var caPEM: URL { dir.appendingPathComponent("ca.pem") }
 
     public init() throws {
+        Authority.sweep(FileManager.default.temporaryDirectory)
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("hushporter-ca-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let caKey = dir.appendingPathComponent("ca.key")
-        try Authority.openssl(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
-                               "-subj", "/CN=Hushporter gate (ephemeral)", "-keyout", caKey.path,
-                               "-out", caPEM.path, "-addext", "basicConstraints=critical,CA:TRUE",
-                               "-addext", "keyUsage=critical,keyCertSign"])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: caKey.path)
+        caKey = try Authority.openssl(["ecparam", "-name", "prime256v1", "-genkey", "-noout"])
+        try Authority.openssl(["req", "-x509", "-new", "-key", "/dev/stdin", "-sha256", "-days", "2",
+                               "-subj", "/CN=Hushporter gate (ephemeral)", "-out", caPEM.path,
+                               "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign"],
+                              stdinData: caKey)
     }
 
     deinit { try? FileManager.default.removeItem(at: dir) }
+
+    /// Gates before 1.0.1 kept the CA key as ca.key in their folder, and a gate that was killed never removed it. A
+    /// folder older than the CA's two-day life is of no use to any gate still running: it goes, key and all.
+    static func sweep(_ tmp: URL, now: Date = Date()) {
+        let fm = FileManager.default
+        for d in (try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        where d.lastPathComponent.hasPrefix("hushporter-ca-") {
+            guard let m = (try? d.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                  now.timeIntervalSince(m) > 2 * 86400 else { continue }
+            try? fm.removeItem(at: d)
+        }
+    }
     public func cleanup() { try? FileManager.default.removeItem(at: dir) }
 
-    static func openssl(_ args: [String], stdinData: Data? = nil) throws {
+    /// Runs /usr/bin/openssl with `stdinData` on its standard input and returns its standard output.
+    @discardableResult
+    static func openssl(_ args: [String], stdinData: Data? = nil) throws -> Data {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
         p.arguments = args
-        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        let out = Pipe()
+        p.standardOutput = out; p.standardError = FileHandle.nullDevice
+        let input = Pipe()
+        if stdinData == nil { p.standardInput = FileHandle.nullDevice } else { p.standardInput = input }
+        try p.run()
         if let stdinData {
-            let pipe = Pipe()
-            p.standardInput = pipe
-            try p.run()
-            try? pipe.fileHandleForWriting.write(contentsOf: stdinData)
-            try? pipe.fileHandleForWriting.close()
-        } else {
-            p.standardInput = FileHandle.nullDevice
-            try p.run()
+            // Written off this thread: a large input must not wait on a full output pipe.
+            Thread.detachNewThread {
+                try? input.fileHandleForWriting.write(contentsOf: stdinData)
+                try? input.fileHandleForWriting.close()
+            }
         }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         guard p.terminationStatus == 0 else { throw GateError.badIntake("openssl \(args.first ?? "") failed") }
+        return data
     }
 
     /// Leaf for one normalised host, signed by the ephemeral CA, imported to memory only.
     public func identity(for host: String) throws -> SecIdentity {
         if let id = lock.withLock({ identities[host] }) { return id }
         let base = dir.appendingPathComponent(host)
-        defer { for e in ["key", "csr", "crt", "p12", "ext"] { try? FileManager.default.removeItem(at: base.appendingPathExtension(e)) } }
-        let ext = base.appendingPathExtension("ext")
-        try "subjectAltName=DNS:\(host)\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n".write(to: ext, atomically: true, encoding: .utf8)
+        defer { for e in ["csr", "crt", "ext"] { try? FileManager.default.removeItem(at: base.appendingPathExtension(e)) } }
+        let ext = base.appendingPathExtension("ext"), csr = base.appendingPathExtension("csr")
+        try "subjectAltName=DNS:\(host)\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+            .write(to: ext, atomically: true, encoding: .utf8)
         // RSA leaf: SecPKCS12Import(memory only) throws in _SecKeyCheck on LibreSSL's EC PKCS#12 output.
-        try Authority.openssl(["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=\(host)",
-                               "-keyout", base.appendingPathExtension("key").path, "-out", base.appendingPathExtension("csr").path])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: base.appendingPathExtension("key").path)
-        try Authority.openssl(["x509", "-req", "-in", base.appendingPathExtension("csr").path, "-CA", caPEM.path,
-                               "-CAkey", dir.appendingPathComponent("ca.key").path, "-CAcreateserial", "-days", "2",
-                               "-extfile", ext.path, "-out", base.appendingPathExtension("crt").path])
-        let pass = UUID().uuidString
-        // Pass passphrase via stdin pipe (never argv, which `ps` / KERN_PROCARGS2 exposes to same-UID processes).
-        try Authority.openssl(["pkcs12", "-export", "-inkey", base.appendingPathExtension("key").path, "-in", base.appendingPathExtension("crt").path,
-                               "-out", base.appendingPathExtension("p12").path, "-passout", "stdin",
-                               "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1"],
-                              stdinData: Data((pass + "\n").utf8))
-        let data = try Data(contentsOf: base.appendingPathExtension("p12"))
+        let leafKey = try Authority.openssl(["genrsa", "2048"])
+        try Authority.openssl(["req", "-new", "-key", "/dev/stdin", "-subj", "/CN=\(host)", "-out", csr.path], stdinData: leafKey)
+        var serial = [UInt8](repeating: 0, count: 16)
+        guard SecRandomCopyBytes(kSecRandomDefault, serial.count, &serial) == errSecSuccess else { throw GateError.badIntake("random") }
+        serial[0] &= 0x7f
+        let crt = try Authority.openssl(["x509", "-req", "-in", csr.path, "-CA", caPEM.path, "-CAkey", "/dev/stdin",
+                                         // SHA-256: LibreSSL's default here is SHA-1, which macOS refuses
+                                         // ("broken signature algorithm"), so 1.0.0's leaves did not verify.
+                                         "-set_serial", "0x" + serial.map { String(format: "%02x", $0) }.joined(), "-sha256", "-days", "2",
+                                         "-extfile", ext.path], stdinData: caKey)
+        try crt.write(to: base.appendingPathExtension("crt"))
+        // The PKCS#12 never touches the disk (stdout), so its password protects nothing: a fixed one, not a secret.
+        let pass = "hushporter-memory-only"
+        let data = try Authority.openssl(["pkcs12", "-export", "-inkey", "/dev/stdin", "-in", base.appendingPathExtension("crt").path,
+                                          "-passout", "pass:\(pass)", "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1"],
+                                         stdinData: leafKey)
         var items: CFArray?
         let opts: [String: Any] = [kSecImportExportPassphrase as String: pass, kSecImportToMemoryOnly as String: true]
         guard SecPKCS12Import(data as CFData, opts as CFDictionary, &items) == errSecSuccess,

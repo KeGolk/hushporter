@@ -3,7 +3,8 @@ import GateCore
 import VaultCore
 
 let usage = """
-usage: hushporter run --stdin 'GRANT LINES' NAME... -- hushporter-gate serve [--port N] [--listen ADDR]
+usage: hushporter-gate pg [--port N] [--state DIR] [--lock-fd N]
+       hushporter run --stdin 'GRANT LINES' NAME... -- hushporter-gate serve [--port N] [--listen ADDR]
                       [--relay-token-file FILE] [--state DIR] [--notify-command EXE --approve-base URL] [--intercept]
                       [--receipt-head-lines] [--refuse-lines]
 
@@ -16,12 +17,14 @@ let args = Array(CommandLine.arguments.dropFirst())
 // N12: `pg [--port N] [--state DIR]` serves one Postgres grant (a JSON line on stdin) behind a placeholder password.
 if args.first == "pg" {
     var port = 0
+    var pgLockFD: Int32?
     var dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/hushporter/pg")
     var j = 1
     while j < args.count {
         switch args[j] {
         case "--port": port = Int(j + 1 < args.count ? args[j + 1] : "") ?? -1; j += 2
         case "--state": dir = URL(fileURLWithPath: j + 1 < args.count ? args[j + 1] : ""); j += 2
+        case "--lock-fd": pgLockFD = Int32(j + 1 < args.count ? args[j + 1] : ""); j += 2
         default: FileHandle.standardError.write(Data("hushporter-gate: unknown option \(args[j])\n".utf8)); exit(64)
         }
     }
@@ -37,6 +40,14 @@ if args.first == "pg" {
     #if DEBUG
     g.insecureTLS = ProcessInfo.processInfo.environment["HUSHPORTER_PG_TEST_INSECURE_TLS"] == "1"
     #endif
+    // RT-05: the vault's lock state from the broker (the same channel and protocol as `serve --lock-fd`). Locking closes
+    // every live session and refuses new ones; the channel's end stops the gate.
+    if let fd = pgLockFD {
+        g.followLock(fd: fd) {
+            FileHandle.standardError.write(Data("hushporter-gate: the broker's lock channel closed; stopping\n".utf8))
+            exit(143)
+        }
+    }
     let p: Int
     do { p = try g.start(port: port) } catch { stop("\(error)") }
     let env = "export PGHOST=127.0.0.1\nexport PGPORT=\(p)\nexport PGUSER=\(g.grant.user)\nexport PGPASSWORD=\(g.placeholder)\nexport PGSSLMODE=disable\n"
