@@ -216,12 +216,32 @@ func Init(policyFile, vaultPath string) error {
 // Unlock asks for the master password and opens the vault. Call
 // harden.Process first.
 func Unlock(vaultPath string) (*vault.Vault, error) {
+	v, pw, err := UnlockForEdit(vaultPath)
+	clear(pw)
+	return v, err
+}
+
+// UnlockForEdit is Unlock that also gives the password, for a caller that
+// will Save the vault; the caller clears it. A vault from 1.0.0 that the OS
+// can bind to the account (DPAPI on Windows) is bound here, on first unlock.
+func UnlockForEdit(vaultPath string) (*vault.Vault, []byte, error) {
 	pw, err := pinentry.GetPin(title, "Unlock the vault for the gate.", "Master password")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer clear(pw)
-	return vault.Open(vaultPath, pw)
+	v, err := vault.Open(vaultPath, pw)
+	if err != nil {
+		clear(pw)
+		return nil, nil, err
+	}
+	if v.NeedsBinding() {
+		if err := v.Save(vaultPath, pw); err != nil {
+			fmt.Fprintln(os.Stderr, "hushporter: could not bind the vault to this account yet: "+err.Error())
+		} else {
+			fmt.Fprintln(os.Stderr, "hushporter: the vault is now bound to this Windows account (DPAPI)")
+		}
+	}
+	return v, pw, nil
 }
 
 // ServeVault serves the policy the vault holds, with its values, on ln.

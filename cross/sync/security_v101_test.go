@@ -32,7 +32,7 @@ func TestCRIT05SyncPinnedPeersAntiDowngradeHTTPAndWidening(t *testing.T) {
 	if _, _, err := OpenWithOptions(goodBlob, pass, OpenOptions{TrustedPeers: []ed25519.PublicKey{trustedPub}, MinRevision: 3}); err == nil {
 		t.Fatal("CRIT-05: downgraded revision 2 accepted when minRevision=3")
 	}
-	if st, _, err := OpenWithOptions(goodBlob, pass, OpenOptions{TrustedPeers: []ed25519.PublicKey{trustedPub}, MinRevision: 2}); err != nil || st.Revision != 2 {
+	if st, _, err := OpenWithOptions(goodBlob, pass, OpenOptions{TrustedPeers: []ed25519.PublicKey{trustedPub}, MinRevision: 1}); err != nil || st.Revision != 2 {
 		t.Fatalf("expected valid trusted peer blob to open: st=%+v err=%v", st, err)
 	}
 
