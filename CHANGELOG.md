@@ -17,7 +17,14 @@ Security:
   second `Content-Type`, `Content-Length` or `Authorization` header is refused. Request heads have a size limit.
 - The Postgres gate verifies its upstream against the system trust roots only, needs TLS 1.2 or later, and finishes
   SCRAM before it accepts the server. MD5 and cleartext passwords are refused unless the grant sets
-  `tls: require`, and then only after TLS is up.
+  `tls: require`, and then only after TLS is up. A server that says the login worked without any authentication is
+  refused. The relay cuts a session when the server echoes the value back (errors, notices, settings, rows), refuses
+  `COPY ... PROGRAM`, `pg_read_file`, `pg_read_binary_file`, `lo_import` and `lo_export`, and closes every live
+  session when the vault locks.
+- The gate, the token minter and the Postgres gate connect to the address they checked and never look the name up
+  again, so a name that changes its answer cannot move a request to another host.
+- The intercept authority's private key is never written to disk, and its leaf certificates are signed with SHA-256
+  (1.0.0 used SHA-1, which macOS refuses).
 - `hushporter run`: a child's `PATH` holds the program's real directory and the system directories, plus the fixed
   interpreter homes (`/opt/homebrew/bin`, `/usr/local/bin`) when the program is a script that names one. Listed
   programs refuse more escapes: `gh -q` clusters, short `aws` option prefixes, and git proxy, CA and protocol
@@ -58,6 +65,8 @@ Changed behaviour:
   sent requests to a path the gate does not serve.
 - The hook may refuse a command that only names a protected path such as `~/.ssh`. Reword the command, or run it
   yourself.
+- The gate passes response header names as the server wrote them, adds `User-Agent: hushporter-gate` when a request
+  has none, and opens a new connection for each request.
 - Streamed answers through the gate can arrive a little later, because the scrub holds back enough bytes to see an
   encoded value whole.
 

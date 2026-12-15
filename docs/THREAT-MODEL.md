@@ -57,6 +57,15 @@ Residuals after 1.0.1 (2026-12-15):
   on standard input).
 - Real egress on Windows trusts the Local Machine ROOT store only. A root Windows would fetch on first use and has
   not yet put in that store is refused as untrusted: the call fails closed, it is not sent.
+- The Postgres gate's SQL guard is narrow: it refuses the named server-side programs and file functions, and the
+  fast-path call entirely, but not SQL built at run time (`EXECUTE`, `format()`), `COPY ... TO/FROM 'path'` or
+  other administrator functions. Give the bound role no superuser or file rights; that is the real control.
+- The relay's server-side scrub finds the forms the scrubber knows (the value, its encodings, stand-in and marked
+  forms); a server that transforms the value some other way is not caught.
+- A name is resolved before approval and that address is used after it: a rebind during approval cannot move the
+  request, but what you approve is the name, not the address.
+- 1.0.0 left `hushporter-ca-*/ca.key` folders in `$TMPDIR`; an intercept gate removes any older than two days when it
+  starts. Remove them by hand if you never start one.
 - Linux and Windows sync: a process of the same user can delete the seal on `sync.json` and so bring up the
   "upgrade sync settings" question again. Saying yes resets trust to this device only; it cannot add a peer.
 - Windows process DACL: the parent that started Hushporter keeps the handle it was given, and an administrator or a
