@@ -3,7 +3,7 @@
 Every security-relevant change, in plain words. Newest first. Versions are the helper's (`hushporter --version`);
 the mod's version in `.claude-plugin/plugin.json` moves with it.
 
-## 1.0.1 (2026-12-15)
+## 1.0.1 (2026-12-18)
 
 Security release. Vault format, stand-in handles and the Stand-in wire format are unchanged.
 
@@ -101,6 +101,8 @@ Changed behaviour:
 - `hushporter doctor` lists the agents and exits 1 when an installed agent is not guarded.
 - Streamed answers through the gate can arrive a little later, because the scrub holds back enough bytes to see an
   encoded value whole.
+- The Claude Code mod refuses the helper's own commands while the installed helper is older than 1.0.1, and says
+  to run `./install.sh`. The mod and the helper are installed together, so this only shows on a half-finished update.
 
 ## 1.0.0 (2026-12-11)
 
