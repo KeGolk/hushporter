@@ -9,7 +9,9 @@ import VaultCore
 @MainActor
 @Observable
 final class ValueReveal {
-    struct Shown { let name: String; let value: String; let until: Date }
+    /// RT-13 (2): the value sits in mlocked pages, zeroed when it is hidden (Done, 30 s, lock, sleep, quit). The
+    /// String drawn from it while held is made per frame and dropped.
+    struct Shown { let name: String; let secret: LockedSecret; let until: Date; var value: String { secret.string() } }
     struct Copied { let name: String; let change: Int; let until: Date }
 
     static let showFor: TimeInterval = 30
@@ -22,7 +24,8 @@ final class ValueReveal {
     private var clearTask: Task<Void, Never>?
 
     func show(_ name: String, _ value: String) {
-        shown = Shown(name: name, value: value, until: Date().addingTimeInterval(Self.showFor))
+        shown?.secret.wipe()
+        shown = Shown(name: name, secret: LockedSecret(value), until: Date().addingTimeInterval(Self.showFor))
         Audit.log(.init(kind: "show", key: name, outcome: "allowed", reason: "armed in the window for \(Int(Self.showFor)) s, drawn only while held"))
         hideTask?.cancel()
         hideTask = Task { [weak self] in
@@ -32,7 +35,7 @@ final class ValueReveal {
         }
     }
 
-    func hide() { shown = nil; hideTask?.cancel(); hideTask = nil }
+    func hide() { shown?.secret.wipe(); shown = nil; hideTask?.cancel(); hideTask = nil }
 
     /// Concealed, so clipboard managers that follow nspasteboard.org skip it. Cleared after 60 s, but only if the
     /// clipboard still holds our item: something the user copied since is left alone.
@@ -98,7 +101,7 @@ struct KeyValueRow: View {
             }
             footer
         }
-        .onDisappear { if r.shown?.name == key.name { r.hide() } }
+        .onDisappear { if r.shown?.name == key.name { r.hide() }; if step == .editing { cancel() } }
     }
 
     var valueLine: some View {

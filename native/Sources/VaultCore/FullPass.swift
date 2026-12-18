@@ -72,7 +72,21 @@ public enum FullPass {
         switch verb {
         case "bitwarden", "item", "login": return .asks("\(verb) pulls a stored secret into \(name)")
         case "always-ask": return .asks("the always-ask mark changes only with Touch ID")
-        case "ask", "automatic", "approve", "unbind", "placeholder-prefix", "drop-header", "pg-temp-role": return .covered
+        case "ask", "unbind", "placeholder-prefix", "drop-header": return .covered
+        case "automatic":
+            guard existing, let r = before else { return .covered }
+            return r.mode == .automatic ? .covered : .widen("automatic mode")
+        case "approve":
+            guard existing, let r = before else { return .covered }
+            if rest.first == "on" { return .covered }
+            if rest.first == "off" { return r.gate?.approve == true ? .widen("turning approval off") : .covered }
+            return .asks("not a rule a pass covers")
+        case "pg-temp-role":
+            guard existing, let r = before else { return .covered }
+            guard let target = rest.first else { return .asks("not a rule a pass covers") }
+            if target == "off" || target == "clear" { return r.gate?.pgTempRole != nil ? .widen("removing temporary Postgres role") : .covered }
+            if let old = r.gate?.pgTempRole, old != target { return .widen("changing temporary Postgres role to \(target)") }
+            return .covered
         default: break
         }
         let known: Set = ["hosts", "env-allow", "subcommands", "scope", "expires", "header", "query", "format", "add-header", "env",
@@ -83,7 +97,8 @@ public enum FullPass {
         case "hosts":
             let new = rest.map { $0.lowercased() }
             guard !new.isEmpty else { return .widen("any host") }
-            if r.hosts.isEmpty { return .covered }
+            // HIGH-06: an empty host list prevents gate swap; adding hosts enables new gate origins.
+            if r.hosts.isEmpty { return .widen(new.joined(separator: ", ")) }
             let added = new.filter { !r.hosts.contains($0) }
             return added.isEmpty ? .covered : .widen(added.joined(separator: ", "))
         case "env-allow":
@@ -92,16 +107,21 @@ public enum FullPass {
             return added.isEmpty ? .covered : .widen("variables " + added.joined(separator: ", "))
         case "subcommands":
             guard let prog = rest.first, rest.count >= 2 else { return .asks("not a rule a pass covers") }
-            let old = r.subcommands?[prog]
-            if rest[1] == "clear" { return old == nil ? .covered : .widen("any subcommand of \((prog as NSString).lastPathComponent)") }
-            guard let old else { return .covered }
+            let progName = (prog as NSString).lastPathComponent
+            let old = r.subcommands?[prog] ?? r.subcommands?[progName]
+            if rest[1] == "clear" { return old == nil ? .covered : .widen("any subcommand of \(progName)") }
+            guard let old, !old.isEmpty else {
+                // HIGH-06: listed programs default to refusing all subcommands when unconfigured; adding any widens.
+                return ListedProgram.isListed(progName) ? .widen("subcommands of \(progName)") : .covered
+            }
             let new = rest.dropFirst().map { $0.split(separator: " ").map(String.init) }
             let narrower = new.allSatisfy { n in old.contains { o in n.count >= o.count && Array(n.prefix(o.count)) == o } }
-            return narrower ? .covered : .widen("more subcommands of \((prog as NSString).lastPathComponent)")
+            return narrower ? .covered : .widen("more subcommands of \(progName)")
         case "scope":
             var i = 0
             while i + 1 < rest.count {
-                let list = rest[i + 1].split(separator: ",").map(String.init)
+                let raw = rest[i + 1]
+                let list = raw.split(separator: ",").map(String.init)
                 switch rest[i] {
                 case "methods":
                     let old = r.gate?.methods ?? []
@@ -109,7 +129,24 @@ public enum FullPass {
                 case "paths":
                     let old = r.gate?.pathPrefixes ?? []
                     if list.isEmpty || (!old.isEmpty && !list.allSatisfy({ p in old.contains { under(p, $0) } })) { return .widen("more paths") }
-                case "rate", "hours", "quota": break
+                case "rate":
+                    if raw == "off" || raw == "none" || raw == "0" {
+                        if r.gate?.perMinute != nil { return .widen("no rate limit") }
+                    } else if let n = Int(raw), n > 0 {
+                        if let old = r.gate?.perMinute, n > old { return .widen("higher rate limit") }
+                    } else { return .asks("not a rule a pass covers") }
+                case "quota":
+                    if raw == "off" || raw == "none" || raw == "0" {
+                        if r.gate?.quota != nil { return .widen("no quota") }
+                    } else if let n = Int(raw), n > 0 {
+                        if let old = r.gate?.quota, n > old { return .widen("higher quota") }
+                    } else { return .asks("not a rule a pass covers") }
+                case "hours":
+                    if raw == "off" || raw == "none" || raw == "any" {
+                        if r.gate?.hours != nil { return .widen("no hours limit") }
+                    } else if let old = r.gate?.hours, raw != old {
+                        return .widen("different allowed hours")
+                    }
                 default: return .asks("not a rule a pass covers")
                 }
                 i += 2

@@ -121,7 +121,7 @@ enum SSHAgentCommand {
                     let fresh = lock.withLock { (remembered[scope] ?? .distantPast) > Date() }
                     // Pass step 2: a use pass with writes ticked, in its first hour, signs without a card (a signature can
                     // be a push or a login, so it is a write). Asked each time, never cached.
-                    let pass = fresh ? nil : PassClient.covers(.ssh)
+                    let pass = fresh ? nil : PassClient.covers(.ssh, for: pid)   // RT-11 (5): the pass of the client that connected
                     let yes = fresh || pass != nil || approve(key: key, comment: comment, program: program, chain: chain, scope: scope)
                     Audit.log(.init(kind: "run", program: program, outcome: yes ? "allowed" : "denied",
                                     reason: "ssh-agent sign with \(comment ?? key)" + (fresh ? " (remembered)" : pass != nil ? " (use pass)" : ""), pass: pass))

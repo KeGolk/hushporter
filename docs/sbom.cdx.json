@@ -22,7 +22,7 @@
         "name": "KeGolk"
       },
       "type": "application",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "bom-ref": "hushporter:hushporter-chrome-extension",
@@ -32,7 +32,7 @@
           "hashes": [
             {
               "alg": "SHA-256",
-              "content": "fe57a661c1be194ced031243aa3496dea8e283d959e0300b549e840c17afa8b1"
+              "content": "28989476f4f71c29a9d6c3ba3f466ff5e42133a3dca7f0a8dc35472d3c41f7cf"
             }
           ],
           "name": "browser/chrome/background.js",
@@ -43,7 +43,7 @@
           "hashes": [
             {
               "alg": "SHA-256",
-              "content": "9ecd727251849b61cac1127047484dcd78117f1e314e39cf75c2e3b3f3821a9b"
+              "content": "05a31fe60c4d1109ab0cc77c01a94b8b805e0e7b88da317a3c2d819d6b6d261d"
             }
           ],
           "name": "browser/chrome/manifest.json",
@@ -69,7 +69,7 @@
         "name": "KeGolk"
       },
       "type": "application",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "bom-ref": "hushporter:hushporter-gate",
@@ -92,7 +92,7 @@
         "name": "KeGolk"
       },
       "type": "application",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "bom-ref": "hushporter:hushporter-import-helper",
@@ -115,7 +115,7 @@
         "name": "KeGolk"
       },
       "type": "application",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "bom-ref": "hushporter:hushporter-mcp",
@@ -138,7 +138,7 @@
         "name": "KeGolk"
       },
       "type": "application",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "bom-ref": "hushporter:hushporter-mod",
@@ -148,7 +148,7 @@
           "hashes": [
             {
               "alg": "SHA-256",
-              "content": "41f97cacd1208527980df9ed9172b4f779366e47fcde824686dc5eb36b185eed"
+              "content": "724eb8fb1f9526d7ddb566eff2341eae20f0881ccce15ae9b111426b65a77e34"
             }
           ],
           "name": ".claude-plugin/marketplace.json",
@@ -159,7 +159,7 @@
           "hashes": [
             {
               "alg": "SHA-256",
-              "content": "4591dd934e58742091e1ffbca67a72ab7b711aac946a6f8d8de1c5b788eb46b7"
+              "content": "e70d54877577b2285f176007d49c888656e3c958701c96648b1acadc57d7399c"
             }
           ],
           "name": ".claude-plugin/plugin.json",
@@ -181,7 +181,7 @@
           "hashes": [
             {
               "alg": "SHA-256",
-              "content": "be38023c14067a52cd0f7273964e2c58c4dfb374724b889f42f1128ac8b1eedd"
+              "content": "1f3cac4064ed895f51cd503afa361189d4a49f500b4d6ef8dba1cf756197bc15"
             }
           ],
           "name": "hooks/register.tsx",
@@ -218,7 +218,7 @@
         "name": "KeGolk"
       },
       "type": "application",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "bom-ref": "third-party:blake3",
@@ -428,7 +428,7 @@
         "name": "KeGolk"
       },
       "type": "application",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     "properties": [
       {
@@ -437,7 +437,7 @@
       }
     ]
   },
-  "serialNumber": "urn:uuid:e5c68c51-7716-5001-b58a-4f1703472ae4",
+  "serialNumber": "urn:uuid:58546e73-b992-5d08-b896-b969dfd8926a",
   "specVersion": "1.6",
   "version": 1
 }

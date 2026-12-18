@@ -15,7 +15,9 @@ import Testing
 @Test func onlyTheLoginsOwnSiteOverHttpsIsFilled() {
     let site = "https://github.com"
     #expect(LoginFill.pageMatches("https://github.com/login", site: site))
-    #expect(LoginFill.pageMatches("https://gist.github.com/x", site: site))
+    // CRIT-07: exact origin by default; subdomains match only when explicitly opted in.
+    #expect(!LoginFill.pageMatches("https://gist.github.com/x", site: site))
+    #expect(LoginFill.pageMatches("https://gist.github.com/x", site: site, allowSubdomains: true))
     for bad in ["http://github.com/login", "https://github.com.evil.test/login", "https://evilgithub.com", "https://evil.test/?u=https://github.com", "javascript:alert(1)", "file:///github.com"] {
         #expect(!LoginFill.pageMatches(bad, site: site), "\(bad)")
     }

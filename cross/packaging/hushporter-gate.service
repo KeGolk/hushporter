@@ -17,6 +17,10 @@ LockPersonality=yes
 RestrictSUIDSGID=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
+ProtectSystem=full
+ReadWritePaths=%h/.local/share/hushporter
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
 LimitCORE=0
 UMask=0077
 

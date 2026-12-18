@@ -110,17 +110,27 @@ func status(_ session: URLSession, _ url: URL) -> Int {
         #expect(!ok.isEmpty)
     }
 
-    /// End to end on the gate's own upstream session: a MITM with a root the Mac "trusts" gets no request.
-    @Test func theGateSessionRefusesAUserTrustedRoot() throws {
+    /// End to end on the gate's own upstream connection (RT-09: pinned, the one Forward and the token mint use): a MITM
+    /// with a root the Mac "trusts" gets no request, and the certificate must be for the host name, not the address.
+    @Test func theGateConnectionRefusesAUserTrustedRootAndAWrongName() async throws {
         let c = try ThrowawayChain.make()
         let server = try TLSServer(c.identity)
         let url = URL(string: "https://localhost:\(server.port)/x")!
         // Positive control: the server and chain work for a client that trusts the root.
         let control = URLSession(configuration: .ephemeral, delegate: TrustsRoot([c.ca]), delegateQueue: nil)
         #expect(status(control, url) == 200)
+        func get(_ host: String) async -> Int {
+            let r = PinnedRequest(method: "GET", tls: true, host: host, port: UInt16(server.port), target: "/x", headers: [], body: Data())
+            return (try? await Server.collect(r, addresses: ["127.0.0.1"], check: false, dial: Pinned.literal, idle: 10, limit: 1024).0) ?? 0
+        }
+        // Positive control on the pinned client itself: the throwaway root as the only anchor, the right name.
+        Pinned.testAnchors = [c.ca]
+        #expect(await get("localhost") == 200)
+        // Same chain, another name: the certificate is checked for the host the gate means, not for the address.
+        #expect(await get("api.example.com") == 0)
+        Pinned.testAnchors = []
         SystemTrust.testUserTrusted = [c.ca]
         defer { SystemTrust.testUserTrusted = [] }
-        #expect(status(Forward.session, url) == 0)
-        #expect(status(Server.minterSession, url) == 0)
+        #expect(await get("localhost") == 0)
     }
 }

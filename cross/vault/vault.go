@@ -15,7 +15,9 @@ package vault
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -53,16 +55,37 @@ type kdfParams struct {
 type file struct {
 	Format int       `json:"hushporter_vault"`
 	KDF    kdfParams `json:"kdf"`
-	Nonce  []byte    `json:"nonce"`
-	Sealed []byte    `json:"sealed"`
+	// Bind names the OS account binding (DPAPI on Windows) and Bound is the
+	// device secret it wrapped. Both are absent where the OS has none.
+	Bind   string `json:"bind,omitempty"`
+	Bound  []byte `json:"bound,omitempty"`
+	Nonce  []byte `json:"nonce"`
+	Sealed []byte `json:"sealed"`
 }
 
 // Vault is an open vault: its contents in memory, never written in the clear.
-type Vault struct{ c Contents }
+// device is the account-bound secret folded into the key, nil when unbound.
+type Vault struct {
+	c      Contents
+	device []byte
+}
+
+// New wraps contents already in memory (a vault being built or a test).
+func New(c *Contents) *Vault {
+	v := &Vault{c: *c}
+	if v.c.Values == nil {
+		v.c.Values = map[string][]byte{}
+	}
+	return v
+}
 
 // ErrOpen is every failure to open a vault that exists: a wrong password, a
 // changed file, or bounds broken. They are not told apart.
 var ErrOpen = errors.New("the vault does not open with this password, or it was changed")
+
+// ErrOtherAccount is a vault bound to an OS account (DPAPI) that is not this
+// one: a copied file, or the binding's secret gone.
+var ErrOtherAccount = errors.New("the vault is bound to another Windows account or machine, or it was changed, and does not open here")
 
 // bounds keeps a file from asking for a KDF that costs too little to matter or
 // so much that opening it stalls the machine.
@@ -71,15 +94,31 @@ func (k kdfParams) bounds() bool {
 		k.Lanes >= 1 && k.Lanes <= 16 && len(k.Salt) == 16
 }
 
-// aad binds the format and the KDF parameters to the sealed part.
-func (k kdfParams) aad() []byte {
-	return []byte(fmt.Sprintf("hushporter-vault 1 %s t=%d m=%d p=%d salt=%s", k.Alg, k.Time, k.MemKiB, k.Lanes,
-		base64.RawURLEncoding.EncodeToString(k.Salt)))
+// aad binds the format, the KDF parameters and the account binding to the
+// sealed part.
+func (k kdfParams) aad(bind string) []byte {
+	a := fmt.Sprintf("hushporter-vault 1 %s t=%d m=%d p=%d salt=%s", k.Alg, k.Time, k.MemKiB, k.Lanes,
+		base64.RawURLEncoding.EncodeToString(k.Salt))
+	if bind != "" {
+		a += " bind=" + bind
+	}
+	return []byte(a)
 }
 
-func (k kdfParams) aead(password []byte) (cipher.AEAD, error) {
+// aead derives the sealing key from the password and, when the vault is bound
+// to an account, folds in the device secret, so the file and the password
+// alone do not open it.
+func (k kdfParams) aead(password, device []byte) (cipher.AEAD, error) {
 	key := argon2.IDKey(password, k.Salt, k.Time, k.MemKiB, k.Lanes, 32)
 	defer clear(key)
+	if device != nil {
+		m := hmac.New(sha256.New, device)
+		m.Write([]byte("hushporter-vault-device-v1\x00"))
+		m.Write(key)
+		bound := m.Sum(nil)
+		copy(key, bound)
+		clear(bound)
+	}
 	b, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -97,18 +136,32 @@ func Create(path string, password []byte, c *Contents) error {
 	}
 	salt := make([]byte, 16)
 	rand.Read(salt)
-	return write(path, password, kdfParams{"argon2id", defaultTime, defaultMemKiB, defaultLanes, salt}, c)
+	var device []byte
+	if binder != nil {
+		device = make([]byte, 32)
+		rand.Read(device)
+		defer clear(device)
+	}
+	return write(path, password, kdfParams{"argon2id", defaultTime, defaultMemKiB, defaultLanes, salt}, c, device)
 }
 
+// NeedsBinding says the OS can bind the vault to the account and this one is
+// not bound yet (written by 1.0.0); its next Save binds it.
+func (v *Vault) NeedsBinding() bool { return binder != nil && v.device == nil }
+
 // Save writes the vault's contents back under the same password, with a new
-// salt and nonce.
+// salt and nonce, binding it to the account where the OS can.
 func (v *Vault) Save(path string, password []byte) error {
 	salt := make([]byte, 16)
 	rand.Read(salt)
-	return write(path, password, kdfParams{"argon2id", defaultTime, defaultMemKiB, defaultLanes, salt}, &v.c)
+	if binder != nil && v.device == nil {
+		v.device = make([]byte, 32)
+		rand.Read(v.device)
+	}
+	return write(path, password, kdfParams{"argon2id", defaultTime, defaultMemKiB, defaultLanes, salt}, &v.c, v.device)
 }
 
-func write(path string, password []byte, k kdfParams, c *Contents) error {
+func write(path string, password []byte, k kdfParams, c *Contents, device []byte) error {
 	if c.Policy == nil || len(c.ReceiptKey) < 32 {
 		return errors.New("a vault needs a policy and a receipt key of 32 bytes or more")
 	}
@@ -117,13 +170,25 @@ func write(path string, password []byte, k kdfParams, c *Contents) error {
 		return err
 	}
 	defer clear(plain)
-	a, err := k.aead(password)
+	f := file{Format: 1, KDF: k}
+	if device != nil {
+		if binder == nil {
+			return errors.New("the vault is bound to an OS account, and this system cannot bind it")
+		}
+		wrapped, err := binder.protect(device, k.Salt)
+		if err != nil {
+			return fmt.Errorf("cannot bind the vault to this account: %v", err)
+		}
+		f.Bind, f.Bound = binder.name(), wrapped
+	}
+	a, err := k.aead(password, device)
 	if err != nil {
 		return err
 	}
-	nonce := make([]byte, a.NonceSize())
-	rand.Read(nonce)
-	out, err := json.Marshal(file{1, k, nonce, a.Seal(nil, nonce, plain, k.aad())})
+	f.Nonce = make([]byte, a.NonceSize())
+	rand.Read(f.Nonce)
+	f.Sealed = a.Seal(nil, f.Nonce, plain, k.aad(f.Bind))
+	out, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}
@@ -173,16 +238,30 @@ func Open(path string, password []byte) (*Vault, error) {
 	if json.Unmarshal(raw, &f) != nil || f.Format != 1 || !f.KDF.bounds() {
 		return nil, ErrOpen
 	}
-	a, err := f.KDF.aead(password)
+	var device []byte
+	if f.Bind != "" {
+		if binder == nil || binder.name() != f.Bind {
+			return nil, ErrOtherAccount
+		}
+		d, err := binder.unprotect(f.Bound, f.KDF.Salt)
+		if err != nil || len(d) != 32 {
+			clear(d)
+			return nil, ErrOtherAccount
+		}
+		device = d
+	}
+	a, err := f.KDF.aead(password, device)
 	if err != nil || len(f.Nonce) != a.NonceSize() {
+		clear(device)
 		return nil, ErrOpen
 	}
-	plain, err := a.Open(nil, f.Nonce, f.Sealed, f.KDF.aad())
+	plain, err := a.Open(nil, f.Nonce, f.Sealed, f.KDF.aad(f.Bind))
 	if err != nil {
+		clear(device)
 		return nil, ErrOpen
 	}
 	defer clear(plain)
-	v := &Vault{}
+	v := &Vault{device: device}
 	if json.Unmarshal(plain, &v.c) != nil || len(v.c.ReceiptKey) < 32 {
 		return nil, ErrOpen
 	}
@@ -211,5 +290,25 @@ func (v *Vault) Wipe() {
 		clear(b)
 	}
 	clear(v.c.ReceiptKey)
+	clear(v.device)
 	v.c.Values = nil
+}
+
+// Update replaces the policy and sets or deletes values, in memory only; Save
+// writes it. The caller checks the new policy parses before saving.
+func (v *Vault) Update(policy json.RawMessage, set map[string][]byte, del []string) {
+	v.c.Policy = append(json.RawMessage(nil), policy...)
+	if v.c.Values == nil {
+		v.c.Values = map[string][]byte{}
+	}
+	for _, n := range del {
+		clear(v.c.Values[n])
+		delete(v.c.Values, n)
+	}
+	for n, b := range set {
+		if old, ok := v.c.Values[n]; ok {
+			clear(old)
+		}
+		v.c.Values[n] = append([]byte(nil), b...)
+	}
 }

@@ -18,8 +18,11 @@ import Testing
         // A second gate broker, or a second consumer on the same gate, gets the panel.
         #expect(f.desk.handle(.covered(bound), from: Self.from(42)) == .notCovered)
         #expect(f.desk.handle(.covered(.card(method: "GET", consumer: "other")), from: Self.from(41)) == .notCovered)
-        // Keys and unlocks for programs already allowed are not gate cards: the binding does not touch them.
-        #expect(f.desk.handle(.covered(.key), from: Self.from(99)) == .covered(pass: id))
+        // Keys and unlocks for programs already allowed are not gate cards: the card binding does not touch them.
+        // RT-11 (5): they are bound to the program the pass started for instead (UsePassOwnerTests), so another
+        // process gets its panel.
+        #expect(f.desk.handle(.covered(.key), from: Self.from(7)) == .covered(pass: id))
+        #expect(f.desk.handle(.covered(.key), from: Self.from(99)) == .notCovered)
         #expect(f.exits.map(\.0) == [41])
     }
 
@@ -156,7 +159,7 @@ import Testing
         let w = try #require(f.started(writes: false))
         #expect(w != id)
         #expect(f.desk.handle(.covered(.card(method: "POST", consumer: "c")), from: Self.from(41)) == .covered(pass: w))
-        #expect(f.desk.handle(.covered(.ssh), from: Self.from(60)) == .covered(pass: w))
+        #expect(f.desk.handle(.covered(.ssh), from: Self.from(7)) == .covered(pass: w))
         #expect(f.audit.contains { $0.pass == w && $0.reason?.contains("reads and writes") == true })
     }
 

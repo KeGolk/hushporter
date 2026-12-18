@@ -11,6 +11,9 @@ import (
 // Check says whether p and every directory above it belong to root and are not
 // writable by group or others.
 func Check(p string) bool {
+	if !filepath.IsAbs(p) {
+		return false
+	}
 	p = filepath.Clean(p)
 	for {
 		fi, err := os.Lstat(p)

@@ -44,7 +44,7 @@ public enum EcosystemIntegrations {
         }
     }
 
-    public struct ImportedRecord: Equatable, Sendable {
+    public struct ImportedRecord: Codable, Equatable, Sendable {
         public var name: String
         public var kind: String
         public var hostHint: String?
@@ -132,13 +132,19 @@ public enum EcosystemIntegrations {
         return out.joined(separator: "\n") + "\n"
     }
 
-    public static func wireConfig(toolID: String, port: Int = 8899, keys: [String] = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"]) -> (filename: String, content: String)? {
+    public static func wireConfig(toolID: String, port: Int = 8899, keys: [String] = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"], handles: [String: String] = [:]) -> (filename: String, content: String)? {
         let p = port > 0 ? port : 8899
         let gateURL = "http://127.0.0.1:\(p)"
         let cleanKeys = keys.map(sanitizeKeyName).filter { !$0.isEmpty }
+        let handleFor = { (k: String) -> String in
+            handles[k] ?? "<STI_HANDLE_\(k)_FROM_\(gateURL)/.well-known/stand-in>"
+        }
         switch toolID.lowercased() {
         case "direnv":
-            let lines = ["export HUSHPORTER_GATE=\"\(gateURL)\""] + cleanKeys.map { "export \($0)=\"[secret \($0)]\"" }
+            let lines = [
+                "# Fetch live sti1_ handles from \(gateURL)/.well-known/stand-in (or run `hushporter env`)",
+                "export HUSHPORTER_GATE=\"\(gateURL)\""
+            ] + cleanKeys.map { "export \($0)=\"\(handleFor($0))\"" }
             return (".envrc", lines.joined(separator: "\n") + "\n")
         case "opencode", "cline", "goose", "executor":
             let obj: [String: Any] = [
@@ -155,36 +161,91 @@ public enum EcosystemIntegrations {
             return (name, String(decoding: data, as: UTF8.self) + "\n")
         case "litellm":
             let yaml = """
+            # Fetch live sti1_ handles from \(gateURL)/.well-known/stand-in
             model_list:
               - model_name: openai-gpt
                 litellm_params:
                   model: openai/gpt-4o
                   api_base: \(gateURL)/api.openai.com/v1
-                  api_key: "[secret OPENAI_API_KEY]"
+                  api_key: "\(handleFor("OPENAI_API_KEY"))"
               - model_name: anthropic-claude
                 litellm_params:
                   model: anthropic/claude-sonnet
                   api_base: \(gateURL)/api.anthropic.com
-                  api_key: "[secret ANTHROPIC_API_KEY]"
+                  api_key: "\(handleFor("ANTHROPIC_API_KEY"))"
             """
             return ("litellm_config.yaml", yaml + "\n")
         case "hoppscotch":
-            let vals = [["key": "HUSHPORTER_GATE", "value": gateURL]] + cleanKeys.map { ["key": $0, "value": "[secret \($0)]"] }
+            let vals = [["key": "HUSHPORTER_GATE", "value": gateURL]] + cleanKeys.map { ["key": $0, "value": handleFor($0)] }
             let obj: [String: Any] = ["name": "Hushporter Stand-in", "values": vals]
             guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else { return nil }
             return ("hoppscotch-env.json", String(decoding: data, as: UTF8.self) + "\n")
         case "hurl":
-            let lines = ["HUSHPORTER_GATE=\(gateURL)"] + cleanKeys.map { "\($0)=[secret \($0)]" }
+            let lines = ["# Fetch live sti1_ handles from \(gateURL)/.well-known/stand-in", "HUSHPORTER_GATE=\(gateURL)"] + cleanKeys.map { "\($0)=\(handleFor($0))" }
             return ("hushporter.vars", lines.joined(separator: "\n") + "\n")
         case "dotenvx":
-            let lines = ["HUSHPORTER_GATE=\(gateURL)"] + cleanKeys.map { "\($0)=[secret \($0)]" }
+            let lines = ["# Fetch live sti1_ handles from \(gateURL)/.well-known/stand-in", "HUSHPORTER_GATE=\(gateURL)"] + cleanKeys.map { "\($0)=\(handleFor($0))" }
             return (".env.standin", lines.joined(separator: "\n") + "\n")
         default:
             return nil
         }
     }
 
+    /// RT-07: the formats `integrations import` reads. Anything else is refused before a helper starts.
+    public static let importFormats: Set<String> = ["dotenv", "openbao-kv", "vault-kv-json", "sops-json", "infisical-json", "bws-json",
+                                                    "bruno-env", "insomnia-v4", "k8s-secret", "aegis-json", "twofas-json"]
+    /// RT-07 test seam: how many times `parseImport` ran on the calling thread. The vault process must keep it at 0:
+    /// untrusted files are parsed only inside the sandboxed `hushporter-import-helper`. Per thread, so tests that call
+    /// `parseImport` directly on other threads do not disturb the count.
+    public static var inProcessParses: Int { (Thread.current.threadDictionary[parseKey] as? Int) ?? 0 }
+    private static let parseKey = "hushporter.integrations.inProcessParses"
+    private static func bumpParses() { Thread.current.threadDictionary[parseKey] = inProcessParses + 1 }
+    public static let maxImportBytes = 16 * 1024 * 1024
+
+    /// The reply of the helper's `--integrations FORMAT` mode, framed like the import helper's (4-byte length, binary plist).
+    public enum HelperReply: Codable, Sendable {
+        case records([ImportedRecord])
+        case failure(String)
+    }
+
+    /// RT-07: parse an `integrations import` file in the sandboxed helper. The vault process opens the file and hands the
+    /// open descriptor over as the helper's stdin, so it never reads the untrusted bytes itself; the helper (no files,
+    /// no network, CPU limit) parses and returns only the record list. A crash, a limit or a refusal imports nothing.
+    public static func parseImportSandboxed(format: String, file: String, helper: URL, timeout: TimeInterval = 120) throws -> [ImportedRecord] {
+        let fmt = format.lowercased()
+        guard importFormats.contains(fmt) else { throw CocoaError(.featureUnsupported) }
+        let fd = open(file, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoSuchFile) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { throw CocoaError(.fileReadUnknown) }
+        guard st.st_size <= off_t(maxImportBytes) else { throw CocoaError(.fileReadTooLarge) }
+        let p = Process()
+        p.executableURL = helper
+        p.arguments = ["--integrations", fmt]
+        p.environment = [:]
+        let stdout = Pipe()
+        p.standardInput = handle; p.standardOutput = stdout; p.standardError = FileHandle.nullDevice
+        try p.run()
+        try? handle.close()
+        let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
+        defer { timer.cancel() }
+        let out = stdout.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0, out.count >= 4 else { throw CocoaError(.fileReadCorruptFile) }
+        let n = Int(out.prefix(4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.bigEndian)
+        guard out.count == 4 + n, let reply = try? PropertyListDecoder().decode(HelperReply.self, from: out.dropFirst(4)) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        switch reply {
+        case .records(let r): return r
+        case .failure: throw CocoaError(.fileReadCorruptFile)
+        }
+    }
+
     public static func parseImport(format: String, data: Data) throws -> [ImportedRecord] {
+        bumpParses()
         switch format.lowercased() {
         case "dotenv":
             return parseDotEnv(data)

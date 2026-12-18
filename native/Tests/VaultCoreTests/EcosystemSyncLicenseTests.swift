@@ -42,7 +42,7 @@ struct EcosystemSyncLicenseTests {
 
         let signingKey = Curve25519.Signing.PrivateKey()
         let syncBlob = try VaultSync.seal(passphrase: pass, deviceID: "mac", signingKey: signingKey, state: VaultSync.SyncState(revision: 2, items: items))
-        let syncOpened = try VaultSync.open(syncBlob, passphrase: pass)
+        let syncOpened = try VaultSync.open(syncBlob, passphrase: pass, trustedPeers: [signingKey.publicKey.rawRepresentation])
         #expect(syncOpened.state.revision == 2 && syncOpened.header.deviceID == "mac")
 
         let wideningRemote = [
@@ -50,7 +50,7 @@ struct EcosystemSyncLicenseTests {
         ]
         let merged = VaultSync.merge(localRevision: 2, local: items, remoteRevision: 3, remote: wideningRemote)
         #expect(merged.pendingApprovals.count == 1)
-        #expect(merged.merged[0].value == "val-newer")
+        #expect(merged.merged[0].value == "val-99")
         #expect(merged.merged[0].mode == "ask")
         #expect(merged.merged[0].hosts == ["api.acme.example"])
     }

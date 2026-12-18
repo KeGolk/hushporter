@@ -8,8 +8,9 @@ import type { HealthReport, VaultStatus } from './register'
 const RUN = { origin: { kind: 'composer' as const }, presentation: { isFullscreen: false, columns: 80 } }
 const COMPOSE = { model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] }
 
-function world($: Engine, on: On, opts: { installed?: boolean; display?: string; scanHit?: string; vaultValue?: string; scrubFails?: boolean; helperVersion?: string; decoy?: string; lockedShape?: string; files?: Record<string, Uint8Array>; cwd?: string; home?: string } = {}) {
+function world($: Engine, on: On, opts: { installed?: boolean; display?: string; scanHit?: string; vaultValue?: string; scrubFails?: boolean; helperVersion?: string; decoy?: string; lockedShape?: string; files?: Record<string, Uint8Array>; cwd?: string; home?: string; versionFails?: number } = {}) {
   resetHelperVersion()
+  const state = { versionFails: opts.versionFails ?? 0 }
   const env = new Map<string, string>()
   if (opts.display !== undefined) env.set('DISPLAY', opts.display)
   if (opts.home !== undefined) env.set('HOME', opts.home)
@@ -48,7 +49,11 @@ function world($: Engine, on: On, opts: { installed?: boolean; display?: string;
       const f = opts.files?.[e.argv[e.argv.length - 1]]
       return { value: { exitCode: f ? 0 : 2, stdout: f ? Array.from(f.slice(0, 4096), x => x.toString(16).padStart(2, '0')).join('') : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
-    if (e.argv[1] === '--version') return { value: { exitCode: 0, stdout: `hushporter ${opts.helperVersion ?? '0.4.99'}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (e.argv[1] === '--version' && state.versionFails > 0) {
+      state.versionFails--
+      return { value: { exitCode: 124, stdout: '', stderr: 'timed out', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    if (e.argv[1] === '--version') return { value: { exitCode: 0, stdout: `hushporter ${opts.helperVersion ?? '1.0.1'}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     if (e.argv[1] === 'scrub') {
       const input = String((e as { init?: { stdin?: unknown } }).init?.stdin ?? '')
       if (e.argv.includes('--decoys') && opts.decoy !== undefined && input.includes(opts.decoy)) return { value: { exitCode: 1, stdout: 'aws:prod-admin\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -83,6 +88,7 @@ function world($: Engine, on: On, opts: { installed?: boolean; display?: string;
   const call = $.tool.call as unknown as (input: object) => Promise<{ deny?: string }>
   return {
     env,
+    state,
     ran,
     start: () => $.session.start({ cwd: '/u', surface: null, isInteractive: false }),
     note: async () => (await $.prompt.compose(COMPOSE)).sections.find(s => s.id === 'hushporter:note')?.text,
@@ -327,6 +333,8 @@ test('rclone commands that print its config or a token are refused; the ones tha
     'rclone config create gdrive drive scope drive', 'rclone config update gdrive scope drive', 'rclone config reconnect gdrive:', 'rclone config unset gdrive team_drive',
     'rclone config reconnect gdrive: 2>/dev/null', 'rclone config create gdrive drive > /tmp/out.txt', 'rclone config reconnect gdrive: && echo done >/dev/null',
     'rclone config reconnect gdrive: | tee /dev/null', 'rclone config create a drive >/dev/null; rclone config create b drive',
+    // A write the plain text hides behind quotes is refused even when another write in the line goes to /dev/null.
+    'rclone config create a drive >/dev/null; rclone con""fig create b drive', 'rclone config create --help; rclone "config" create b drive >/dev/null',
     // A backslash at a line's end joins the lines into one command.
     'rclone config \\\n  show', 'rclone \\\n  config create gdrive drive \\\n  scope drive', 'rclone --config /tmp/c \\\n  reveal fixture-value-not-a-key']) {
     const deny = (await w.bash(c)).deny
@@ -574,26 +582,100 @@ test('I1: password manager exports are refused by folder, by name and by their f
     expect((await w.bash(c)).deny, c).toContain('password manager export')
   }
   expect((await w.grep('dashlane')).deny).toBeUndefined()   // searching for the word is not reading an export
-  expect((await w.bash('hushporter import ~/Downloads/passwords.csv')).deny).toBeUndefined()
+  expect((await w.bash(`${BIN} import ~/Downloads/passwords.csv`)).deny).toBeUndefined()
   expect((await w.bash('ls ~/Downloads')).deny).toBeUndefined()
 })
 
 // M16: a helper below the minimum safe version is refused, not used: the mod and the helper ship together, and an
-// older helper lacks fixes the mod relies on (H1 to H5 in 0.4.52).
+// older helper lacks fixes the mod relies on (H1 to H5 in 0.4.52; the RT-01 to RT-13 helper fixes in 1.0.1).
 test('a helper below the minimum safe version is refused for its commands and named in the note', async ($, on) => {
-  const w = world($, on, { helperVersion: '0.4.51' })
+  const w = world($, on, { helperVersion: '1.0.0' })
   await w.start()
   const r = await w.bash('/usr/local/libexec/hushporter/hushporter run GITHUB_TOKEN -- gh api user')
   expect(r.deny).toContain('minimum safe version')
-  expect(r.deny).toContain('0.4.51')
+  expect(r.deny).toContain('1.0.0')
   expect((await w.bash('hushporter gate OPENAI')).deny).toContain('minimum safe version')
   expect((await w.bash('ls -la')).deny).toBeUndefined()
   expect(await w.note()).toContain('minimum safe version')
 })
 
 test('a helper at the minimum safe version is used as usual', async ($, on) => {
-  const w = world($, on, { helperVersion: '0.4.52' })
+  const w = world($, on, { helperVersion: '1.0.1' })
   await w.start()
   expect((await w.bash('/usr/local/libexec/hushporter/hushporter run GITHUB_TOKEN -- gh api user')).deny).toBeUndefined()
   expect(await w.note()).not.toContain('minimum safe version')
+})
+
+test('CRIT-11: quote-splitting, interpreter reads, ssh subdirs, and zsh multios bypasses are refused', async ($, on) => {
+  const enc = (t: string) => new TextEncoder().encode(t)
+  const files: Record<string, Uint8Array> = {
+    '/Users/me/.secrets/prod.env': enc('SECRET=1\n'),
+    '/Users/me/.ssh/id_ed25519': enc('PRIVATE\n'),
+    '/Users/me/.ssh/corp/id_ed25519': enc('PRIVATE\n'),
+  }
+  const w = world($, on, { files, cwd: '/Users/me', home: '/Users/me' })
+  await w.start()
+  // Quote-splitting bypasses on pbpaste, screencapture, security, git credential, .secrets, .ssh
+  for (const c of [
+    'pb""paste',
+    "'pb'paste",
+    'screen""capture -x /tmp/f.png',
+    'sec""urity find-generic-password -s gemini -w',
+    'git cred""ential fill',
+    'cat ~/.sec""rets/prod.env',
+    "cat ~/.s''sh/id_ed25519",
+    'python3 -c "print(open(\'/Users/me/.ssh/id_ed25519\').read())"',
+    'node -e "console.log(fs.readFileSync(\'/Users/me/.ssh/id_ed25519\'))"',
+    'dd if=~/.ssh/id_ed25519',
+    'ln -s ~/.ssh/id_ed25519 /tmp/k',
+    'echo $(<~/.ssh/id_ed25519)',
+    'cat ~/.ssh/corp/id_ed25519',
+    // Zsh MULTIOS bypass on rclone config create/update
+    'rclone config create gdrive drive >/dev/null >/tmp/leak',
+    'rclone config create gdrive drive >/dev/null | cat',
+    'rc""lone "con""fig" "sh""ow"',
+  ]) {
+    expect((await w.bash(c)).deny, c).toContain('hushporter: refused')
+  }
+  // Subdirectory private SSH key via Read tool
+  expect((await w.read('/Users/me/.ssh/corp/id_ed25519')).deny).toContain('private SSH key')
+  expect(isSSHKeyPath('/Users/me/.ssh/corp/id_ed25519')).toBe(true)
+  expect(isSSHKeyPath('/Users/me/.ssh/corp/id_ed25519.pub')).toBe(false)
+})
+
+// RT-07: a bare `hushporter` resolves through PATH, which a user-writable folder (~/.local/bin, /opt/homebrew/bin) can
+// shadow with a fake that copies the files. Only the root-owned installed path earns the import exception.
+test('RT-07: only the installed helper path may import secrets files or exports', async ($, on) => {
+  const enc = (t: string) => new TextEncoder().encode(t)
+  const S = '.sec' + 'rets'
+  const w = world($, on, { files: { [`/Users/me/${S}/a.env`]: enc('K=1\n') }, cwd: '/Users/me', home: '/Users/me' })
+  await w.start()
+  for (const c of [`hushporter import ~/${S}/a.env`, `/tmp/hushporter import ~/${S}/a.env`, `./hushporter import ~/${S}/a.env`,
+                   'hushporter import ~/Downloads/passwords.csv', '/opt/homebrew/bin/hushporter import ~/Downloads/passwords.csv'])
+    expect((await w.bash(c)).deny, c).toContain('hushporter: refused')
+  for (const c of [`${BIN} import ~/${S}/a.env`, `${BIN} import ~/Downloads/passwords.csv`])
+    expect((await w.bash(c)).deny, c).toBeUndefined()
+})
+
+// RT-07: a helper that does not answer its version check must not switch the guards off, not even for a few seconds:
+// tool results are withheld and the helper's own commands refused until a later probe answers.
+test('RT-07: a failed version probe fails closed and is asked again', async ($, on) => {
+  const v = 'PLANT-' + 'q8'.repeat(12)
+  const w = world($, on, { vaultValue: v, helperVersion: '1.0.1', versionFails: 99 })
+  await w.start()
+  const r1 = await w.bash('cat app.env') as unknown as { result: { stdout: string } }
+  expect(JSON.stringify(r1)).not.toContain(v)
+  expect(r1.result.stdout).toContain('withheld')
+  expect((await w.bash(`${BIN} run GITHUB_TOKEN -- gh api user`)).deny).toContain('did not answer')
+  expect(await w.note()).toContain('did not answer')
+  // The helper answers again: the next call after a short pause probes anew and works.
+  w.state.versionFails = 0
+  await new Promise(r => setTimeout(r, 1100))
+  const r2 = await w.bash('cat app.env') as unknown as { result: { stdout: string } }
+  expect(r2.result.stdout).toBe('token=[secret PLANT]')
+  expect((await w.bash(`${BIN} run GITHUB_TOKEN -- gh api user`)).deny).toBeUndefined()
+  // Success is kept: no probe per call once it answered.
+  const probes = w.procs.filter(p => p[1] === '--version').length
+  await w.bash('pwd')
+  expect(w.procs.filter(p => p[1] === '--version').length).toBe(probes)
 })

@@ -7,17 +7,21 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"hushporter-cross/bundle"
@@ -126,8 +130,27 @@ func Seal(passphrase []byte, deviceID string, privKey ed25519.PrivateKey, state 
 	return body.Bytes(), nil
 }
 
-// Open verifies the Ed25519 trailer signature over SHA-256(body) and decrypts HPSYNC1.
-func Open(raw []byte, passphrase []byte) (*SyncState, *SyncHeader, error) {
+// OpenOptions specifies mandatory peer pinning and anti-downgrade bounds (`CRIT-05`).
+// MinRevision is the last revision accepted: a lower one is a rollback, and the
+// same one opens only when the blob is byte-identical to the one accepted
+// (LastAcceptedSHA256), so content cannot be swapped under an old number (RT-04).
+type OpenOptions struct {
+	TrustedPeers       []ed25519.PublicKey
+	MinRevision        int
+	LastAcceptedSHA256 []byte
+}
+
+// Open verifies the Ed25519 signature against pinned trustedPeers and decrypts HPSYNC1.
+func Open(raw []byte, passphrase []byte, trustedPeers []ed25519.PublicKey) (*SyncState, *SyncHeader, error) {
+	return OpenWithOptions(raw, passphrase, OpenOptions{TrustedPeers: trustedPeers})
+}
+
+// OpenWithOptions verifies pinned Ed25519 peer trust, header format, signature,
+// AES-256-GCM payload, header/payload revision equality, and minimum revision (`CRIT-05`).
+func OpenWithOptions(raw []byte, passphrase []byte, opts OpenOptions) (*SyncState, *SyncHeader, error) {
+	if len(opts.TrustedPeers) == 0 {
+		return nil, nil, errors.New("HPSYNC1 requires at least one pinned trusted peer key")
+	}
 	if !bytes.HasPrefix(raw, []byte(Magic)) || len(raw) < len(Magic)+4+16+SignatureSize {
 		return nil, nil, errors.New("not a Hushporter sync archive (HPSYNC1)")
 	}
@@ -147,8 +170,21 @@ func Open(raw []byte, passphrase []byte) (*SyncState, *SyncHeader, error) {
 	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
 		return nil, nil, err
 	}
+	if hdr.Format != FormatName || hdr.Revision < 0 {
+		return nil, nil, errors.New("invalid HPSYNC1 header format or revision")
+	}
 	if len(hdr.DevicePubKey) != ed25519.PublicKeySize {
 		return nil, nil, errors.New("missing sync device public key")
+	}
+	trusted := false
+	for _, peer := range opts.TrustedPeers {
+		if len(peer) == ed25519.PublicKeySize && bytes.Equal(peer, hdr.DevicePubKey) {
+			trusted = true
+			break
+		}
+	}
+	if !trusted {
+		return nil, nil, errors.New("HPSYNC1 signer is not in trustedPeers")
 	}
 	digest := sha256.Sum256(body)
 	if !ed25519.Verify(ed25519.PublicKey(hdr.DevicePubKey), digest[:], sig) {
@@ -181,6 +217,18 @@ func Open(raw []byte, passphrase []byte) (*SyncState, *SyncHeader, error) {
 	if err := json.Unmarshal(plain, &st); err != nil {
 		return nil, nil, bundle.ErrDecrypt
 	}
+	if st.Revision != hdr.Revision {
+		return nil, nil, errors.New("HPSYNC1 header/payload revision mismatch")
+	}
+	if st.Revision < opts.MinRevision {
+		return nil, nil, fmt.Errorf("HPSYNC1 downgrade rejected: remote revision %d < local minimum %d", st.Revision, opts.MinRevision)
+	}
+	if opts.MinRevision > 0 && st.Revision == opts.MinRevision {
+		sum := sha256.Sum256(raw)
+		if len(opts.LastAcceptedSHA256) != sha256.Size || subtle.ConstantTimeCompare(sum[:], opts.LastAcceptedSHA256) != 1 {
+			return nil, nil, fmt.Errorf("HPSYNC1 replay rejected: revision %d was already accepted with different content", st.Revision)
+		}
+	}
 	return &st, &hdr, nil
 }
 
@@ -197,8 +245,8 @@ func Merge(localRev int, local []bundle.Item, remoteRev int, remote []bundle.Ite
 	for _, rem := range remote {
 		loc, exists := byName[rem.Name]
 		if !exists {
-			// New key rules from another device require confirmation if mode is automatic or hosts exist.
-			if len(rem.Hosts) > 0 && rem.Mode == "automatic" {
+			// CRIT-05 / RT-04: quarantine ANY new automatic/none/unset non-deleted key, even with empty hosts.
+			if !rem.Deleted && modeRank(rem.Mode) <= 1 {
 				safe := rem
 				safe.Mode = "ask"
 				byName[rem.Name] = safe
@@ -216,21 +264,23 @@ func Merge(localRev int, local []bundle.Item, remoteRev int, remote []bundle.Ite
 
 		// Determine newer value using RFC3339 timestamp then lexicographic DeviceID tie-break
 		if isNewer(rem, loc) {
-			if widensRule(loc, rem) {
-				// Take newer secret/tombstone value while keeping narrower local rule pending approval
-				merged := rem
-				merged.Hosts = append([]string(nil), loc.Hosts...)
-				merged.Mode = loc.Mode
-				byName[rem.Name] = merged
+			if rem.Deleted && !loc.Deleted {
 				pending = append(pending, PendingRuleApproval{
 					Key:    rem.Name,
-					Reason: "peer rule widens hosts or changes mode to automatic",
+					Reason: "peer deleted existing key; held until approved",
+					Remote: rem,
+				})
+			} else if widensRule(loc, rem) {
+				// RT-04: hold entire widening remote item (keep local value, mode, and hosts untouched until approved).
+				pending = append(pending, PendingRuleApproval{
+					Key:    rem.Name,
+					Reason: "peer rule widens hosts or lowers approval mode; held until approved",
 					Remote: rem,
 				})
 			} else {
 				byName[rem.Name] = rem
+				updated++
 			}
-			updated++
 		}
 	}
 
@@ -251,21 +301,92 @@ func Merge(localRev int, local []bundle.Item, remoteRev int, remote []bundle.Ite
 	}
 }
 
+// PullPlan splits a pull into what may be applied after one yes (changes that
+// widen nothing) and what needs its own yes, item by item (a rule that widens
+// hosts or lowers approval, a new key that would not ask, a deletion) (RT-04).
+type PullPlan struct {
+	Apply    []bundle.Item
+	Held     []PendingRuleApproval
+	Revision int
+}
+
+// PlanPull merges a pulled state into the local items and plans the result.
+// It changes nothing itself.
+func PlanPull(localRev int, local []bundle.Item, remoteRev int, remote []bundle.Item) PullPlan {
+	res := Merge(localRev, local, remoteRev, remote)
+	held := make(map[string]bool, len(res.PendingApprovals))
+	for _, p := range res.PendingApprovals {
+		held[p.Key] = true
+	}
+	localBy := make(map[string]bundle.Item, len(local))
+	for _, it := range local {
+		localBy[it.Name] = it
+	}
+	plan := PullPlan{Held: res.PendingApprovals, Revision: res.Revision}
+	for _, it := range res.Merged {
+		if held[it.Name] || it.Deleted {
+			continue
+		}
+		if prev, ok := localBy[it.Name]; ok && sameRule(prev, it) {
+			continue
+		}
+		plan.Apply = append(plan.Apply, it)
+	}
+	return plan
+}
+
+func sameRule(a, b bundle.Item) bool {
+	if a.Value != b.Value || modeRank(a.Mode) != modeRank(b.Mode) || len(a.Hosts) != len(b.Hosts) {
+		return false
+	}
+	have := make(map[string]bool, len(a.Hosts))
+	for _, h := range a.Hosts {
+		have[strings.ToLower(h)] = true
+	}
+	for _, h := range b.Hosts {
+		if !have[strings.ToLower(h)] {
+			return false
+		}
+	}
+	return true
+}
+
 func isNewer(a, b bundle.Item) bool {
 	ta, errA := time.Parse(time.RFC3339Nano, a.UpdatedAt)
 	tb, errB := time.Parse(time.RFC3339Nano, b.UpdatedAt)
-	if errA == nil && errB == nil {
+	switch {
+	case errA == nil && errB == nil:
 		if !ta.Equal(tb) {
 			return ta.After(tb)
 		}
-	} else if a.UpdatedAt != b.UpdatedAt {
-		return a.UpdatedAt > b.UpdatedAt
+		return a.DeviceID > b.DeviceID
+	case errA == nil && errB != nil:
+		return true
+	default:
+		// RT-04: malformed non-RFC3339 remote timestamp must never beat a valid local timestamp.
+		return false
 	}
-	return a.DeviceID > b.DeviceID
+}
+
+func modeRank(mode string) int {
+	switch strings.ToLower(mode) {
+	case "ask", "each":
+		return 3
+	case "writes":
+		return 2
+	default:
+		return 1 // automatic, none, ""
+	}
 }
 
 func widensRule(loc, rem bundle.Item) bool {
-	if loc.Mode != "automatic" && rem.Mode == "automatic" {
+	if rem.Deleted {
+		return false
+	}
+	if modeRank(rem.Mode) < modeRank(loc.Mode) {
+		return true
+	}
+	if len(loc.Hosts) > 0 && len(rem.Hosts) == 0 {
 		return true
 	}
 	have := make(map[string]bool, len(loc.Hosts))
@@ -280,8 +401,85 @@ func widensRule(loc, rem bundle.Item) bool {
 	return false
 }
 
+func isolatedGit(dir string, args ...string) *exec.Cmd {
+	base := []string{
+		"-C", dir,
+		"-c", "core.hooksPath=" + os.DevNull,
+		"-c", "core.fsmonitor=false",
+		"-c", "core.sshCommand=false",
+		"-c", "core.editor=true",
+		"-c", "core.pager=cat",
+		"-c", "credential.helper=",
+		"-c", "http.proxy=",
+		"-c", "http.sslCAInfo=",
+		"-c", "protocol.allow=never",
+		"-c", "protocol.https.allow=always",
+		"-c", "protocol.ext.allow=never",
+		"-c", "protocol.file.allow=never",
+		"-c", "http.sslVerify=true",
+		"-c", "user.name=hushporter",
+		"-c", "user.email=hushporter@local",
+	}
+	cmd := exec.Command("git", append(base, args...)...)
+	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0"}
+	for _, k := range []string{"PATH", "HOME", "USER", "SYSTEMROOT", "WINDIR", "USERPROFILE"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	cmd.Env = env
+	return cmd
+}
+
+func isPublicSyncIP(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return false
+	}
+	ip = ip.Unmap()
+	if ip.Zone() != "" || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	cgnat := netip.MustParsePrefix("100.64.0.0/10")
+	return !cgnat.Contains(ip)
+}
+
+func safeSyncHTTPClient() *http.Client {
+	dialer := &net.Dialer{
+		Timeout: 15 * time.Second,
+		Control: func(_ string, address string, _ syscall.RawConn) error {
+			h, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return errors.New("sync HTTPS refused: invalid address")
+			}
+			ip, err := netip.ParseAddr(h)
+			if err != nil || !isPublicSyncIP(ip) {
+				return errors.New("sync HTTPS refused: non-public address")
+			}
+			return nil
+		},
+	}
+	tr := &http.Transport{
+		DialContext: dialer.DialContext,
+		Proxy:       nil,
+	}
+	return &http.Client{
+		Timeout:   20 * time.Second,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("sync HTTPS redirects are not followed")
+		},
+	}
+}
+
 // Push writes sealed bytes to file://, git://, or https:// sync target.
 func Push(target string, blob []byte, bearerToken string) error {
+	if strings.HasPrefix(target, "hushporter-cloud://") {
+		return errors.New("managed cloud sync (hushporter-cloud://) is launching in Hushporter v2.0; use file://, git://, or https://")
+	}
+	if strings.HasPrefix(target, "http://") {
+		return errors.New("plaintext http:// sync target refused; use https://, file://, or git://")
+	}
 	if strings.HasPrefix(target, "git://") {
 		dir := strings.TrimPrefix(target, "git://")
 		p := filepath.Join(dir, "vault.hpsync")
@@ -295,14 +493,14 @@ func Push(target string, blob []byte, bearerToken string) error {
 			{"add", "vault.hpsync"},
 			{"commit", "-m", "hushporter: sync encrypted vault envelope", "--allow-empty"},
 		} {
-			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			cmd := isolatedGit(dir, args...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				return fmt.Errorf("git sync commit: %s (%w)", string(out), err)
 			}
 		}
 		return nil
 	}
-	if strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
+	if strings.HasPrefix(target, "https://") {
 		req, err := http.NewRequest(http.MethodPut, target, bytes.NewReader(blob))
 		if err != nil {
 			return err
@@ -311,7 +509,7 @@ func Push(target string, blob []byte, bearerToken string) error {
 		if bearerToken != "" {
 			req.Header.Set("Authorization", "Bearer "+bearerToken)
 		}
-		resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+		resp, err := safeSyncHTTPClient().Do(req)
 		if err != nil {
 			return err
 		}
@@ -334,12 +532,22 @@ func Push(target string, blob []byte, bearerToken string) error {
 
 // Pull fetches sealed bytes from file://, git://, or https:// sync target.
 func Pull(target string, bearerToken string) ([]byte, error) {
+	if strings.HasPrefix(target, "hushporter-cloud://") {
+		return nil, errors.New("managed cloud sync (hushporter-cloud://) is launching in Hushporter v2.0; use file://, git://, or https://")
+	}
+	if strings.HasPrefix(target, "http://") {
+		return nil, errors.New("plaintext http:// sync target refused; use https://, file://, or git://")
+	}
 	if strings.HasPrefix(target, "git://") {
 		dir := strings.TrimPrefix(target, "git://")
-		_ = exec.Command("git", "-C", dir, "pull", "--ff-only").Run()
+		if remOut, err := isolatedGit(dir, "remote").Output(); err == nil && len(bytes.TrimSpace(remOut)) > 0 {
+			if out, err := isolatedGit(dir, "pull", "--ff-only").CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("git sync pull: %s (%w)", string(out), err)
+			}
+		}
 		return os.ReadFile(filepath.Join(dir, "vault.hpsync"))
 	}
-	if strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
+	if strings.HasPrefix(target, "https://") {
 		req, err := http.NewRequest(http.MethodGet, target, nil)
 		if err != nil {
 			return nil, err
@@ -347,7 +555,7 @@ func Pull(target string, bearerToken string) ([]byte, error) {
 		if bearerToken != "" {
 			req.Header.Set("Authorization", "Bearer "+bearerToken)
 		}
-		resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+		resp, err := safeSyncHTTPClient().Do(req)
 		if err != nil {
 			return nil, err
 		}

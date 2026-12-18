@@ -1,10 +1,11 @@
+import Darwin
 import Foundation
 import VaultCore
 
 /// N10: `ssh-ca new NAME` makes a certificate authority whose private key goes straight into the vault and prints the
 /// public line for servers' TrustedUserCAKeys. `ssh-cert NAME --pub FILE [--principal USER] [--minutes N]` signs that
-/// public key for N minutes (default 10, at most 60). The CA key is used only inside a private, throwaway ssh-agent
-/// fed on stdin, so it is never written to a file, never in argv, and never printed.
+/// public key for N minutes (default 10, at most 60). CRIT-09: signing runs wholly in-process via CryptoKit Ed25519
+/// (no throwaway ssh-agent, no subprocess, no TOCTOU re-read of --pub).
 @MainActor
 enum SSHCertCommand {
     static func caPublicFile(_ name: String) -> URL { Audit.dir.appendingPathComponent("\(name).ca.pub") }
@@ -35,7 +36,8 @@ enum SSHCertCommand {
         guard let name = a.first, KeyName.isValid(name) else { fail(usage, code: 64) }
         let opt = { (flag: String) in a.firstIndex(of: flag).flatMap { $0 + 1 < a.count ? a[$0 + 1] : nil } }
         guard let pubPath = opt("--pub").map({ ($0 as NSString).expandingTildeInPath }), pubPath.hasSuffix(".pub"),
-              let pubText = try? String(contentsOfFile: pubPath, encoding: .utf8), pubText.hasPrefix("ssh-") else { fail(usage, code: 64) }
+              let pubText = readRegularPubKey(pubPath),
+              pubText.hasPrefix("ssh-") || pubText.hasPrefix("ecdsa-sha2-") else { fail(usage, code: 64) }
         let principal = opt("--principal") ?? NSUserName()
         guard principal.range(of: "^[A-Za-z0-9._-]{1,32}$", options: .regularExpression) != nil else { fail("bad principal", code: 64) }
         let minutes = min(max(Int(opt("--minutes") ?? "10") ?? 10, 1), 60)
@@ -51,14 +53,22 @@ enum SSHCertCommand {
                                               action: "Sign with Touch ID", reason: "sign an SSH certificate with \(name)") else { fail("cancelled", code: 77) }
         guard let ca = caKey(name) else { fail("\(name) has no value stored", code: 65) }
 
-        let id = "hushporter-\(name.lowercased())-\(Int(Date().timeIntervalSince1970))"
+        let now = Date()
+        let id = "hushporter-\(name.lowercased())-\(Int(now.timeIntervalSince1970))"
+        let cert = String(pubPath.dropLast(4)) + "-cert.pub"
         do {
-            try signWithAgent(ca: ca, publicCA: caPublicFile(name).path, id: id,
-                              principal: principal, minutes: minutes, pubPath: pubPath)
+            let certLine = try SSHCA.signUserCertificate(
+                caPEM: ca,
+                userPublicKeyLine: pubText,
+                keyID: id,
+                principals: [principal],
+                validAfter: now.addingTimeInterval(-60),
+                validBefore: now.addingTimeInterval(TimeInterval(minutes * 60))
+            )
+            try writeCertNoFollow(cert, contents: Data((certLine + "\n").utf8))
         } catch {
             fail("\(error)")
         }
-        let cert = String(pubPath.dropLast(4)) + "-cert.pub"
         Audit.log(.init(kind: "run", key: name, outcome: "allowed", reason: "ssh-cert \(id) for \(principal), \(minutes) min"))
         print("signed \(cert) for \(principal), valid \(minutes) minutes (id \(id)). ssh uses it next to the key automatically.")
         exit(0)
@@ -69,40 +79,39 @@ enum SSHCertCommand {
         init(_ description: String) { self.description = description }
     }
 
-    // Return or throw before the CLI exits, so both the child and its socket are cleaned up on every path.
-    private static func signWithAgent(ca: String, publicCA: String, id: String,
-                                      principal: String, minutes: Int, pubPath: String) throws {
-        var parent = FileManager.default.temporaryDirectory
-        #if DEBUG
-        let env = ProcessInfo.processInfo.environment
-        if env["HUSHPORTER_SSHCERT_TEST_KEY_FILE"] != nil, let state = env["HUSHPORTER_TEST_STATE"] {
-            parent = URL(fileURLWithPath: state, isDirectory: true)
+    /// Reads `--pub` once without following symlinks or blocking on FIFOs (`CRIT-09`).
+    private static func readRegularPubKey(_ path: String) -> String? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size > 0, st.st_size <= 65_536 else { return nil }
+        var out = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = read(fd, &buf, buf.count)
+            if n < 0 { return nil }
+            if n == 0 { break }
+            out.append(buf, count: n)
+            if out.count > 65_536 { return nil }
         }
-        #endif
-        let dir = parent.appendingPathComponent("hp-ca-\(UUID().uuidString.prefix(12))")
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        } catch {
-            throw SigningError("cannot create private ssh-agent directory")
+        return String(data: out, encoding: .utf8)
+    }
+
+    /// Writes the signed `-cert.pub` without following a symlink (`CRIT-09`).
+    private static func writeCertNoFollow(_ path: String, contents: Data) throws {
+        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o644)
+        guard fd >= 0 else { throw SigningError("cannot write certificate file \(path)") }
+        defer { close(fd) }
+        var off = 0
+        try contents.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            while off < contents.count {
+                let n = Darwin.write(fd, base + off, contents.count - off)
+                if n <= 0 { throw SigningError("failed writing certificate file \(path)") }
+                off += n
+            }
         }
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let sock = dir.appendingPathComponent("a.sock").path
-        let agent = Process()
-        agent.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-agent")
-        agent.arguments = ["-D", "-a", sock]
-        agent.standardOutput = FileHandle.nullDevice; agent.standardError = FileHandle.nullDevice
-        do { try agent.run() } catch { throw SigningError("cannot start ssh-agent") }
-        defer {
-            if agent.isRunning { agent.terminate() }
-            agent.waitUntilExit()
-        }
-        for _ in 0..<50 where !FileManager.default.fileExists(atPath: sock) { usleep(50_000) }
-        guard run("/usr/bin/ssh-add", ["-q", "-"], env: ["SSH_AUTH_SOCK": sock], stdin: ca) == 0 else {
-            throw SigningError("the CA key did not load")
-        }
-        let code = run("/usr/bin/ssh-keygen", ["-q", "-U", "-s", publicCA, "-I", id, "-n", principal, "-V", "+\(minutes)m", pubPath],
-                       env: ["SSH_AUTH_SOCK": sock], stdin: nil)
-        guard code == 0 else { throw SigningError("signing failed (ssh-keygen exit \(code))") }
     }
 
     static func caKey(_ name: String) -> String? {
@@ -110,20 +119,5 @@ enum SSHCertCommand {
         if let t = ProcessInfo.processInfo.environment["HUSHPORTER_SSHCERT_TEST_KEY_FILE"] { return try? String(contentsOfFile: t, encoding: .utf8) }
         #endif
         return Store.value(name)
-    }
-
-    /// Runs a tool with only the given environment; stdout and stderr go nowhere, so nothing it says can carry a key.
-    static func run(_ exe: String, _ args: [String], env: [String: String], stdin: String?) -> Int32 {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: exe)
-        p.arguments = args
-        p.environment = env.merging(["PATH": "/usr/bin:/bin"]) { a, _ in a }
-        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-        let i = Pipe()
-        p.standardInput = stdin == nil ? FileHandle.nullDevice : i
-        do { try p.run() } catch { return 127 }
-        if let stdin { i.fileHandleForWriting.write(Data(stdin.utf8)); try? i.fileHandleForWriting.close() }
-        p.waitUntilExit()
-        return p.terminationStatus
     }
 }

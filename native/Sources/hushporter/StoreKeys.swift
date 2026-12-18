@@ -14,17 +14,33 @@ final class KeychainStoreKeys: StoreKeySource {
     }
 
     func rootKey() throws -> SymmetricKey {
-        if let d = Keychain.read(Self.rootAccount), d.count == 32 { return SymmetricKey(data: d) }
-        // Never replace a root key that exists but cannot be read (another build's item): the store would be lost.
-        guard Keychain.read(Self.counterAccount) == nil else { throw StoreError.badFile("store root key unreadable by this build") }
+        // CRIT-06: distinguish missing vs refused so another build's unreadable root key is NEVER overwritten.
+        switch Keychain.stored(Self.rootAccount) {
+        case .value(let d) where d.count == 32: return SymmetricKey(data: d)
+        case .value: throw StoreError.badFile("store root key has invalid length")
+        case .refused: throw StoreError.badFile("store root key unreadable by this build")
+        case .missing: break
+        }
+        switch Keychain.stored(Self.counterAccount) {
+        case .missing: break
+        case .value, .refused: throw StoreError.badFile("store root key missing while store counter exists")
+        }
         let k = SymmetricKey(size: .bits256)
         try Keychain.write(Self.rootAccount, k.withUnsafeBytes { Data($0) }, label: "hushporter: store key")
         return k
     }
 
     func counter() -> UInt64 {
-        guard let d = Keychain.read(Self.counterAccount), let s = String(data: d, encoding: .utf8) else { return 0 }
-        return UInt64(s) ?? 0
+        switch Keychain.stored(Self.counterAccount) {
+        case .value(let d):
+            guard let s = String(data: d, encoding: .utf8), let v = UInt64(s) else { return 0 }
+            return v
+        case .missing:
+            return 0
+        case .refused:
+            // Fail closed: return max so rollback detection cannot treat an unreadable counter as 0.
+            return UInt64.max
+        }
     }
 
     func setCounter(_ n: UInt64) throws { try Keychain.update(Self.counterAccount, Data(String(n).utf8), label: "hushporter: store counter") }

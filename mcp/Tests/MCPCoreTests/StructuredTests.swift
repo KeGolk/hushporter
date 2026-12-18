@@ -15,7 +15,7 @@ struct StructuredTests {
         let m: [String: Any] = ["port": 8899, "keys": [["name": "GH", "placeholder": ph, "hosts": ["api.github.com"], "header": "Authorization", "format": "token {value}"]]]
         let url = dir.appendingPathComponent("manifest.json")
         try JSONSerialization.data(withJSONObject: m).write(to: url)
-        return MCPServer(manifestURL: url, fetch: { r in
+        return MCPServer(manifestURL: url, trustPort: { _ in true }, fetch: { r in
             let path = r.url?.path ?? ""
             if path == "/.well-known/stand-in" {
                 guard standIn else { return .init(status: 404, headers: [:], body: Data()) }

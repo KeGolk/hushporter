@@ -15,15 +15,25 @@ public struct LoginRule: Codable, Equatable, Sendable {
 public enum LoginFill {
     /// The login's host, from an https URL; nil for anything else.
     public static func host(of site: String) -> String? {
-        guard let u = URLComponents(string: site), u.scheme == "https", let h = u.host?.lowercased(), !h.isEmpty, u.user == nil else { return nil }
-        return h
+        origin(of: site)?.host
     }
 
-    /// A page may be filled when it is HTTPS and its host is the login's host or a subdomain of it.
-    /// `github.com.evil.test` and `evilgithub.com` are not.
-    public static func pageMatches(_ pageURL: String, site: String) -> Bool {
-        guard let want = host(of: site), let u = URLComponents(string: pageURL), u.scheme == "https", let h = u.host?.lowercased() else { return false }
-        return h == want || h.hasSuffix("." + want)
+    /// Canonical HTTPS origin (lowercase host + effective port, default 443); nil for anything else.
+    public static func origin(of site: String) -> (host: String, port: Int)? {
+        guard let u = URLComponents(string: site),
+              u.scheme?.lowercased() == "https",
+              let h = u.host?.lowercased(), !h.isEmpty,
+              u.user == nil, u.password == nil else { return nil }
+        return (h, u.port ?? 443)
+    }
+
+    /// A page may be filled when it is HTTPS and matches the login's exact origin (scheme, host, and port).
+    /// Subdomains are NOT matched by default (CRIT-07) to prevent credential theft via sibling subdomains;
+    /// callers must opt in explicitly via `allowSubdomains: true`.
+    public static func pageMatches(_ pageURL: String, site: String, allowSubdomains: Bool = false) -> Bool {
+        guard let want = origin(of: site), let got = origin(of: pageURL), got.port == want.port else { return false }
+        if got.host == want.host { return true }
+        return allowSubdomains && got.host.hasSuffix("." + want.host)
     }
 
     /// RFC 4648 base32, as authenticator apps write TOTP secrets (spaces and padding ignored).

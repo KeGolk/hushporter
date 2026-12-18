@@ -49,6 +49,65 @@ Residuals after SPEC-1 (vault-health, 2026-10-24, 26/26 unit tests, lands after 
 - Bindings are by real path, not content hash: an in-place rewrite of `/opt/homebrew/bin/gh` keeps its binding.
   Fix path: record the code-signing identity or cdhash at bind time and refuse on change (ROADMAP, new MUST M7).
 
+Residuals after 1.0.1 (2026-12-15):
+- A listed psql run can still write the server's answers to a file from inside its checked SQL (`\o FILE`,
+  `\g FILE`, `\copy ... to FILE`), past the output scrub. The key is not in reach there: psql holds the password
+  only in its environment, and every way to read it into SQL (`\getenv`, a backquote, `\setenv`) is refused. The
+  run's own `-o` and `-L` are refused, and the `-f` file psql runs is the one that was checked (read once, given
+  on standard input).
+- Real egress on Windows trusts the Local Machine ROOT store only. A root Windows would fetch on first use and has
+  not yet put in that store is refused as untrusted: the call fails closed, it is not sent.
+- A filled field can be read by the page's own scripts on its exact origin, as with every password manager.
+  Hushporter narrows when: after Touch ID, only into the form the person clicked or typed in within 30 seconds
+  (trusted events only), in the top frame of the exact HTTPS origin, never under automation or with a debugger seen
+  in Chrome's target list at fill time. A debugger attached after that check is not seen.
+- The extension's pairing token is in its storage inside the Chrome profile; a program running as the same user can
+  read it, but to use it would also need a copy of the extension with Hushporter's id running in a real Chrome data
+  folder. The panel names the Chrome data folder, not the profile: the native host is not told which profile asked.
+- A program running as the same user can change the source tree before `install.sh` builds it; the installer
+  cannot tell that from the person's own edit. A crash inside the vault move's last copy or delete can leave items
+  split between the old and the new build (each in one of them); staged copies under `hushporter.handover-stage` are
+  cleared by the next move.
+- A use pass covers a program the covered one starts later, under the same process line, by design.
+- The Postgres gate's SQL guard is narrow: it refuses the named server-side programs and file functions, and the
+  fast-path call entirely, but not SQL built at run time (`EXECUTE`, `format()`), `COPY ... TO/FROM 'path'` or
+  other administrator functions. Give the bound role no superuser or file rights; that is the real control.
+- The relay's server-side scrub finds the forms the scrubber knows (the value, its encodings, stand-in and marked
+  forms); a server that transforms the value some other way is not caught.
+- A name is resolved before approval and that address is used after it: a rebind during approval cannot move the
+  request, but what you approve is the name, not the address.
+- 1.0.0 left `hushporter-ca-*/ca.key` folders in `$TMPDIR`; an intercept gate removes any older than two days when it
+  starts. Remove them by hand if you never start one.
+- Linux and Windows sync: a process of the same user can delete the seal on `sync.json` and so bring up the
+  "upgrade sync settings" question again. Saying yes resets trust to this device only; it cannot add a peer.
+- Windows process DACL: the parent that started Hushporter keeps the handle it was given, and an administrator or a
+  holder of SeDebugPrivilege passes any DACL. Start the gate from a launcher you trust.
+- Windows DPAPI binds the vault to the account, not to Hushporter: a roaming profile or a domain backup key can open
+  it on another machine of the same user. The master password (Argon2id) is still needed.
+- Windows typed-code approval: CredUI uses the secure desktop only with the EnableSecureCredentialPrompting policy
+  on; without it, UI Automation from the same user could read the code. Turn that policy on. Windows Hello is not
+  used yet.
+- Memory: a value shown in the window sits in locked pages that are zeroed when it is hidden, but every Swift
+  `String` it passes through (the keychain read, the text drawn on screen, the copy for pasting) is copied and freed
+  by the runtime, which never zeroes. A memory dump of the running app can still find recent values. Core dumps
+  are off.
+- Other agents: Codex CLI, Cursor and Gemini CLI are guarded through their own pre-tool hooks, which each agent
+  documents as a guardrail, not a boundary. Codex and Gemini let a call through when a hook errors or times out
+  (the Cursor entries fail closed), Codex runs a new hook only after the user trusts it in `/hooks`, and Cursor
+  output is not scrubbed (Cursor has no output rewrite). Not ported from the Claude mod: glob, `cd` and variable
+  resolution of the files a command reaches, and the helper version check. Claude Desktop, VS Code, Windsurf and
+  Zed have no hook: give them keys only through the MCP tools.
+  Codex CLI and Cursor were run live with the hooks on 2026-12-15 (a planted export was refused, a printed token
+  came back as its shape). Gemini CLI could not log in from this Mac, so its adapter is checked against the
+  documented hook payloads only.
+- MCP: `hushporter-mcp` checks that the gate port is served by the installed gate before it fetches the manifest,
+  but a process of the same user could take the port between the check and the fetch. The manifest's free-text
+  notes reach the model as text.
+- `hushporter run` scrub: a partial line that could start an encoded value is held until it is whole or 250 ms
+  pass with no output. That costs latency, not coverage.
+- Linux and Windows verify HPLIC2 licences and the revocation list, but keep no watermark yet: an older token, or a
+  clock turned back, is not refused there.
+
 Rows 3, 4, 5 and 6 are why output scrubbing alone can never be the answer: once a program the agent controls holds
 the value, the agent can get it out. Scrubbing stays as a second layer, not the guarantee.
 

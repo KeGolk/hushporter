@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import VaultCore
 
@@ -119,19 +120,25 @@ enum Bitwarden {
         return rc == 0 && !v.isEmpty ? v : nil
     }
 
-    /// `bw` with Touch ID instead of the master password, for your own terminal. Refused under Claude, because
-    /// `bw get`/`list` print vault contents to whoever ran them.
+    /// `bw` with Touch ID instead of the master password, for your own interactive terminal. Refused under any AI agent
+    /// ancestor or non-TTY stdin (`HIGH-07`), and always requires explicit Touch ID confirmation.
     @MainActor
     static func passthrough(_ args: [String]) -> Never {
-        if ClaudeCommand.find(in: Proc.ancestors(of: getpid())) != nil || Proc.ancestors(of: getpid()).contains(where: { ClaudeCommand.isClaude($0.path) }) {
-            Audit.log(.init(kind: "bw", command: (["bw"] + args).joined(separator: " "), outcome: "refused", reason: "run by Claude"))
-            fail("refused: Claude cannot run bw directly, because it prints vault contents. Bind a Bitwarden item to a key instead.", code: 77)
+        let ancestors = Proc.ancestors(of: getpid())
+        let agentNames: Set<String> = ["claude", "codex", "cursor", "windsurf", "goose", "opencode", "antigravity", "aider", "cline", "roo"]
+        let agentMatch = ClaudeCommand.find(in: ancestors) != nil || ancestors.contains(where: { p in
+            let base = (p.path as NSString).lastPathComponent.lowercased()
+            let lower = p.path.lowercased()
+            return ClaudeCommand.isClaude(p.path) || agentNames.contains(base) || agentNames.contains(where: { lower.contains("/\($0).app/") })
+        })
+        if agentMatch || isatty(STDIN_FILENO) == 0 {
+            let reason = agentMatch ? "run by an AI agent" : "non-interactive stdin (no TTY)"
+            Audit.log(.init(kind: "bw", command: (["bw"] + args).joined(separator: " "), outcome: "refused", reason: reason))
+            fail("refused: bw passthrough requires an interactive human terminal and cannot run under an AI agent. Bind a Bitwarden item to a key instead.", code: 77)
         }
         guard let bw else { fail("Bitwarden CLI not found: brew install bitwarden-cli", code: 127) }
         guard trusted(bw) else { fail("refused: the Bitwarden CLI files are not the ones you approved", code: 77) }
-        if Session.current() == nil {
-            guard Auth.confirm("unlock Bitwarden for this command") else { fail("cancelled", code: 77) }
-        }
+        guard Auth.confirm("unlock Bitwarden for this command") else { fail("cancelled", code: 77) }
         guard let s = session() else { fail("could not unlock Bitwarden: run `bw login` once, and add BITWARDEN_MASTER with hushporter add", code: 74) }
         Audit.log(.init(kind: "bw", command: (["bw"] + args).joined(separator: " "), outcome: "allowed"))
         let p = Process()

@@ -256,12 +256,11 @@ public enum GrantChain {
     /// A to Z lowered, nothing else, so every implementation lowers the same way.
     private static func lower(_ b: [UInt8]) -> [UInt8] { b.map { $0 >= 0x41 && $0 <= 0x5A ? $0 + 32 : $0 } }
 
-    /// One request segment as an upstream might read it: cut at the first `;`, percent-decoded as UTF-8, A to Z lowered.
-    /// nil when it does not decode (what decodeURIComponent throws on).
+    /// One request segment as an upstream might read it: percent-decoded as UTF-8, cut at the first `;` (catching `%3b`
+    /// matrix parameters too), A to Z lowered. nil when it does not decode (what decodeURIComponent throws on).
     private static func readSegment(_ s: [UInt8]) -> [UInt8]? {
-        let cut = s.prefix { $0 != 0x3B }
         var out: [UInt8] = []
-        var i = cut.startIndex
+        var i = s.startIndex
         func hex(_ b: UInt8) -> UInt8? {
             switch b {
             case 0x30...0x39: b - 0x30
@@ -270,14 +269,15 @@ public enum GrantChain {
             default: nil
             }
         }
-        while i < cut.endIndex {
-            if cut[i] == 0x25 {
-                guard i + 2 < cut.endIndex, let h = hex(cut[i + 1]), let l = hex(cut[i + 2]) else { return nil }
+        while i < s.endIndex {
+            if s[i] == 0x25 {
+                guard i + 2 < s.endIndex, let h = hex(s[i + 1]), let l = hex(s[i + 2]) else { return nil }
                 out.append(h << 4 | l); i += 3
-            } else { out.append(cut[i]); i += 1 }
+            } else { out.append(s[i]); i += 1 }
         }
         guard String(validating: out, as: UTF8.self) != nil else { return nil }
-        return lower(out)
+        let base = Array(out.prefix { $0 != 0x3B })
+        return lower(base)
     }
 
     /// Deny paths are compared the way an upstream might read the path, not byte for byte. A `*` segment stands for any

@@ -12,7 +12,7 @@ struct QuerySiteMCPTests {
                                                        "header": "Authorization", "format": "Bearer {value}", "query": "key"]]]
         let url = dir.appendingPathComponent("manifest.json")
         try JSONSerialization.data(withJSONObject: m).write(to: url)
-        return MCPServer(manifestURL: url, fetch: { r in seen(r); return .init(status: 200, headers: [:], body: Data("{}".utf8)) }, run: { _ in (0, "") })
+        return MCPServer(manifestURL: url, trustPort: { _ in true }, fetch: { r in seen(r); return .init(status: 200, headers: [:], body: Data("{}".utf8)) }, run: { _ in (0, "") })
     }
 
     @Test func theHandleGoesInTheParameterAndNoHeader() async throws {

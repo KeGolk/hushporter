@@ -2,6 +2,7 @@ package gate
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,13 +42,45 @@ func DefaultVault() string {
 	}
 }
 
-// summary says, in plain words, what a policy lets each key do, for the
-// user to confirm before it goes into the vault.
+// summary says, in plain words, what a Stand-in policy lets each key do
+// (top-level custodian, relay, audience, receipts, plus per-key sites, minting,
+// approval, always_ask, body_handles, actions, paths, deny_paths, withhold_fields,
+// limits, exp), for the user to confirm before it goes into the vault (`CRIT-02`).
 func summary(raw []byte) (string, []string, error) {
 	var p struct {
+		Audience  string          `json:"audience"`
+		PublicURL string          `json:"public_url"`
+		Relay     json.RawMessage `json:"relay"`
+		Custodian json.RawMessage `json:"custodian"`
+		Receipts  struct {
+			Path string `json:"path"`
+		} `json:"receipts"`
 		Keys []struct {
-			Name      string   `json:"name"`
-			Locations []string `json:"locations"`
+			Name           string          `json:"name"`
+			Locations      []string        `json:"locations"`
+			Approval       string          `json:"approval"`
+			AlwaysAsk      bool            `json:"always_ask"`
+			BodyHandles    string          `json:"body_handles"`
+			Actions        []string        `json:"actions"`
+			Paths          []string        `json:"paths"`
+			DenyPaths      []string        `json:"deny_paths"`
+			WithholdFields []string        `json:"withhold_fields"`
+			Exp            string          `json:"exp"`
+			Limits         json.RawMessage `json:"limits"`
+			Site           struct {
+				Header   string          `json:"header"`
+				Template string          `json:"template"`
+				Query    string          `json:"query"`
+				SigV4    json.RawMessage `json:"sigv4"`
+				Basic    json.RawMessage `json:"basic"`
+				Mint     struct {
+					Kind     string `json:"kind"`
+					TokenURL string `json:"token_url"`
+					ClientID string `json:"client_id"`
+					Audience string `json:"audience"`
+					Subject  string `json:"subject"`
+				} `json:"mint"`
+			} `json:"site"`
 		} `json:"keys"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil || len(p.Keys) == 0 {
@@ -55,11 +88,68 @@ func summary(raw []byte) (string, []string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("Put this policy in a new vault?\n\n")
+	if p.Audience != "" {
+		fmt.Fprintf(&b, "audience: %s\n", p.Audience)
+	}
+	if p.PublicURL != "" {
+		fmt.Fprintf(&b, "public_url: %s\n", p.PublicURL)
+	}
+	if s := strings.TrimSpace(string(p.Relay)); s != "" && s != "null" && s != "false" {
+		fmt.Fprintf(&b, "relay: %s\n", s)
+	}
+	if s := strings.TrimSpace(string(p.Custodian)); s != "" && s != "null" {
+		fmt.Fprintf(&b, "custodian: %s\n", s)
+	}
+	if p.Receipts.Path != "" {
+		fmt.Fprintf(&b, "receipts.path: %s\n", p.Receipts.Path)
+	}
 	names := []string{}
 	for _, k := range p.Keys {
 		locs := append([]string(nil), k.Locations...)
 		sort.Strings(locs)
 		fmt.Fprintf(&b, "%s may be sent to: %s\n", k.Name, strings.Join(locs, ", "))
+		if k.Site.Header != "" {
+			fmt.Fprintf(&b, "  site.header: %s (template=%s)\n", k.Site.Header, k.Site.Template)
+		}
+		if k.Site.Query != "" {
+			fmt.Fprintf(&b, "  site.query: %s\n", k.Site.Query)
+		}
+		if s := strings.TrimSpace(string(k.Site.SigV4)); s != "" && s != "null" {
+			fmt.Fprintf(&b, "  site.sigv4: %s\n", s)
+		}
+		if s := strings.TrimSpace(string(k.Site.Basic)); s != "" && s != "null" {
+			fmt.Fprintf(&b, "  site.basic: %s\n", s)
+		}
+		if k.Site.Mint.TokenURL != "" || k.Site.Mint.Kind != "" {
+			fmt.Fprintf(&b, "  site.mint: kind=%s token_url=%s client_id=%s\n", k.Site.Mint.Kind, k.Site.Mint.TokenURL, k.Site.Mint.ClientID)
+		}
+		if k.Approval != "" {
+			fmt.Fprintf(&b, "  approval: %s\n", k.Approval)
+		}
+		if k.AlwaysAsk {
+			fmt.Fprintf(&b, "  always_ask: true\n")
+		}
+		if k.BodyHandles != "" {
+			fmt.Fprintf(&b, "  body_handles: %s\n", k.BodyHandles)
+		}
+		if len(k.Actions) > 0 {
+			fmt.Fprintf(&b, "  actions: %s\n", strings.Join(k.Actions, ", "))
+		}
+		if len(k.Paths) > 0 {
+			fmt.Fprintf(&b, "  paths: %s\n", strings.Join(k.Paths, ", "))
+		}
+		if len(k.DenyPaths) > 0 {
+			fmt.Fprintf(&b, "  deny_paths: %s\n", strings.Join(k.DenyPaths, ", "))
+		}
+		if len(k.WithholdFields) > 0 {
+			fmt.Fprintf(&b, "  withhold_fields: %s\n", strings.Join(k.WithholdFields, ", "))
+		}
+		if k.Exp != "" {
+			fmt.Fprintf(&b, "  exp: %s\n", k.Exp)
+		}
+		if s := strings.TrimSpace(string(k.Limits)); s != "" && s != "null" {
+			fmt.Fprintf(&b, "  limits: %s\n", s)
+		}
 		names = append(names, k.Name)
 	}
 	return b.String(), names, nil
@@ -94,11 +184,20 @@ func Init(policyFile, vaultPath string) error {
 		return err
 	}
 	defer clear(again)
-	if string(pw) != string(again) {
+	if len(pw) != len(again) || subtle.ConstantTimeCompare(pw, again) != 1 {
 		return errors.New("the two passwords differ")
 	}
 	c := &vault.Contents{Policy: raw, Values: map[string][]byte{}, ReceiptKey: make([]byte, 32)}
-	rand.Read(c.ReceiptKey)
+	defer func() {
+		clear(c.ReceiptKey)
+		for k, v := range c.Values {
+			clear(v)
+			delete(c.Values, k)
+		}
+	}()
+	if _, err := rand.Read(c.ReceiptKey); err != nil {
+		return errors.New("cannot generate receipt key")
+	}
 	for _, n := range names {
 		v, err := pinentry.GetPin(title, "The value of "+n+". It goes into the vault and nowhere else.", n)
 		if err != nil {
@@ -117,12 +216,32 @@ func Init(policyFile, vaultPath string) error {
 // Unlock asks for the master password and opens the vault. Call
 // harden.Process first.
 func Unlock(vaultPath string) (*vault.Vault, error) {
+	v, pw, err := UnlockForEdit(vaultPath)
+	clear(pw)
+	return v, err
+}
+
+// UnlockForEdit is Unlock that also gives the password, for a caller that
+// will Save the vault; the caller clears it. A vault from 1.0.0 that the OS
+// can bind to the account (DPAPI on Windows) is bound here, on first unlock.
+func UnlockForEdit(vaultPath string) (*vault.Vault, []byte, error) {
 	pw, err := pinentry.GetPin(title, "Unlock the vault for the gate.", "Master password")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer clear(pw)
-	return vault.Open(vaultPath, pw)
+	v, err := vault.Open(vaultPath, pw)
+	if err != nil {
+		clear(pw)
+		return nil, nil, err
+	}
+	if v.NeedsBinding() {
+		if err := v.Save(vaultPath, pw); err != nil {
+			fmt.Fprintln(os.Stderr, "hushporter: could not bind the vault to this account yet: "+err.Error())
+		} else {
+			fmt.Fprintln(os.Stderr, "hushporter: the vault is now bound to this Windows account (DPAPI)")
+		}
+	}
+	return v, pw, nil
 }
 
 // ServeVault serves the policy the vault holds, with its values, on ln.

@@ -25,6 +25,9 @@ public struct FullChange: Equatable, Sendable {
 /// What travels over the pass socket: one request line, one answer line, then the connection closes.
 public enum PassRequest: Equatable, Sendable {
     case covered(UsePass.Use)
+    /// RT-11 (5): an SSH sign, asked by the SSH agent proxy for the program that connected to it (its pid from the
+    /// kernel, LOCAL_PEERPID). The holder checks that program's lineage, not the proxy's.
+    case coveredFor(UsePass.Use, pid: pid_t)
     case start(UsePass.Span, writes: Bool)
     /// A full pass (step 3): reads and writes, and vault changes from the asking agent's process tree.
     case startFull(UsePass.Span)
@@ -51,6 +54,9 @@ public enum PassRequest: Equatable, Sendable {
             case .ssh: o = ["op": "covered", "use": "ssh"]
             case .card(let m, let c): o = ["op": "covered", "use": "card", "method": m, "consumer": c]
             }
+        case .coveredFor(let use, let pid):
+            // Only an SSH sign is ever asked for another process; anything else encodes as a plain ask for it.
+            o = use == .ssh ? ["op": "covered", "use": "ssh", "for": String(pid)] : ["op": "covered", "use": "unlock", "for": "0"]
         case .start(let s, let w): o = ["op": "start", "span": s.rawValue, "writes": w ? "yes" : "no"]
         case .startFull(let s): o = ["op": "start-full", "span": s.rawValue]
         case .change(let c):
@@ -69,6 +75,11 @@ public enum PassRequest: Equatable, Sendable {
         guard let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: String], let op = o["op"] else { return nil }
         switch op {
         case "covered":
+            if let f = o["for"] {
+                guard o.count == 3, o["use"] == "ssh", (1...9).contains(f.utf8.count), f.utf8.allSatisfy({ (48...57).contains($0) }),
+                      let n = Int32(f), n > 1 else { return nil }
+                return .coveredFor(.ssh, pid: n)
+            }
             switch o["use"] {
             case "unlock": return .covered(.unlock)
             case "key": return .covered(.key)
@@ -203,7 +214,7 @@ public enum PassLink {
     }()
 
     /// The other end of a connected socket, when it is the same build as us. Anything else, any failure: nil.
-    static func peer(_ fd: Int32) -> Peer? {
+    public static func peer(_ fd: Int32) -> Peer? {
         guard let own = ownCDHash else { return nil }
         var token = audit_token_t()
         var len = socklen_t(MemoryLayout<audit_token_t>.size)
@@ -218,7 +229,11 @@ public enum PassLink {
 
     static func socketFD() -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        if fd >= 0 { var on: Int32 = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) }
+        if fd >= 0 {
+            var on: Int32 = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+            // A child started without CLOEXEC_DEFAULT must not inherit a pass socket and keep it alive.
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        }
         return fd
     }
 
@@ -293,6 +308,12 @@ public enum PassClient {
     /// The pass id when the holder answers this use is covered, else nil.
     public static func covers(_ use: UsePass.Use, path: String = PassLink.path) -> String? {
         if case .covered(let id)? = ask(.covered(use), path: path) { return id }
+        return nil
+    }
+
+    /// RT-11 (5): the SSH agent proxy asks for the program that connected to it, named by the kernel.
+    public static func covers(_ use: UsePass.Use, for pid: pid_t, path: String = PassLink.path) -> String? {
+        if case .covered(let id)? = ask(.coveredFor(use, pid: pid), path: path) { return id }
         return nil
     }
 

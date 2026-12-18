@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Programs that get a key only for the subcommands its rule lists (Ivan's choice, 2026-10-29): each can run a shell
@@ -32,6 +33,64 @@ public enum ListedProgram {
         case let n where mysqlFamily(n): return "\(n): of the MySQL and MariaDB tools only mysql and mariadb run with a key, and only with -e SQL"
         default: return nil
         }
+    }
+
+    /// What a run reads from a file it was given, read once.
+    public enum Pinned: Equatable { case none, pinned(args: [String], bytes: [UInt8]), refused(String) }
+
+    /// RT-11 (3): psql opens its `-f` file again after the check, so the file could be swapped in between. The runner
+    /// reads the file once, checks those bytes, and gives psql `-f -` with the same bytes on standard input.
+    public static func pinnedInput(_ name: String, _ args: [String]) -> Pinned {
+        guard name == "psql", case .options(let opts, _) = getopt(args, short: psqlShort, long: psqlLong, program: "psql") else { return .none }
+        let files = opts.filter { $0.name == "file" }
+        guard !files.isEmpty else { return .none }
+        guard files.count == 1, let path = files[0].value, !isNonRegularPath(path),
+              let data = readRegularFileBoundedData(path, maxBytes: 1 << 20) else {
+            return .refused("psql -f: one readable regular file <= 1 MiB (stdin, /dev/fd and FIFOs are refused)")
+        }
+        if let why = psqlMeta(String(decoding: data, as: UTF8.self)) { return .refused("psql -f: \(why)") }
+        // The same walk as getopt, rewriting the one file option to `-f -`.
+        var out: [String] = []
+        var i = 0
+        while i < args.count {
+            let a = args[i]
+            if a == "--" { out += args[i...]; break }
+            if a.hasPrefix("--") {
+                let body = a.dropFirst(2)
+                let given = String(body.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)[0])
+                let full = psqlLong[given] != nil ? given : (psqlLong.keys.first { $0.hasPrefix(given) } ?? given)
+                let inline = body.contains("=")
+                if full == "file" {
+                    out += ["-f", "-"]
+                    if !inline { i += 1 }
+                } else {
+                    out.append(a)
+                    if psqlLong[full] == true, !inline, i + 1 < args.count { out.append(args[i + 1]); i += 1 }
+                }
+            } else if a.hasPrefix("-"), a.count > 1 {
+                var rest = Substring(a.dropFirst()), before = ""
+                var done = false
+                while let c = rest.first, !done {
+                    rest = rest.dropFirst()
+                    guard let (full, takes) = psqlShort[c] else { break }
+                    if !takes { before.append(c); continue }
+                    done = true
+                    if full == "file" {
+                        if !before.isEmpty { out.append("-" + before) }
+                        out += ["-f", "-"]
+                        if rest.isEmpty { i += 1 }
+                    } else {
+                        out.append(a)
+                        if rest.isEmpty, i + 1 < args.count { out.append(args[i + 1]); i += 1 }
+                    }
+                }
+                if !done { out.append(a) }
+            } else {
+                out.append(a)
+            }
+            i += 1
+        }
+        return .pinned(args: out, bytes: [UInt8](data))
     }
 
     // MARK: option parsing
@@ -109,24 +168,88 @@ public enum ListedProgram {
         let opts: [Opt]
         switch getopt(args, short: psqlShort, long: psqlLong, program: "psql") {
         case .refused(let why): return why
-        case .options(let o, _): opts = o
+        case .options(let o, let positional):
+            opts = o
+            if positional.contains(where: { !psqlLocalConninfo($0) }) {
+                return "psql: a connection string can name another server; use -h, -p and a plain database name"
+            }
+        }
+        // RT-11 (3): getopt keeps the last -h or -p, so a second one beats the host a listed command names; a
+        // connection string or URI as the database names its own server.
+        for n in ["host", "port", "file"] where opts.filter({ $0.name == n }).count > 1 {
+            return "psql takes one --\(n) (a later one would replace the first)"
         }
         for o in opts {
             switch o.name {
+            case "dbname":
+                if let v = o.value, !psqlLocalConninfo(v) { return "psql: a connection string can name another server; use -h, -p and a plain database name" }
             case "command": if let why = psqlMeta(o.value ?? "") { return why }
             case "set", "variable": if let why = psqlMeta(o.value ?? "") { return why }
             case "file":
-                guard let p = o.value, p != "-", let text = try? String(contentsOfFile: p, encoding: .utf8) else {
-                    return "psql -f: the file cannot be read to check it (stdin is never read)"
+                guard let p = o.value, !isNonRegularPath(p),
+                      let text = readRegularFileBounded(p, maxBytes: 1 << 20) else {
+                    return "psql -f: the file must be a readable regular file <= 1 MiB (stdin, /dev/fd and FIFOs are refused)"
                 }
                 if let why = psqlMeta(text) { return why }
             case "output", "log-file":
                 if (o.value ?? "").trimmingCharacters(in: .whitespaces).hasPrefix("|") { return "psql --\(o.name) |command runs a program" }
+                return "psql --\(o.name) writes to a file the output scrub never sees; let psql print"
             case "single-step", "list": return "psql --\(o.name) waits for typed input or lists databases"
             default: break
             }
         }
         return nil
+    }
+
+    /// A database argument that is a plain name, or a `key=value` connection string whose every host is a socket
+    /// directory (an absolute path) and that names no `hostaddr` or `service` (a service file can name any host). A URI
+    /// is never local enough to check, so it is refused.
+    static func psqlLocalConninfo(_ v: String) -> Bool {
+        if v.contains("://") { return false }
+        guard v.contains("=") else { return true }
+        let pair = try! NSRegularExpression(pattern: #"([A-Za-z_]+)\s*=\s*('(?:[^'\\]|\\.)*'|\S*)"#)
+        var hosts = 0
+        for m in pair.matches(in: v, range: NSRange(v.startIndex..., in: v)) {
+            guard let kr = Range(m.range(at: 1), in: v), let vr = Range(m.range(at: 2), in: v) else { return false }
+            let key = v[kr].lowercased()
+            var val = String(v[vr])
+            if val.hasPrefix("'"), val.hasSuffix("'"), val.count >= 2 { val = String(val.dropFirst().dropLast()) }
+            switch key {
+            case "hostaddr", "service": return false
+            case "host":
+                hosts += 1
+                if val.split(separator: ",", omittingEmptySubsequences: false).contains(where: { !$0.hasPrefix("/") }) { return false }
+            default: break
+            }
+        }
+        return hosts <= 1
+    }
+
+    static func isNonRegularPath(_ p: String) -> Bool {
+        p == "-" || p == "/dev/stdin" || p.hasPrefix("/dev/fd/") || p.hasPrefix("/proc/self/fd/")
+    }
+
+    /// Reads up to `maxBytes` from a regular file without blocking on FIFOs/devices (`CRIT-08`).
+    static func readRegularFileBounded(_ path: String, maxBytes: Int) -> String? {
+        readRegularFileBoundedData(path, maxBytes: maxBytes).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    static func readRegularFileBoundedData(_ path: String, maxBytes: Int) -> Data? {
+        let fd = open(path, O_RDONLY | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size <= off_t(maxBytes) else { return nil }
+        var out = Data()
+        var buf = [UInt8](repeating: 0, count: 16384)
+        while true {
+            let n = read(fd, &buf, buf.count)
+            if n < 0 { return nil }
+            if n == 0 { break }
+            out.append(buf, count: n)
+            if out.count > maxBytes { return nil }
+        }
+        return out
     }
 
     /// psql meta-commands that run a shell or an editor, pipe output to one, change or read the environment, or read
@@ -156,14 +279,33 @@ public enum ListedProgram {
         }
         if args.contains(where: { $0.contains("\n") || $0.contains("\r") }) { return "mysql SQL with a line break is not run with a key (a client command can follow a comment line)" }
         var sql: [String] = []
+        var hosts = 0, ports = 0
         var i = 0
         while i < args.count {
             let a = args[i]
             if a == "--" { break }
             if a.hasPrefix("--") {
-                var n = String(a.dropFirst(2).split(separator: "=", maxSplits: 1)[0]).lowercased().replacingOccurrences(of: "_", with: "-")
-                for p in ["loose-", "enable-", "disable-", "skip-", "maximum-"] where n.hasPrefix(p) { n = String(n.dropFirst(p.count)) }
+                let rawOpt = String(a.dropFirst(2).split(separator: "=", maxSplits: 1)[0]).lowercased().replacingOccurrences(of: "_", with: "-")
+                var n = rawOpt, off = false
+                for p in ["loose-", "enable-", "disable-", "skip-", "maximum-"] where n.hasPrefix(p) {
+                    n = String(n.dropFirst(p.count))
+                    if p == "disable-" || p == "skip-" { off = true }
+                }
                 if n.isEmpty { return "mysql \(a): an option it cannot be sure of" }
+                // RT-11 (3): every spelling mysql reads (loose-, abbreviated, _ for -) that turns TLS off or down.
+                let inline = a.contains("=") ? String(a.split(separator: "=", maxSplits: 1)[1]).lowercased() : nil
+                let falsy = ["0", "off", "false"]
+                if n.hasPrefix("ssl"), off { return "mysql \(a) disables TLS protection" }
+                if n == "ssl", let v = inline, falsy.contains(v) { return "mysql \(a) disables TLS protection" }
+                if n.count >= 5, "ssl-verify-server-cert".hasPrefix(n), let v = inline, falsy.contains(v) { return "mysql \(a) disables TLS protection" }
+                if n.count >= 5, "ssl-mode".hasPrefix(n) {
+                    let val = (inline ?? (i + 1 < args.count ? args[i + 1].lowercased() : "")).replacingOccurrences(of: "-", with: "_")
+                    if !["required", "verify_ca", "verify_identity"].contains(val) {
+                        return "mysql --ssl-mode=\(val) does not require TLS"
+                    }
+                }
+                if n.count >= 2, "host".hasPrefix(n) { hosts += 1 }
+                if n.count >= 2, "port".hasPrefix(n) { ports += 1 }
                 if mysqlDenied.contains(where: { $0.hasPrefix(n) || n.hasPrefix($0) }) || n.hasPrefix("plugin") || n.hasPrefix("defaults") {
                     return "mysql --\(n) can run or load another program, or read another configuration"
                 }
@@ -179,6 +321,8 @@ public enum ListedProgram {
                 while let c = rest.first {
                     rest = rest.dropFirst()
                     if "euhPDS".contains(c) {
+                        if c == "h" { hosts += 1 }
+                        if c == "P" { ports += 1 }
                         let v = rest.isEmpty ? (i + 1 < args.count ? args[i + 1] : "") : String(rest)
                         if rest.isEmpty { i += 1 }
                         if c == "e" { sql.append(v) }
@@ -189,6 +333,7 @@ public enum ListedProgram {
             }
             i += 1
         }
+        if hosts > 1 || ports > 1 { return "mysql takes one --host and one --port (a later one would replace the first)" }
         // Anywhere, not only at a line start: mysql reads a client command after a comment (/* x */system), so a
         // backslash or a command word anywhere refuses the run.
         for s in sql where s.contains("\\") || s.range(of: #"\b(system|pager|nopager|edit|source|tee|notee|connect|delimiter)\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
@@ -284,12 +429,26 @@ public enum ListedProgram {
         if args.contains("--") { return "gh passes what follows -- to git (repo clone, repo fork, gist clone), which can run a program" }
         if let f = args.first, ["alias", "extension", "ext", "extensions"].contains(f) { return "gh \(f) runs whatever it is set to" }
         if let f = args.first, ["auth", "codespace", "cs"].contains(f) { return "gh \(f) prints the token or starts ssh" }
-        for a in args {
+        for (idx, a) in args.enumerated() {
             if a == "--hostname" || a.hasPrefix("--hostname=") { return "gh --hostname sends the request, and a key, to another host" }
             // gh's jq reads the environment ($ENV, env), where the key is.
-            // In any form: -q FILTER, -qFILTER, --jq FILTER, --jq=FILTER (a glued -qenv has no word break before env).
-            let filter = a.hasPrefix("--jq=") ? String(a.dropFirst(5)) : (a.hasPrefix("-q") && !a.hasPrefix("--")) ? String(a.dropFirst(2)) : a
-            if [a, filter].contains(where: { $0.range(of: #"\$ENV\b|\benv\b|\$__loc__"#, options: .regularExpression) != nil }) { return "gh --jq can read the environment, which holds the key" }
+            // In any form: -q FILTER, -qFILTER, -iq FILTER, -iqFILTER (short clusters), --jq FILTER, --jq=FILTER.
+            var candidates: [String] = [a]
+            if a.hasPrefix("--jq=") {
+                candidates.append(String(a.dropFirst(5)))
+            } else if a == "--jq", idx + 1 < args.count {
+                candidates.append(args[idx + 1])
+            } else if a.hasPrefix("-"), !a.hasPrefix("--") {
+                let body = a.dropFirst()
+                if let qIdx = body.firstIndex(of: "q"), body[..<qIdx].allSatisfy({ $0.isASCII && $0.isLetter }) {
+                    let tail = String(body[body.index(after: qIdx)...])
+                    if !tail.isEmpty { candidates.append(tail) }
+                    else if idx + 1 < args.count { candidates.append(args[idx + 1]) }
+                }
+            }
+            if candidates.contains(where: { $0.range(of: #"\$ENV\b|\benv\b|\$__loc__"#, options: .regularExpression) != nil }) {
+                return "gh --jq can read the environment, which holds the key"
+            }
         }
         return nil
     }
@@ -298,9 +457,10 @@ public enum ListedProgram {
         // Global options may come before the command (`aws --region r configure`), and the CLI takes the command's name
         // only whole and in this case (X2).
         if args.contains("configure") { return "aws configure reads and writes credentials, so it never gets a key" }
-        // The aws CLI takes an unambiguous prefix of a long option (--prof is --profile), as argparse does.
-        for a in args where a.hasPrefix("--") && a.count > 3 {
-            let given = String(a.dropFirst(2).split(separator: "=", maxSplits: 1).first ?? "")
+        // The aws CLI takes an unambiguous prefix of a long option (--p is --profile, --e is --endpoint-url), as argparse does.
+        for a in args where a.hasPrefix("--") && a.count >= 3 {
+            let given = String(a.dropFirst(2).split(separator: "=", maxSplits: 1).first ?? "").lowercased()
+            guard !given.isEmpty else { continue }
             for o in ["profile", "endpoint-url", "ca-bundle", "no-verify-ssl"] where o.hasPrefix(given) {
                 return "aws --\(o) picks other credentials, another endpoint or another trust"
             }
@@ -330,7 +490,12 @@ public enum ListedProgram {
                         // A clone's template could plant info/attributes naming a filter from ~/.gitconfig.
                         ("init.templateDir", "/var/empty"), ("gpg.ssh.defaultKeyCommand", "false"),
                         // ~/.gitconfig could name an attributes file whose filter a clone's checkout runs (G15).
-                        ("core.attributesFile", "/dev/null")]
+                        ("core.attributesFile", "/dev/null"),
+                        // CRIT-08 / RT-11: repo .git/config could set http.proxy, http.sslCAInfo, or unknown transports. The CA file is
+                        // the root-owned system bundle: an empty value stops every HTTPS fetch ("error setting certificate verify
+                        // locations", seen on the first 1.0.1 build).
+                        ("http.proxy", ""), ("http.sslCAInfo", "/etc/ssl/cert.pem"),
+                        ("protocol.allow", "never"), ("protocol.https.allow", "always")]
             let pairs = spec + ours
             var e = ["GIT_CONFIG_COUNT": String(pairs.count), "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
                      // A clone checks out the remote's tree: its .gitattributes would pick a filter. The empty tree has none.

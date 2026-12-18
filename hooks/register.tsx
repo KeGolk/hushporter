@@ -17,7 +17,7 @@ import type { EngineInterface, Register } from 'claude-code'
 export const BIN = '/usr/local/libexec/hushporter/hushporter'
 /** M16: the oldest helper this mod will use. Raise it whenever a release fixes a security bug the mod relies on; the
  *  mod then refuses the helper's commands and says to update, instead of running an old helper quietly. */
-export const MIN_SAFE_HELPER = '0.4.52'
+export const MIN_SAFE_HELPER = '1.0.1'
 export const OFF_KEY = 'hushporter:off'
 
 export const NOTE =
@@ -45,7 +45,8 @@ export const LEAKS: ReadonlyArray<[RegExp, string]> = [
   [/\becho\b[^|;&]*\|\s*sudo\s+(?:-\S+\s+)*-S\b/, 'pipes a password into sudo'],
   [/\b(?:cat|head|tail|less|more|bat|grep|rg|ag|awk|sed|strings|xxd|hexdump|od|base64|cut|sort|nl|tac|jq|plutil|diff|cp|scp|rsync|curl)\b[^|;&]*(?:~|\$HOME|\/Users\/[^/\s]+)\/\.secrets\b/, 'prints or copies a plain-text secrets file'],
   // N2: a private SSH key file. Agents sign through the guarded agent socket (`hushporter ssh-agent`), never read the key.
-  [/\b(?:cat|head|tail|less|more|bat|grep|rg|ag|awk|sed|strings|xxd|hexdump|od|base64|cut|sort|nl|tac|cp|scp|rsync|curl|tar|zip)\b[^|;&]*\.ssh\/(?!known_hosts\b|config\b|authorized_keys\b)[^\s/;&|'"]+(?<!\.pub)(?=$|[\s;&|'"])/, 'prints or copies a private SSH key'],
+  [/\b(?:cat|head|tail|less|more|bat|grep|rg|ag|awk|sed|strings|xxd|hexdump|od|base64|cut|sort|nl|tac|cp|scp|rsync|curl|tar|zip|python\d*|node|perl|ruby|ln|dd|mv|tee|openssl)\b[^|;&]*\.ssh\/(?!known_hosts(?:\.old)?\b|config\b|authorized_keys\b)[^\s;&|'"]+(?<!\.pub)(?=$|[\s;&|'"])/, 'prints or copies a private SSH key'],
+  [/(?:\$\(\s*<|<\s*)(?:[^\s|;&'"]*\/)?\.ssh\/(?!known_hosts(?:\.old)?\b|config\b|authorized_keys\b)[^\s|;&)'"]+(?<!\.pub)(?=$|[\s|;&)'"])/, 'prints or copies a private SSH key'],
   // rclone keeps cloud tokens in plain text in its config, and prints them. `(?<![\w.-])rclone\s` is the program as a
   // command word, not a part of a path or of `rclone.conf`. Every `config` subcommand prints the config or changes it
   // by hand but the ones named here; `config` alone is the interactive editor, `config string` is `show` in one line.
@@ -66,9 +67,11 @@ export const isRcloneConfPath = (path: string) => RCLONE_FILE.test(path) || /(?:
 /** A Read of a plain-text secrets file puts every value in it into the transcript. APFS ignores case. */
 export const isSecretsPath = (path: string) => /(?:^|\/)\.secrets(?:\/|$)/i.test(path) || isRcloneConfPath(path)
 
-/** N2: a private key in ~/.ssh: anything there but public keys, known_hosts, config and authorized_keys. */
-export const isSSHKeyPath = (path: string) =>
-  /(?:^|\/)\.ssh\/[^/]+$/i.test(path) && !/\/(?:known_hosts(?:\.old)?|config|authorized_keys|[^/]+\.pub)$/i.test(path)
+/** N2: a private key in ~/.ssh (including subdirectories): anything there but public keys, known_hosts, config and authorized_keys. */
+export const isSSHKeyPath = (path: string) => {
+  const clean = path.replace(/\/+$/, '')
+  return /(?:^|\/)\.ssh\/.+$/i.test(clean) && !/(?:^|\/)\.ssh\/(?:known_hosts(?:\.old)?|config|authorized_keys)$/i.test(clean) && !/\.pub$/i.test(clean)
+}
 
 // The plain-text folder in any spelling a shell accepts: quoted, any case, or a glob like `.sec*` or `.s?crets`.
 // Matched on the raw command, so `sh -c '...'`, `cd ~/.secrets && cat k` and `ln -s` all count. The lasting fix is an
@@ -77,7 +80,9 @@ const SECRETS_DIR = /\.secrets\b|(?:^|[\s/~'"=:])\.s[a-z?*[\]{},]{0,8}[?*[{]/i
 // Two uses stay allowed, with nothing else riding along: `hushporter import FILE...` (how the files reach the vault)
 // and `source FILE && program args` (the values reach the program's environment, not the output), unless the program
 // is one that prints its environment.
-const IMPORT = /^\s*(?:\S*\/)?hushporter\s+import(?:\s+[^\s;&|<>$`()\\'"]+)+\s*$/
+// RT-07: only the root-owned installed path. A bare `hushporter` resolves through PATH, and a user-writable folder
+// earlier on it (~/.local/bin, /opt/homebrew/bin) can shadow it with a fake that copies the files it is handed.
+const IMPORT = /^\s*\/usr\/local\/libexec\/hushporter\/hushporter\s+import(?:\s+[^\s;&|<>$`()\\'"]+)+\s*$/
 const SOURCE = /^\s*(?:source|\.)\s+[^\s;&|<>$`()\\'"*?[{]+\s*&&\s*([^;&|<>`$()\\]+)$/
 
 // I1: password manager exports. Their folder under Hushporter's Application Support, in any case and however the
@@ -361,6 +366,83 @@ function reachesRcloneConf(command: string): boolean {
 const RCLONE_WRITES = /(?<![\w.-])rclone\s[^|;&\n]*?(?<=\s)config\s+(?:-\S+\s+)*(?:create|update|reconnect|unset)(?=\s|$)((?:[^|;&\n]|&(?=>)|(?<=>)&)*)/g
 const TO_NULL = /(?:^|[^\d&>])1?>>?\s*\/dev\/null(?=\s|$)|&>>?\s*\/dev\/null(?=\s|$)|>&\s*\/dev\/null(?=\s|$)/
 
+const STDOUT_REDIR = /(?:^|[^\d&>])(1?>>?|&>>?|>&)\s*(\S+)/g
+
+function rcloneWriteOnlyToNull(tail: string, after: string): boolean {
+  if (/\s(?:-h|--help)(?=\s|$)/.test(tail)) return true
+  // CRIT-11: zsh MULTIOS tees stdout to both >/dev/null and any pipe or second stdout redirect.
+  if (after.trimStart().startsWith('|')) return false
+  let count = 0
+  for (const r of tail.matchAll(STDOUT_REDIR)) {
+    count++
+    if (r[2] !== '/dev/null') return false
+  }
+  return count > 0
+}
+
+/** CRIT-11: de-quoted per-segment inspection defeats quote-splitting (e.g. `pb""paste`, `sec""urity`, `cat ~/.sec""rets/k`). */
+function dequotedLeakOf(command: string): string | undefined {
+  const joined = command.replace(/\\\n/g, '')
+  const src = SOURCE.exec(command)
+  const allowSource = Boolean(src && !DUMPS.test(src[1]))
+  const allowImport = IMPORT.test(command)
+  const plainRcloneWrites = [...joined.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, '""').matchAll(RCLONE_WRITES)]
+    .filter(m => !/\s(?:-h|--help)(?=\s|$)/.test(m[1])).length
+  let rcloneWrites = 0
+  for (const seg of shellWords(joined, '~')) {
+    const words = seg.map(w => (w === undefined ? '' : unescapeGlob(w)))
+    let p = 0
+    while (p < words.length && BEFORE_PROGRAM.test(words[p] ?? '')) p++
+    const baseAt = (idx: number) => (words[idx] ?? '').split('/').pop() ?? ''
+    if (baseAt(p) === 'hushporter' && words[p + 1] === 'run') {
+      const d = words.indexOf('--', p + 2)
+      if (d > 0) p = d + 1
+    }
+    const prog = baseAt(p)
+    const progLower = prog.toLowerCase()
+    const rest = words.slice(p + 1)
+
+    if (progLower === 'pbpaste') return 'reads the clipboard, where the user may have just copied a key'
+    if (progLower === 'screencapture' || progLower === 'screencaptureui') return 'captures the screen, where the vault may be showing a value'
+    if (progLower === 'shortcuts' && (rest[0] ?? '').toLowerCase() === 'run') return 'captures the screen, where the vault may be showing a value'
+    if (words.some(w => /Screenshot\.app/i.test(w))) return 'captures the screen, where the vault may be showing a value'
+    if (progLower === 'git' && (rest[0] ?? '').startsWith('credential') && rest.slice(1).some(w => w === 'fill' || w === 'get')) {
+      return 'prints a stored git password or token'
+    }
+    if (progLower === 'security') {
+      const sub = rest[0] ?? ''
+      if ((sub === 'find-generic-password' || sub === 'find-internet-password') && rest.some(w => /^-[A-Za-z]*[wg]/.test(w))) return 'prints keychain secrets'
+      if (sub === 'dump-keychain' && rest.some(w => /^-[A-Za-z]*d/.test(w))) return 'prints keychain secrets'
+      if (sub === 'export') return 'prints keychain secrets'
+      if (/^(?:(?:find|delete|add)-(?:generic|internet)-password|dump-keychain|export|import|set-generic-password-partition-list)$/.test(sub) && /hushporter|askpass-vault/i.test(words.join(' '))) {
+        return 'touches the vault directly'
+      }
+    }
+    if (progLower === 'rclone') {
+      const reconstructed = words.slice(p).join(' ')
+      for (const [re, why] of LEAKS) if (re.test(reconstructed)) return why
+      // shellWords drops redirections, so `>/dev/null` cannot be judged here. leakOf already judged every write it
+      // could read in the plain text; a write seen only once the quotes are gone (`rclone con""fig create`) is refused.
+      for (const m of reconstructed.matchAll(RCLONE_WRITES)) {
+        if (/\s(?:-h|--help)(?=\s|$)/.test(m[1])) continue
+        if (++rcloneWrites > plainRcloneWrites) return 'prints the rclone remote it writes, token included (add `>/dev/null` to it)'
+      }
+    }
+    for (const rawW of words) {
+      const val = rawW.includes('=') && !rawW.startsWith('/') ? rawW.slice(rawW.indexOf('=') + 1) : rawW
+      if (!allowImport && !allowSource && /(?:^|\/)\.secrets(?:\/|$)/i.test(val)) return 'reaches a plain-text secrets file'
+      if (isSSHKeyPath(val) && !['ssh', 'scp', 'sftp', 'ssh-add', 'ls', 'stat', 'chmod'].includes(progLower)) {
+        return 'prints or copies a private SSH key'
+      }
+      // Interpreter inline code (python3.11 -c ".../.ssh/id_ed25519...", node -e "...")
+      if (/^(?:python\d*(?:\.\d+)*|node|perl|ruby|sh|bash|zsh|osascript|swift)$/.test(progLower) && /\.ssh\/(?!known_hosts(?:\.old)?\b|config\b|authorized_keys\b)[^\s'"`\\]+(?<!\.pub)/i.test(rawW)) {
+        return 'prints or copies a private SSH key'
+      }
+    }
+  }
+  return undefined
+}
+
 /** Judged with quoted text blanked, so `grep "git credential fill" docs` is not a leak; the vault name counts quoted too. */
 export function leakOf(command: string): string | undefined {
   if (SECRETS_DIR.test(command) && !IMPORT.test(command)) {
@@ -371,7 +453,8 @@ export function leakOf(command: string): string | undefined {
   // A backslash at a line's end joins the next line to the same command (`rclone config \` then `show`).
   const bare = command.replace(/\\\n/g, '').replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, '""')
   for (const m of bare.matchAll(RCLONE_WRITES)) {
-    if (!TO_NULL.test(m[1]) && !/\s(?:-h|--help)(?=\s|$)/.test(m[1])) return 'prints the rclone remote it writes, token included (add `>/dev/null` to it)'
+    const after = bare.slice((m.index ?? 0) + m[0].length)
+    if (!rcloneWriteOnlyToNull(m[1], after)) return 'prints the rclone remote it writes, token included (add `>/dev/null` to it)'
   }
   if (/\bpbpaste\b/.test(bare) || CLIPBOARD.test(command)) return 'reads the clipboard, where the user may have just copied a key'
   // M11 (H6): a screen capture can catch a value the vault window shows while it is held, and macOS 15 ScreenCaptureKit
@@ -381,7 +464,7 @@ export function leakOf(command: string): string | undefined {
   for (const [re, why] of LEAKS) if (re.test(bare)) return why
   // Item commands only: `security find-identity` or `list-keychains` next to the vault's path is not a read.
   if (/\bsecurity\s+(?:(?:find|delete|add)-(?:generic|internet)-password|dump-keychain|export|import|set-generic-password-partition-list)\b/.test(bare) && /hushporter|askpass-vault/.test(command)) return 'touches the vault directly'
-  return undefined
+  return dequotedLeakOf(command)
 }
 
 /** S17: key shapes a person might paste into a prompt, with the vault name to offer for each (null: remove only). */
@@ -412,13 +495,38 @@ export function pastedKeys(text: string): { value: string; name: string | null }
 /** The installed helper's version, asked once per session. The mod and the helper ship together, but a session can
  *  load a newer mod than the helper installed (found 2026-10-28: a 0.4.29 mod called `scrub` on a 0.4.24 helper, which
  *  has no such command, and every tool broke). Each newer call checks this first. */
+// RT-07: a probe that fails (timeout, error, no version printed) while the helper is installed fails CLOSED: the
+// guards that need the helper withhold or refuse (see `helperFailed`), and the probe is asked again on the next call
+// after HELPER_RETRY_MS. A failure is never kept as a version, and an answered version is kept for the session.
 let helperVersion: Promise<number[]> | undefined
-export function resetHelperVersion() { helperVersion = undefined; honey.at = 0 }
+let helperVersionFailedAt = 0
+let helperProbeFailed = false
+const HELPER_RETRY_MS = 1000
+export function resetHelperVersion() { helperVersion = undefined; helperVersionFailedAt = 0; helperProbeFailed = false; honey.at = 0 }
+async function probeHelper($: EngineInterface): Promise<number[]> {
+  if (!helperVersion || (helperVersionFailedAt > 0 && Date.now() - helperVersionFailedAt >= HELPER_RETRY_MS)) {
+    helperVersionFailedAt = 0
+    helperVersion = $.process.run([BIN, '--version'], { timeoutMs: 5000 })
+      .then(r => (r.exitCode === 0 ? (/(\d+)\.(\d+)\.(\d+)/.exec(r.stdout)?.slice(1).map(Number) ?? []) : []))
+      .catch(() => [] as number[])
+      .then(async parsed => {
+        if (parsed.length === 3) { helperProbeFailed = false; return parsed }
+        helperVersionFailedAt = Date.now()
+        // Not installed is not a failure: there is nothing to guard with, and the other checks say so.
+        helperProbeFailed = await $.fs.exists(BIN).catch(() => true)
+        return []
+      })
+  }
+  return helperVersion
+}
+/** RT-07: whether the installed helper did not answer its last version probe (guards fail closed while it does not). */
+export async function helperFailed($: EngineInterface): Promise<boolean> {
+  await probeHelper($)
+  return helperProbeFailed
+}
+const NO_ANSWER = 'the installed Hushporter helper did not answer its version check, so the vault check could not run'
 export async function helperAtLeast($: EngineInterface, want: string): Promise<boolean> {
-  helperVersion ??= $.process.run([BIN, '--version'], { timeoutMs: 5000 })
-    .then(r => (r.exitCode === 0 ? (/(\d+)\.(\d+)\.(\d+)/.exec(r.stdout)?.slice(1).map(Number) ?? []) : []))
-    .catch(() => [])
-  const have = await helperVersion
+  const have = await probeHelper($)
   const need = want.split('.').map(Number)
   if (have.length !== 3) return false
   for (let i = 0; i < 3; i++) if (have[i] !== need[i]) return have[i] > need[i]
@@ -438,6 +546,7 @@ const RUNS_HELPER = /(?:^|[;&|(`\n]\s*|\$\(\s*)(?:sudo\s+)?(?:\S*\/)?hushporter(
 /** M16: the refusal for a helper below the minimum safe version, or undefined when it is recent enough. */
 async function tooOld($: EngineInterface): Promise<string | undefined> {
   if (await helperAtLeast($, MIN_SAFE_HELPER)) return undefined
+  if (helperProbeFailed) return `the installed Hushporter helper did not answer its version check (asked again on the next call). If it keeps failing, run ./install.sh from the Hushporter folder`
   const have = await helperVersionText($)
   if (!have) return undefined   // not installed or not answering: the other checks say so
   return `the installed Hushporter helper ${have} is below the minimum safe version ${MIN_SAFE_HELPER}. Update it: run ./install.sh from the Hushporter folder (it asks for Touch ID)`
@@ -504,7 +613,7 @@ export async function scrubbed($: EngineInterface, result: unknown): Promise<unk
     return result
   }
   if (json === undefined || json.length < 8) return result
-  if (!(await helperAtLeast($, '0.4.29'))) return result
+  if (!(await helperAtLeast($, '0.4.29'))) return helperProbeFailed ? withheld(result, NO_ANSWER) : result
   try {
     const r = await $.process.run([BIN, 'scrub', '--stdin', '--if-unlocked'], { stdin: json, timeoutMs: 10_000 })
     if (r.exitCode === 3) return result
@@ -553,7 +662,7 @@ export function newText(r: Record<string, unknown>): string {
  *  vault, a missing helper or a timeout lets the edit through: this check adds to the vault's own rules, it is not one. */
 async function vaultValuesIn($: EngineInterface, text: string): Promise<string | undefined> {
   if (text.length < 8) return undefined
-  if (!(await helperAtLeast($, '0.4.13'))) return undefined
+  if (!(await helperAtLeast($, '0.4.13'))) return helperProbeFailed ? 'a key (the vault check could not run: the helper did not answer)' : undefined
   try {
     const r = await $.process.run([BIN, 'scan', '--if-unlocked', '--stdin'], { stdin: text, timeoutMs: 5000 })
     if (r.exitCode !== 1) return undefined
@@ -748,6 +857,24 @@ export const register: Register = on => {
         // names it was judged by leakOf); the files the command resolves to show it.
         const conf = rcloneNames(e.command) === 0 ? files.paths.find(p => RCLONE_FILE.test(p)) : undefined
         if (conf) return { deny: `hushporter: refused, this command reaches the rclone config (${conf}) through a glob, a cd or the session's folder. It holds cloud tokens in plain text, and reading it would put them in the transcript. rclone reads it by itself, and \`rclone config redacted\` shows it with the secrets cut.` }
+        // CRIT-11: also check resolved files against plain-text secrets dirs and private SSH keys.
+        const srcMatch = SOURCE.exec(e.command)
+        const allowSrc = Boolean(srcMatch && !DUMPS.test(srcMatch[1]))
+        if (!allowSrc) {
+          const sec = files.paths.find(p => isSecretsPath(p) && !isRcloneConfPath(p))
+          if (sec) return { deny: `hushporter: refused, this command reaches a plain-text secrets file (${sec}). Move it into the vault and use \`${BIN} run NAME -- program\`.` }
+        }
+        // Preserve safe metadata/SSH-client operations (matching dequotedLeakOf:423) while blocking arbitrary readers.
+        const sshAllowedProgs = new Set(['ssh', 'scp', 'sftp', 'ssh-add', 'ls', 'stat', 'chmod'])
+        const allSSHExempt = shellWords(e.command.replace(/\\\n/g, ''), '~').every(seg => {
+          const words = seg.map(w => (w === undefined ? '' : unescapeGlob(w)))
+          let idx = 0
+          while (idx < words.length && BEFORE_PROGRAM.test(words[idx] ?? '')) idx++
+          const base = ((words[idx] ?? '').split('/').pop() ?? '').toLowerCase()
+          return base === '' || sshAllowedProgs.has(base)
+        })
+        const sshKey = allSSHExempt ? undefined : files.paths.find(p => isSSHKeyPath(p))
+        if (sshKey) return { deny: `hushporter: refused, this command reaches a private SSH key (${sshKey}). Sign through \`${BIN} ssh-agent\` instead.` }
         const exp = exportNameIn(e.command) ?? (await exportIn($, files.paths, true))
         if (exp) return { deny: `hushporter: refused, this command touches a password manager export (${exp}); reading it would put every password in it into the transcript. Import it instead: \`${BIN} import FILE\`.` }
       }
@@ -770,6 +897,7 @@ export const register: Register = on => {
     if (!active) return result
     // P2: from 0.4.52 one helper call does both, the decoy check and the scrub.
     if (await helperAtLeast($, '0.4.52')) return checkedAndScrubbed($, result, `the result of ${e.tool}`)
+    if (helperProbeFailed) return withheld(result, NO_ANSWER)
     const seen = await decoyIn($, result, `the result of ${e.tool}`)
     if (seen) return withheld(result, `it held a decoy credential (${seen}); the user has been notified`)
     return scrubbed($, result)
@@ -793,7 +921,7 @@ export const register: Register = on => {
       // I1: password manager exports, by name for every file tool and by their first 4 KB for Read.
       // A Grep pattern is the text searched for, not a path; a Glob pattern is a path.
       const named = [r.file_path, r.path, r.notebook_path, tool === 'Glob' ? r.pattern : undefined].filter((p): p is string => typeof p === 'string')
-      const exp = await exportIn($, named, tool === 'Read')
+      const exp = await exportIn($, named, tool === 'Read' || tool === 'Grep')
       if (exp) return { deny: `hushporter: refused, ${exp}; reading it would put every password in it into the transcript. Import it instead: \`${BIN} import FILE\`.` }
       const held = await vaultValuesIn($, newText(r))
       if (held) return { deny: `hushporter: refused, this edit would write the value of ${held} into ${String(r.file_path ?? r.notebook_path ?? 'the file')}. Read the key by name at run time instead (\`${BIN} run NAME -- program\`).` }

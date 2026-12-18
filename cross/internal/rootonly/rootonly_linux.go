@@ -11,6 +11,9 @@ import (
 // root and are not writable by group or others. A symlink is judged by its
 // owner; its target is checked on its own.
 func Check(p string) bool {
+	if !filepath.IsAbs(p) {
+		return false
+	}
 	p = filepath.Clean(p)
 	for {
 		fi, err := os.Lstat(p)

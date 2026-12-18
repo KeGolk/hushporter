@@ -3,6 +3,107 @@
 Every security-relevant change, in plain words. Newest first. Versions are the helper's (`hushporter --version`);
 the mod's version in `.claude-plugin/plugin.json` moves with it.
 
+## 1.0.1 (2026-12-18)
+
+Security release. Vault format, stand-in handles and the Stand-in wire format are unchanged.
+
+Security:
+- The gate gives legacy `sigv4` grants the same approval, hold, quota, rate and hours checks as every other grant,
+  needs exactly one handle and one `Authorization`, refuses repeated `x-amz-*` headers and presigned queries, and
+  computes the body hash itself instead of signing one the client chose.
+- The gate's scrub catches a value written as base64 (any alignment, URL-safe, unpadded, line-wrapped), hex,
+  JSON-escaped or percent-encoded, in buffered and streamed answers.
+- Paths with `;`, `\`, `//`, `.`/`..` segments or encoded separators are refused where a grant denies paths, and a
+  second `Content-Type`, `Content-Length` or `Authorization` header is refused. Request heads have a size limit.
+- The Postgres gate verifies its upstream against the system trust roots only, needs TLS 1.2 or later, and finishes
+  SCRAM before it accepts the server. MD5 and cleartext passwords are refused unless the grant sets
+  `tls: require`, and then only after TLS is up. A server that says the login worked without any authentication is
+  refused. The relay cuts a session when the server echoes the value back (errors, notices, settings, rows), refuses
+  `COPY ... PROGRAM`, `pg_read_file`, `pg_read_binary_file`, `lo_import` and `lo_export`, and closes every live
+  session when the vault locks.
+- The gate, the token minter and the Postgres gate connect to the address they checked and never look the name up
+  again, so a name that changes its answer cannot move a request to another host.
+- The intercept authority's private key is never written to disk, and its leaf certificates are signed with SHA-256
+  (1.0.0 used SHA-1, which macOS refuses).
+- `hushporter run`: a child's `PATH` holds the program's real directory and the system directories, plus the fixed
+  interpreter homes (`/opt/homebrew/bin`, `/usr/local/bin`) when the program is a script that names one. Listed
+  programs refuse more escapes: `gh -q` clusters, short `aws` option prefixes, and git proxy, CA and protocol
+  settings. Git uses the system CA bundle. `curl` is https only, and flags that write unscrubbed output ask first.
+  psql and mysql take one host and one port, refuse a connection string or URI that names a network host and every
+  mysql form that turns TLS off, and psql `-o` and `-L` are refused; psql runs the `-f` file it checked.
+- Bitwarden passthrough always needs Touch ID. The browser socket only answers this build's own processes. Filling a
+  login needs the page's exact origin and port, skips hidden fields, and fills a one-time code only into a field
+  marked `autocomplete="one-time-code"`.
+- Filling a login also needs a click or keypress by the person in that form within the last 30 seconds, and is
+  refused when the browser is under automation or a debugger is attached to the tab or browser. The native host only
+  runs under a Chrome started without remote debugging or a foreign extension, pairs with the extension on first
+  fill, and never takes over a socket another live host is using.
+- A use pass covers only the program it was started for (its process line by pid, start time and path), the SSH
+  agent proxy included.
+- `install.sh` answers sudo only from a root-owned, signed copy, and stops if a staged file changes while the sudo
+  panel waits. Moving the vault to a new build is two-phase: the old build keeps every item until the new one has
+  confirmed it holds them.
+- A pending MCP pin is sealed with a keychain key and checked again at approval; JSON-RPC batches are refused.
+- Full-pass approval treats more changes as widening (automatic mode, approvals off, temporary Postgres roles, rate,
+  quota, hours, new hosts, listed subcommands). The item store refuses a rolled-back or tampered manifest.
+- The GitHub App JWT is built from structured claims, and PKCS#8 keys are accepted.
+- The Claude Code hook checks quoted and split words, zsh multi-redirects and the Grep tool for exported values,
+  and asks the helper again after a failed version check.
+- Linux and Windows: real egress uses the system trust roots only; the sync signing key is derived from the
+  unlocked vault and never written to `sync.json`; sync pins the peers it trusts and refuses an older revision;
+  `http://` sync targets are refused; bundles and the vault are only opened after process hardening succeeds.
+- Linux and Windows sync pull merges instead of replacing: changes that widen nothing apply after one yes, and a
+  widening rule, a new key that would not ask, or a deletion each need their own yes. `sync.json` is sealed with a
+  key from the unlocked vault, so edited pins, revisions or targets are refused, and a blob at an already accepted
+  revision opens only if it is the same blob.
+- Windows: the process DACL leaves the owner no way to rewrite it; the vault key also needs a device secret held by
+  DPAPI, so a copied vault does not open under another account; approvals need a random code typed back (through
+  Gpg4win pinentry or CredUI) instead of a message box; `doctor` reports what hardening really did.
+- Windows: Hushporter no longer stops with a crash when it hardens its process before opening the vault. 1.0.0
+  looked `WerSetFlags` up in `wer.dll` instead of `kernel32.dll`, so unlock, `doctor` and the gate failed there.
+- `hushporter run` holds back a value written as base64 or hex and wrapped across lines until it is whole, and
+  releases a quiet partial line after 250 ms when it cannot start one. Finished lines still go out at once.
+- `hushporter-mcp` uses the gate port only when it is served by the installed, root-owned gate, offers an api tool
+  only for a file Hushporter vouches for (`hushporter api verify`), and stops the whole process group of a
+  cancelled call.
+- `hushporter integrations import` parses the file only inside the sandboxed import helper.
+- The Claude Code hook accepts the import exception only for the installed helper path, and when the helper's
+  version check fails it withholds tool results instead of passing them.
+- A value shown in the window is kept in locked memory and zeroed when it is hidden, after 30 seconds, on lock,
+  sleep and quit; typed text in a value field shows for 30 seconds at most. Core dumps are off.
+- Licences: HPLIC2 tokens carry a key id and a domain-separated signature, a revocation list ships in the binary,
+  and a per-Mac watermark refuses an older token and a clock turned back. HPLIC1 licences still work. Linux and
+  Windows verify HPLIC2 the same way (one shared test token checks both). A licence is never passed in argv.
+- Codex CLI, Cursor and Gemini CLI get Hushporter's command and file checks through their own hooks
+  (`hushporter agents connect`); Codex and Gemini tool output comes back scrubbed. `agents status` and `doctor`
+  name the installed agents Hushporter does not guard.
+- Takes Stand-in 1.0.1 under `protocol/`.
+
+Changed behaviour:
+- `hushporter sync` on Linux and Windows: a 1.0.0 `sync.json` is upgraded on the first unlock after you confirm it;
+  its key and pins are dropped (target, device id and revision are kept). Then run `hushporter sync trust KEY` for
+  each peer. Push still sends a signed, encrypted revision and no vault items.
+- Windows: a 1.0.0 vault is bound to this account's DPAPI secret on its first unlock. Approvals ask you to type
+  back a short code.
+- `hushporter-cloud://` sync targets are refused until Hushporter 2.0.
+- `hushporter mcp` on Linux and Windows now stops with a message that points to `standin --mcp`; the 1.0.0 adapter
+  sent requests to a path the gate does not serve.
+- The Chrome extension asks for two more permissions (`debugger`, to see an attached debugger, and `storage`, for its
+  pairing token); Chrome shows them when the extension reloads. The first fill after updating pairs the extension.
+- The hook may refuse a command that only names a protected path such as `~/.ssh`. Reword the command, or run it
+  yourself.
+- The gate passes response header names as the server wrote them, adds `User-Agent: hushporter-gate` when a request
+  has none, and opens a new connection for each request.
+- API files imported with 1.0.0 are not offered to MCP until you run `hushporter api import` for them again, so
+  Hushporter can vouch for their contents.
+- `hushporter agents connect` adds the Codex, Cursor and Gemini hooks only when the installed helper answers them:
+  install 1.0.1 first, then connect.
+- `hushporter doctor` lists the agents and exits 1 when an installed agent is not guarded.
+- Streamed answers through the gate can arrive a little later, because the scrub holds back enough bytes to see an
+  encoded value whole.
+- The Claude Code mod refuses the helper's own commands while the installed helper is older than 1.0.1, and says
+  to run `./install.sh`. The mod and the helper are installed together, so this only shows on a half-finished update.
+
 ## 1.0.0 (2026-12-11)
 
 Security:

@@ -10,8 +10,12 @@ func server(_ seen: @escaping (URLRequest) -> Void = { _ in }) throws -> MCPServ
     let m: [String: Any] = ["port": 8899, "keys": [["name": "GH", "placeholder": ph, "hosts": ["api.github.com"], "header": "Authorization", "format": "token {value}"]]]
     let url = dir.appendingPathComponent("manifest.json")
     try JSONSerialization.data(withJSONObject: m).write(to: url)
-    return MCPServer(manifestURL: url, fetch: { r in seen(r); return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data("{\"echo\":\"\(ph)\"}".utf8)) },
-                     run: { args in (0, args.joined(separator: " ")) })
+    return MCPServer(manifestURL: url, trustPort: { _ in true }, fetch: { r in seen(r); return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data("{\"echo\":\"\(ph)\"}".utf8)) },
+                     run: { args in
+                         // As the broker's `api verify`: every file named (these tests stand for files the user imported).
+                         if args.prefix(2) == ["api", "verify"] { return (0, args.dropFirst(2).map { String($0.split(separator: "=")[0]) }.joined(separator: "\n")) }
+                         return (0, args.joined(separator: " "))
+                     })
 }
 
 func call(_ s: MCPServer, _ name: String, _ args: [String: Any]) async -> (String, Bool) {
@@ -74,7 +78,7 @@ func httpRequestRefusesNonHttps(url: String) async throws {
     let m: [String: Any] = ["port": 8899, "keys": [["name": "GH", "placeholder": ph, "hosts": ["api.github.com"]]]]
     let url = dir.appendingPathComponent("manifest.json")
     try JSONSerialization.data(withJSONObject: m).write(to: url)
-    let s = MCPServer(manifestURL: url, fetch: { _ in .init(status: 401, headers: ["X-Hushporter-Notice": "api.github.com rejected GH (401)"], body: Data("{}".utf8)) },
+    let s = MCPServer(manifestURL: url, trustPort: { _ in true }, fetch: { _ in .init(status: 401, headers: ["X-Hushporter-Notice": "api.github.com rejected GH (401)"], body: Data("{}".utf8)) },
                       run: { _ in (0, "") })
     let (text, _) = await call(s, "http_request", ["key": "GH", "url": "https://api.github.com/user"])
     #expect(text.hasPrefix("hushporter: api.github.com rejected GH (401)\nHTTP 401"))
@@ -89,7 +93,7 @@ func httpRequestRefusesNonHttps(url: String) async throws {
     let url = dir.appendingPathComponent("manifest.json")
     try JSONSerialization.data(withJSONObject: m).write(to: url)
     // list_keys asks the gate for its Stand-in key objects; a gate without them answers 404 and the text is unchanged.
-    let s = MCPServer(manifestURL: url, fetch: { _ in .init(status: 404, headers: [:], body: Data()) }, run: { _ in fatalError() })
+    let s = MCPServer(manifestURL: url, trustPort: { _ in true }, fetch: { _ in .init(status: 404, headers: [:], body: Data()) }, run: { _ in fatalError() })
     let (text, err) = await call(s, "list_keys", [:])
     #expect(!err)
     #expect(text == "GH: hosts api.github.com; header Authorization; note: read-only, KeGolk repos; methods GET; 30 a minute; 500 per gate run; hours 09-18 local; expires 2026-12-31T00:00:00Z")
@@ -113,7 +117,7 @@ func httpRequestRefusesNonHttps(url: String) async throws {
          "params": [["name": "owner", "location": "path", "required": true], ["name": "repo", "location": "path", "required": true],
                     ["name": "n", "location": "path", "required": true], ["name": "state", "location": "query", "required": false]]]]]
     try JSONSerialization.data(withJSONObject: t).write(to: apis.appendingPathComponent("gh.json"))
-    let s2 = MCPServer(manifestURL: s.manifestURL, apisDir: apis, fetch: s.fetch, run: s.run)
+    let s2 = MCPServer(manifestURL: s.manifestURL, apisDir: apis, trustPort: { _ in true }, fetch: s.fetch, run: s.run)
     let list = await s2.handle(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
     let names = ((list?["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
     #expect(names.last == "gh_getIssue")

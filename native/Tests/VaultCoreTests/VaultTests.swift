@@ -54,6 +54,17 @@ func policy() -> Policy {
         ["https://api%2ecloudflare.com/"], ["ftp://api.cloudflare.com/"], ["https://evil.example"], [],
         ["--", ok, "evil.example"],
         ["-H", "x", "--url"],                                   // --url with no value
+        // CRIT-08: plaintext/schemeless URLs, TLS trust overrides, redirects, and unscrubbed output files ask.
+        ["api.cloudflare.com/client/v4/user"],
+        ["http://api.cloudflare.com/client/v4/user"],
+        ["-o", "/tmp/out.txt", ok],
+        ["--output", "/tmp/out.txt", ok],
+        ["-D", "/tmp/hdr.txt", ok],
+        ["-w", "%{http_code}", ok],
+        ["-L", ok],
+        ["--location", ok],
+        ["--cacert", "/tmp/ca.pem", ok],
+        ["--capath", "/tmp/ca", ok],
     ]
     for a in ask { #expect(p.decide(key: "CF", program: "/usr/bin/curl", args: a) == .ask, "\(a)") }
 }
@@ -65,11 +76,10 @@ func policy() -> Policy {
     let ok: [[String]] = [
         ["-sS", "-X", "POST", "-H", "Content-Type: application/json", "-d", "{\"a\":1}", "https://api.cloudflare.com/client/v4/x"],
         ["-sSH", "@-", "HTTPS://API.Cloudflare.com./client/v4/user"],   // capitals and a trailing dot are the same host
-        ["api.cloudflare.com/client/v4/user"], ["--url", "https://api.cloudflare.com/x"],
-        ["-o", "https://evil.example", "https://api.cloudflare.com/x"], // a value, not a URL: the output file name
+        ["--url", "https://api.cloudflare.com/x"],
         ["-Hx-evil: https://evil.example", "https://api.cloudflare.com/x"],
-        ["--data-binary", "@body.json", "--json", "{}", "-w", "%{http_code}", "https://api.cloudflare.com/x"],
-        ["--no-insecure", "-L", "https://api.cloudflare.com/x"], ["--", "https://api.cloudflare.com/x"],
+        ["--data-binary", "@body.json", "--json", "{}", "https://api.cloudflare.com/x"],
+        ["--no-insecure", "https://api.cloudflare.com/x"], ["--", "https://api.cloudflare.com/x"],
     ]
     for a in ok { #expect(p.decide(key: "CF", program: "/usr/bin/curl", args: a) == .allow, "\(a)") }
 }

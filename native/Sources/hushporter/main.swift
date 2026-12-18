@@ -4,7 +4,7 @@ import VaultCore
 // hushporter: one binary, several roles. As SUDO_ASKPASS / SSH_ASKPASS it is called with the prompt as its
 // only argument, so any first argument that is not a known command means "askpass". No command prints a value.
 
-let appVersion = "1.0.0"
+let appVersion = "1.0.1"
 
 @MainActor
 func askpass(prompt: String) -> Never {
@@ -537,6 +537,11 @@ func status(json: Bool) -> Never {
 Loc.loadSettingOnFirstUse { Store.policy().settings.language }
 let argv = CommandLine.arguments
 let rest = Array(argv.dropFirst(min(2, argv.count)))
+// RT-13: disable core dumps immediately at startup so vault secrets never land in /cores/.
+do {
+    var zero = rlimit(rlim_cur: 0, rlim_max: 0)
+    _ = setrlimit(RLIMIT_CORE, &zero)
+}
 // Only the installed build moves 0.2's state folder: a development build must not take it from a running 0.2.
 if Proc.realPath(getpid()) == Handover.installed { Audit.moveLegacy() }
 AuditChain.install()
@@ -561,7 +566,7 @@ MainActor.assumeIsolated {
     // M19: help before anything runs: `COMMAND --help` must never reach COMMAND (backup took it for a file name).
     if ["help", "--help", "-h"].contains(first) { help(rest.first) }
     // Only before `--`: `run KEY -- gh --help` is gh's help, not run's.
-    if Help.isCommandWord(first), rest.prefix { $0 != "--" }.contains(where: { $0 == "--help" || $0 == "-h" }), Help.text(for: first) != nil { help(first) }
+    if Help.isCommandWord(first), rest.prefix(while: { $0 != "--" }).contains(where: { $0 == "--help" || $0 == "-h" }), Help.text(for: first) != nil { help(first) }
     switch first {
     case "--version": print("hushporter \(appVersion)"); exit(0)
     case let o where o.hasPrefix("chrome-extension://"): BrowserCommand.host(origin: o)   // Chrome starts the native host

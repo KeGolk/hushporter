@@ -1,6 +1,8 @@
 import Darwin
 import Foundation
 import Network
+import Security
+import VaultCore
 
 /// N12: one Postgres server behind a placeholder password. Loopback only; one thread per client connection.
 public final class PGGate: @unchecked Sendable {
@@ -28,10 +30,67 @@ public final class PGGate: @unchecked Sendable {
     public let grant: Grant
     public let placeholder: String
     let audit: Audit
+    /// MD5 and cleartext password logins go only over TLS checked against the system's trust anchors
+    /// (`tls: require`): the server proved who it is before it sees anything derived from the password. Without TLS
+    /// only SCRAM-SHA-256, which proves the server too. (1.0.1; 1.0.0 sent either over a plain connection.)
+    var allowWeakAuth: Bool { grant.tls == "require" }
+    /// Vault-lock check: when returning true, new logins are refused and active sessions can be terminated via `closeAllActive()`.
+    public var isLocked: (@Sendable () -> Bool)?
+    private let activeLock = NSLock()
+    private var activeSessions: [ObjectIdentifier: (Conn, Conn)] = [:]
+    /// RT-09: how the server's name is resolved (once per connection) and where a checked address is dialed. Test seams.
+    var resolve: Pinned.Resolver = AddressGuard.resolve
+    var dial: Pinned.Dialer = Pinned.literal
+    /// The scrubber's view of the key: its value and every encoded form (base64, hex, URL, JSON and the composed ones).
+    let needles: ScrubNeedles
+    private let lockedState = NSLock()
+    private var lockedNow = false
     #if DEBUG
     /// The leak check's self-signed server: trust it without a chain. Compiled out of release.
     public var insecureTLS = false
     #endif
+
+    /// Immediately drops every active relayed Postgres session (e.g. when the vault locks). Each side is shut down, which
+    /// ends the relay's blocked reads; the session's own thread closes the descriptors.
+    public func closeAllActive() {
+        let pairs = activeLock.withLock {
+            let values = Array(activeSessions.values)
+            activeSessions.removeAll()
+            return values
+        }
+        for (a, b) in pairs { a.abort(); b.abort() }
+    }
+
+    /// RT-05: the vault's lock state from the broker, on the pipe `--lock-fd` names (the same channel `serve` reads):
+    /// "U" unlocks, any other line locks. Locking drops every live session and refuses new ones; the pipe's end, a
+    /// read error included, locks for good and calls `onEnd` (the broker is gone, so nothing can unlock this gate).
+    public func followLock(fd: Int32, onEnd: @escaping @Sendable () -> Void) {
+        isLocked = { [weak self] in self.map { g in g.lockedState.withLock { g.lockedNow } } ?? true }
+        Thread.detachNewThread { [self] in
+            let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            var pending = Data()
+            while true {
+                let d = h.availableData
+                if d.isEmpty { break }
+                pending.append(d)
+                while let nl = pending.firstIndex(of: 0x0A) {
+                    let line = String(decoding: pending[pending.startIndex..<nl], as: UTF8.self)
+                    pending.removeSubrange(pending.startIndex...nl)
+                    setLocked(line != "U")
+                }
+            }
+            setLocked(true)
+            onEnd()
+        }
+    }
+
+    func setLocked(_ locked: Bool) {
+        let changed = lockedState.withLock { () -> Bool in defer { lockedNow = locked }; return lockedNow != locked }
+        if locked { closeAllActive() }
+        if changed {
+            audit.write("CONNECT", grant.host, "/postgres", grant.name, locked ? 423 : 200, locked ? "vault locked: sessions closed" : "vault unlocked")
+        }
+    }
 
     public init(grant: Grant, audit: Audit) throws {
         guard grant.value.count >= 8 else { throw GateError.shortValue(grant.name) }
@@ -42,6 +101,7 @@ public final class PGGate: @unchecked Sendable {
         }
         self.grant = grant; self.audit = audit
         placeholder = Gate.makePlaceholder(grant.name)
+        needles = ScrubNeedles(secrets: [(grant.name, grant.value)])
     }
 
     /// Listens on 127.0.0.1:port (0 picks one) and returns the port.
@@ -66,8 +126,14 @@ public final class PGGate: @unchecked Sendable {
     // MARK: one client
 
     func serve(_ c: Int32) {
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         defer { close(c) }
         let client = FDConn(fd: c)
+        if isLocked?() == true {
+            _ = client.write(PG.error("28000", "hushporter: vault is locked"))
+            return
+        }
         // Startup: answer SSL and GSS requests with "no" (loopback), then read the real startup packet.
         var params: [(String, String)] = []
         while true {
@@ -107,43 +173,89 @@ public final class PGGate: @unchecked Sendable {
         if let db = grant.database ?? params.first(where: { $0.0 == "database" })?.1 { sent.insert(("database", db), at: 1) }
         guard up.write(PG.startup(sent)), login(up, client, user: user, password: password) else { return }
         audit.write("CONNECT", grant.host, "/postgres", grant.name, 200, dropRole == nil ? "logged in as \(user)" : "logged in as temporary role \(user) (member of \(grant.tempRole!))")
-        relay(client, up)
+        relayTracked(client, up, also: dropRole == nil ? [] : [password])
+    }
+
+    /// The relay, listed while it runs so a vault lock can end it. A lock that came while the login ran ends it at once.
+    func relayTracked(_ client: Conn, _ up: Conn, also: [String] = []) {
+        let key = ObjectIdentifier(client)
+        activeLock.withLock { activeSessions[key] = (client, up) }
+        defer { _ = activeLock.withLock { activeSessions.removeValue(forKey: key) } }
+        if isLocked?() == true {
+            _ = client.write(PG.error("28000", "hushporter: vault is locked"))
+            return
+        }
+        relay(client, up, also: also)
     }
 
     /// Answers the server's authentication with the real password; true once the server says AuthenticationOk,
     /// which is passed on to the client along with everything after it.
     func login(_ up: Conn, _ client: Conn?, user: String, password: String) -> Bool {
         var scram = PG.Scram()
+        var sawScramStart = false
+        var sawScramFinal = false
+        var sentPassword = false
         while let (t, body) = readMessage(up) {
             let b = [UInt8](body)
-            if t == UInt8(ascii: "E") { _ = client?.write(frame(t, body)); return false }
+            if t == UInt8(ascii: "E") {
+                // The server's own error goes to the client, unless it repeats the value in some form.
+                _ = client?.write(leaks(body, also: [password]) ? PG.error("28000", "hushporter: the server's login error was withheld") : frame(t, body))
+                return false
+            }
             guard t == UInt8(ascii: "R"), b.count >= 4 else { _ = client?.write(PG.error("08P01", "hushporter: unexpected message during login")); return false }
             switch PG.read32(b, 0) {
             case 0:
+                if sawScramStart && !sawScramFinal {
+                    audit.write("CONNECT", grant.host, "/postgres", grant.name, 403, "server skipped SCRAM SASLFinal proof")
+                    _ = client?.write(PG.error("28000", "hushporter: server skipped SCRAM final verification; refused"))
+                    return false
+                }
+                // RT-05: AuthenticationOk counts only after SCRAM proved the server, or a password exchange the grant
+                // allows. A server that asks for no authentication at all ("trust") proved nothing: it may not be the
+                // server the key is for.
+                guard sawScramFinal || sentPassword else {
+                    audit.write("CONNECT", grant.host, "/postgres", grant.name, 403, "upstream asked for no authentication")
+                    _ = client?.write(PG.error("28000", "hushporter: upstream asked for no authentication; refused"))
+                    return false
+                }
                 guard let client else { return true }   // the gate's own admin login: the caller reads on
                 return client.write(frame(t, body))
             case 3:
-                guard grant.tls == "require" || grant.tls == "disable" else { return false }
+                // Never send cleartext passwords without TLS and explicit weak-auth opt-in.
+                guard allowWeakAuth else {
+                    audit.write("CONNECT", grant.host, "/postgres", grant.name, 403, "cleartext password auth refused")
+                    _ = client?.write(PG.error("28000", "hushporter: a cleartext password goes only over TLS (tls require); use it, or SCRAM-SHA-256"))
+                    return false
+                }
                 guard up.write(PG.message("p", Array(password.utf8) + [0])) else { return false }
+                sentPassword = true
             case 5 where b.count >= 8:
+                guard allowWeakAuth else {
+                    audit.write("CONNECT", grant.host, "/postgres", grant.name, 403, "MD5 auth refused")
+                    _ = client?.write(PG.error("28000", "hushporter: MD5 goes only over TLS (tls require); use it, or SCRAM-SHA-256"))
+                    return false
+                }
                 guard up.write(PG.message("p", Array(PG.md5Password(password, user: user, salt: Array(b[4..<8])).utf8) + [0])) else { return false }
+                sentPassword = true
             case 10:
                 let mechs = b[4...].split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
                 guard mechs.contains("SCRAM-SHA-256") else { _ = client?.write(PG.error("28000", "hushporter: the server offers no SCRAM-SHA-256")); return false }
+                sawScramStart = true
                 guard up.write(PG.message("p", scram.first())) else { return false }
             case 11:
-                guard let f = scram.final(serverFirst: String(decoding: b[4...], as: UTF8.self), password: password) else {
+                guard sawScramStart, let f = scram.final(serverFirst: String(decoding: b[4...], as: UTF8.self), password: password) else {
                     audit.write("CONNECT", grant.host, "/postgres", grant.name, 403, "server SCRAM answer not acceptable")
                     _ = client?.write(PG.error("28000", "hushporter: the server's SCRAM answer is not acceptable; refused"))
                     return false
                 }
                 guard up.write(PG.message("p", f)) else { return false }
             case 12:
-                guard scram.verify(serverFinal: String(decoding: b[4...], as: UTF8.self)) else {
+                guard sawScramStart, scram.verify(serverFinal: String(decoding: b[4...], as: UTF8.self)) else {
                     audit.write("CONNECT", grant.host, "/postgres", grant.name, 403, "server failed to prove it knows the password")
                     _ = client?.write(PG.error("28000", "hushporter: the server could not prove it knows the password; refused"))
                     return false
                 }
+                sawScramFinal = true
             default:
                 _ = client?.write(PG.error("28000", "hushporter: unsupported authentication method"))
                 return false
@@ -180,21 +292,140 @@ public final class PGGate: @unchecked Sendable {
         return adminQuery(sql, database: database) ? (name, pw) : nil
     }
 
-    func relay(_ a: Conn, _ b: Conn) {
+    /// RT-05: the relay reads whole messages both ways. Client to server: Query and Parse whose SQL runs a program or
+    /// reads or writes server files are refused, and so is a fast-path FunctionCall. Server to client: an ErrorResponse,
+    /// NoticeResponse, ParameterStatus, DataRow, CopyData or NotificationResponse that holds the key's value in any
+    /// encoded form the scrubber knows ends the session. Either refusal closes both sides.
+    func relay(_ client: Conn, _ up: Conn, also: [String] = []) {
         let done = DispatchSemaphore(value: 0)
-        Thread.detachNewThread { while let d = a.readSome(), b.write(d) {}; b.shutdown(); done.signal() }
-        while let d = b.readSome(), a.write(d) {}
-        a.shutdown()
+        let ended = NSLock()
+        nonisolated(unsafe) var cut = false
+        let stop = { (message: Data) in
+            let first = ended.withLock { () -> Bool in defer { cut = true }; return !cut }
+            if first { _ = client.write(message) }
+            client.abort(); up.abort()
+        }
+        Thread.detachNewThread { [self] in
+            while let (t, body) = readMessage(client, limit: 1 << 30) {
+                if t == UInt8(ascii: "F") {
+                    audit.write("QUERY", grant.host, "/postgres", grant.name, 403, "fast-path function call refused")
+                    stop(PG.error("42501", "hushporter: fast-path function calls are refused through the gate")); break
+                }
+                if t == UInt8(ascii: "Q") || t == UInt8(ascii: "P"), let why = PGGate.forbiddenSQL(PGGate.sqlText(t, [UInt8](body))) {
+                    audit.write("QUERY", grant.host, "/postgres", grant.name, 403, why)
+                    stop(PG.error("42501", "hushporter: refused: \(why)")); break
+                }
+                guard up.write(frame(t, body)) else { break }
+            }
+            up.shutdown(); done.signal()
+        }
+        let watched: Set<UInt8> = Set("ENSDdA".utf8)
+        while let (t, body) = readMessage(up, limit: 1 << 30) {
+            if watched.contains(t), leaks(body, also: also) {
+                audit.write("QUERY", grant.host, "/postgres", grant.name, 502, "the server sent the key's value; session closed")
+                stop(PG.error("XX000", "hushporter: the server sent the key's value back; the session is closed")); break
+            }
+            guard client.write(frame(t, body)) else { break }
+        }
+        client.shutdown()
         done.wait()
+    }
+
+    /// True when `body` holds the key's value (or a session password in `also`) in any form the scrubber knows.
+    func leaks(_ body: Data, also: [String] = []) -> Bool {
+        let n = also.isEmpty ? needles : ScrubNeedles(secrets: [(grant.name, grant.value)] + also.map { (grant.name, $0) })
+        let s = Scrubber(needles: n, shapes: true, standIn: true)
+        _ = s.feed(body); _ = s.finish()
+        return s.markedValue
+    }
+
+    /// The SQL text of a Query ("Q": text) or Parse ("P": statement name, then text).
+    static func sqlText(_ t: UInt8, _ b: [UInt8]) -> String {
+        var parts = b.split(separator: 0, maxSplits: 2, omittingEmptySubsequences: false)
+        if t == UInt8(ascii: "P"), !parts.isEmpty { parts.removeFirst() }
+        return parts.first.map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    /// RT-05: SQL that reaches past the database into the server machine: `COPY ... TO|FROM PROGRAM`, and the file
+    /// functions pg_read_file, pg_read_binary_file, lo_import and lo_export. Narrow on purpose: the agent has the
+    /// database by design. Comments are taken out under both string rules (standard_conforming_strings on and off),
+    /// quoted identifiers are read as plain names, and dollar-quoted bodies are read as SQL too; unicode-escaped
+    /// identifiers (U&"...") are refused, since they can spell any name.
+    public static func forbiddenSQL(_ sql: String) -> String? {
+        if sql.lowercased().range(of: #"u&""#, options: .literal) != nil { return "unicode-escaped identifiers (U&\"...\") are refused" }
+        for v in [sqlView(Array(sql.unicodeScalars), backslash: false), sqlView(Array(sql.unicodeScalars), backslash: true)] {
+            let t = v.lowercased()
+            if t.range(of: #"\bcopy\b[\s\S]*\b(to|from)\s+program\b"#, options: .regularExpression) != nil {
+                return "COPY ... PROGRAM runs a command on the database server"
+            }
+            for f in ["pg_read_file", "pg_read_binary_file", "lo_import", "lo_export"]
+            where t.range(of: "\\b\(f)\\s*\\(", options: .regularExpression) != nil {
+                return "\(f) reads or writes files on the database server"
+            }
+        }
+        return nil
+    }
+
+    /// The SQL with comments replaced by a space (nested block comments too) and identifier quotes dropped; string and
+    /// dollar-quoted contents kept (a dollar-quoted body also read as SQL). `backslash`: a backslash escapes inside
+    /// every single-quoted string (standard_conforming_strings off), not only E'...'.
+    static func sqlView(_ c: [Unicode.Scalar], backslash: Bool) -> String {
+        var out = String.UnicodeScalarView(), i = 0
+        let n = c.count
+        func at(_ k: Int) -> Unicode.Scalar? { k >= 0 && k < n ? c[k] : nil }
+        func ident(_ s: Unicode.Scalar?) -> Bool { s.map { CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "$" } ?? false }
+        while i < n {
+            let ch = c[i]
+            if ch == "-" && at(i + 1) == "-" {
+                while i < n && c[i] != "\n" { i += 1 }
+                out.append(" ")
+            } else if ch == "/" && at(i + 1) == "*" {
+                var depth = 1; i += 2
+                while i < n && depth > 0 {
+                    if c[i] == "/" && at(i + 1) == "*" { depth += 1; i += 2 } else if c[i] == "*" && at(i + 1) == "/" { depth -= 1; i += 2 } else { i += 1 }
+                }
+                out.append(" ")
+            } else if ch == "'" {
+                let escapes = backslash || ((at(i - 1) == "e" || at(i - 1) == "E") && !ident(i >= 2 ? c[i - 2] : nil))
+                i += 1
+                while i < n {
+                    if escapes && c[i] == "\\" { out.append(c[i]); if let x = at(i + 1) { out.append(x) }; i += 2; continue }
+                    if c[i] == "'" { if at(i + 1) == "'" { out.append("'"); i += 2; continue }; i += 1; break }
+                    out.append(c[i]); i += 1
+                }
+                out.append(" ")
+            } else if ch == "\"" {
+                i += 1
+                while i < n {
+                    if c[i] == "\"" { if at(i + 1) == "\"" { out.append("\""); i += 2; continue }; i += 1; break }
+                    out.append(c[i]); i += 1
+                }
+            } else if ch == "$", !ident(i > 0 ? c[i - 1] : nil), let tagEnd = (i + 1..<n).first(where: { c[$0] == "$" || !(CharacterSet.alphanumerics.contains(c[$0]) || c[$0] == "_") }),
+                      c[tagEnd] == "$", tagEnd == i + 1 || !CharacterSet.decimalDigits.contains(c[i + 1]) {
+                let tag = Array(c[i...tagEnd])
+                var j = tagEnd + 1, close = n
+                while j + tag.count <= n { if Array(c[j..<j + tag.count]) == tag { close = j; break }; j += 1 }
+                let body = Array(c[(tagEnd + 1)..<close])
+                out.append(" ")
+                out.append(contentsOf: String.UnicodeScalarView(body))
+                out.append(" ")
+                out.append(contentsOf: sqlView(body, backslash: backslash).unicodeScalars)
+                out.append(" ")
+                i = min(n, close + tag.count)
+            } else {
+                out.append(ch); i += 1
+            }
+        }
+        return String(out)
     }
 
     func frame(_ t: UInt8, _ body: Data) -> Data { Data([t] + PG.u32(UInt32(body.count + 4))) + body }
 
-    func readMessage(_ c: Conn) -> (UInt8, Data)? {
+    func readMessage(_ c: Conn, limit: Int = 1 << 24) -> (UInt8, Data)? {
         guard let h = c.read(5) else { return nil }
         let b = [UInt8](h)
         let n = Int(PG.read32(b, 1))
-        guard n >= 4, n < 1 << 24 else { return nil }
+        guard n >= 4, n < limit else { return nil }
         guard let body = n == 4 ? Data() : c.read(n - 4) else { return nil }
         return (b[0], body)
     }
@@ -206,22 +437,23 @@ public final class PGGate: @unchecked Sendable {
     }
 
     func connectUpstream() -> Conn? {
-        let params: NWParameters
-        if grant.tls == "require" {
-            // Direct TLS (Postgres 17+, sslnegotiation=direct): ALPN "postgresql", the server name checked.
-            let tls = NWProtocolTLS.Options()
-            sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, "postgresql")
-            sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, grant.host)
-            #if DEBUG
-            if insecureTLS { sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, done in done(true) }, .global()) }
-            #endif
-            params = NWParameters(tls: tls)
-        } else {
-            params = .tcp
+        var checkAddr = true
+        var skipTrust = false
+        #if DEBUG
+        if insecureTLS { checkAddr = false; skipTrust = true }
+        #endif
+        // RT-09: one resolution; any private answer for a public name is refused; the connection goes to a checked
+        // literal address and the name is not resolved again. TLS still names the host (SNI and the certificate).
+        let host = HostName.normalize(grant.host) ?? grant.host
+        let plan = Pinned.plan(host: host, check: checkAddr, resolve: resolve)
+        if let why = plan.refusal {
+            audit.write("CONNECT", grant.host, "/postgres", grant.name, 403, "address refused: \(why)")
+            return nil
         }
-        let c = NWConnection(host: .init(grant.host), port: .init(integerLiteral: UInt16(grant.port)), using: params)
-        let conn = NWConn(c)
-        return conn.start() ? conn : nil
+        // Direct TLS (Postgres 17+, sslnegotiation=direct): ALPN "postgresql", system anchors only (SystemTrust).
+        let tls = grant.tls == "require", name = grant.host
+        return Pinned.open(plan.addresses, port: UInt16(grant.port), check: checkAddr && !AddressGuard.isPrivateName(host),
+                           parameters: { tls ? Pinned.tls(host: name, alpn: "postgresql", skipTrust: skipTrust) : Pinned.tcp() }, dial: dial, timeout: 15)
     }
 }
 
@@ -232,6 +464,12 @@ protocol Conn: AnyObject {
     func write(_ d: Data) -> Bool
     func shutdown()
     func close()
+    /// Ends both directions now, waking any blocked read, without giving up the descriptor (its owner closes it).
+    func abort()
+}
+
+extension Conn {
+    func abort() { close() }
 }
 
 final class FDConn: Conn {
@@ -261,15 +499,28 @@ final class FDConn: Conn {
     }
     func shutdown() { Darwin.shutdown(fd, SHUT_WR) }
     func close() { Darwin.close(fd) }
+    func abort() { Darwin.shutdown(fd, SHUT_RDWR) }
 }
 
 final class NWConn: Conn, @unchecked Sendable {
     let c: NWConnection
     var buffer = Data()
     let q = DispatchQueue(label: "pg-upstream")
+    /// How long a read may wait with nothing arriving (nil: no limit). A read that times out cancels the connection.
+    var timeout: TimeInterval?
+    private(set) var timedOut = false
     init(_ c: NWConnection) { self.c = c }
 
-    func start() -> Bool {
+    private func wait(_ s: DispatchSemaphore) -> Bool {
+        guard let t = timeout else { s.wait(); return true }
+        if s.wait(timeout: .now() + t) == .success { return true }
+        timedOut = true
+        c.cancel()
+        _ = s.wait(timeout: .now() + 2)   // the cancelled receive completes; its result is ignored
+        return false
+    }
+
+    func start(timeout: TimeInterval = 15) -> Bool {
         let s = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var ok = false
         c.stateUpdateHandler = { st in
@@ -281,7 +532,7 @@ final class NWConn: Conn, @unchecked Sendable {
             }
         }
         c.start(queue: q)
-        _ = s.wait(timeout: .now() + 15)
+        _ = s.wait(timeout: .now() + timeout)
         if !ok { c.cancel() }
         return ok
     }
@@ -294,7 +545,7 @@ final class NWConn: Conn, @unchecked Sendable {
             if let d, !d.isEmpty { got = d } else if done || err != nil { got = nil }
             s.signal()
         }
-        s.wait()
+        guard wait(s) else { return nil }
         return got
     }
 
@@ -303,7 +554,7 @@ final class NWConn: Conn, @unchecked Sendable {
             let s = DispatchSemaphore(value: 0)
             nonisolated(unsafe) var got: Data?
             c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { d, _, _, _ in got = d; s.signal() }
-            s.wait()
+            guard wait(s) else { return nil }
             guard let d = got, !d.isEmpty else { return nil }
             buffer.append(d)
         }
@@ -321,4 +572,5 @@ final class NWConn: Conn, @unchecked Sendable {
 
     func shutdown() { c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in }) }
     func close() { c.cancel() }
+    func abort() { c.cancel() }
 }

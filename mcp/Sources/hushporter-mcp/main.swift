@@ -18,11 +18,23 @@ if getppid() != parentAtStart { exit(0) }
 let home = FileManager.default.homeDirectoryForCurrentUser
 var manifest = ProcessInfo.processInfo.environment["HUSHPORTER_GATE_STATE"].map { URL(fileURLWithPath: $0) }
     ?? home.appendingPathComponent(".local/state/hushporter/gate")
+// RT-12 (3): the port in the manifest must be served by the installed gate. Only the debug conformance harness skips it.
+var trustPort: @Sendable (Int) -> Bool = { GateListener.isInstalledGate(port: $0) }
 #if DEBUG
+// The leak and memory checks run a debug gate: HUSHPORTER_TEST_GATE_BIN names that binary's exact path, and the port
+// must still be served by it and nothing else. Debug builds only; a release build always wants the installed gate.
+if let bin = ProcessInfo.processInfo.environment["HUSHPORTER_TEST_GATE_BIN"] {
+    let want = URL(fileURLWithPath: bin).resolvingSymlinksInPath().path
+    trustPort = { port in
+        let pids = GateListener.listeners(port: port)
+        return !pids.isEmpty && pids.allSatisfy { GateListener.executablePath($0) == want }
+    }
+}
 // Stand-in conformance (protocol/conformance/mcp.mjs -- hushporter-mcp --config PATH), debug builds only: the HTTP
 // harness (egress standin-harness) is started with the same config and this server is pointed at it.
 if let i = CommandLine.arguments.firstIndex(of: "--config"), i + 1 < CommandLine.arguments.count {
     manifest = StandinAdapter.start(config: CommandLine.arguments[i + 1])
+    trustPort = { _ in true }
 }
 #else
 // A release build has no Stand-in harness: refuse the flag rather than ignore it.
@@ -59,6 +71,7 @@ let session = URLSession(configuration: cfg, delegate: NoRedirect(), delegateQue
 let server = MCPServer(
     manifestURL: manifest.appendingPathComponent("manifest.json"),
     apisDir: manifest.deletingLastPathComponent().appendingPathComponent("apis"),
+    trustPort: trustPort,
     fetch: { r in
         let (d, resp) = try await session.data(for: r)
         let h = resp as? HTTPURLResponse
@@ -66,16 +79,9 @@ let server = MCPServer(
     },
     run: { args in
         guard let broker else { throw ToolError("Hushporter is not installed") }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: broker)
-        p.arguments = args   // the broker subcommand comes first: run, or add (request_key)
-        let out = Pipe()
-        p.standardOutput = out; p.standardError = out
-        p.standardInput = FileHandle.nullDevice
-        try p.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+        // RT-12 (3): its own process group, awaited without blocking a cooperative thread; a cancelled call kills the group.
+        // The broker subcommand comes first: run, add (request_key) or api verify.
+        return try await ChildProcess.run(broker, args)
     })
 
 let lock = NSLock()

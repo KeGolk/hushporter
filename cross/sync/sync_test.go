@@ -11,7 +11,7 @@ import (
 )
 
 func TestSyncSealOpenPushPullAndRuleWideningSafety(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestSyncSealOpenPushPullAndRuleWideningSafety(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _, err := Open(pulled, pass)
+	st, _, err := Open(pulled, pass, []ed25519.PublicKey{pub})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,8 +64,8 @@ func TestSyncSealOpenPushPullAndRuleWideningSafety(t *testing.T) {
 	if len(res.PendingApprovals) != 1 {
 		t.Fatalf("expected widening rule approval pending, got %+v", res.PendingApprovals)
 	}
-	// Value updated safely while host list stayed narrowed until confirmed!
-	if res.Merged[0].Value != "tok_newer" || res.Merged[0].Mode != "ask" || len(res.Merged[0].Hosts) != 1 {
+	// Both secret value AND narrower rule stay untouched until the widening remote item is explicitly approved.
+	if res.Merged[0].Value != "tok_older" || res.Merged[0].Mode != "ask" || len(res.Merged[0].Hosts) != 1 {
 		t.Fatalf("unexpected merged rule safety: %+v", res.Merged[0])
 	}
 }

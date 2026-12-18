@@ -13,15 +13,26 @@ struct RevealField: View {
     let label: String
     /// The font the field draws in, for the label drawn over it.
     var font: NSFont = .monospacedSystemFont(ofSize: 13, weight: .regular)
+    /// RT-13 (2): how long the eye keeps typed text drawn in the clear, the same 30 s a shown value gets.
+    static let showFor: TimeInterval = 30
+    @State private var expired = false
+
+    private var clear: Bool { reveal && !expired }
 
     var body: some View {
         SecureField(placeholder, text: $text)
-            .foregroundStyle(reveal && !text.isEmpty ? Color.clear : Color.primary)
+            .foregroundStyle(clear && !text.isEmpty ? Color.clear : Color.primary)
             .overlay(alignment: .leading) {
-                if reveal { HiddenLabel(text: text, font: font).allowsHitTesting(false).accessibilityHidden(true) }
+                if clear { HiddenLabel(text: text, font: font).allowsHitTesting(false).accessibilityHidden(true) }
+            }
+            .task(id: reveal) {
+                expired = false
+                guard reveal else { return }
+                try? await Task.sleep(for: .seconds(Self.showFor))
+                if !Task.isCancelled { expired = true }
             }
             .accessibilityLabel(label)
-            .accessibilityHint(reveal ? "What you typed is shown on screen only" : "")
+            .accessibilityHint(clear ? "What you typed is shown on screen only" : "")
     }
 }
 
@@ -39,6 +50,8 @@ private struct HiddenLabel: NSViewRepresentable {
         f.cell?.setAccessibilityElement(false)
         return f
     }
+
+    static func dismantleNSView(_ f: NSTextField, coordinator: ()) { f.stringValue = "" }
 
     func updateNSView(_ f: NSTextField, context: Context) {
         f.stringValue = text

@@ -169,7 +169,22 @@ enum Broker {
         if let d = g.pgDatabase { line["database"] = d }
         if let t = g.pgTempRole { line["tempRole"] = t }
         guard let d = try? JSONSerialization.data(withJSONObject: line) else { fail("cannot build the grant") }
-        exit(Spawn.run(program: gatePath, args: args, argv0: gatePath, secrets: values, stdin: String(decoding: d, as: UTF8.self) + "\n"))
+        // RT-05: the vault's lock state reaches the Postgres gate the way it reaches `gate` (fd 3, "L" and "U"): a lock
+        // closes every live session and refuses new ones; this process ending closes the pipe and stops the gate.
+        var lockPipe: [Int32] = [0, 0]
+        guard pipe(&lockPipe) == 0 else { fail("cannot make the lock channel") }
+        let lockRead = lockPipe[0]
+        GateLockWatch.channel = lockPipe[1]
+        _ = fcntl(lockPipe[1], F_SETNOSIGPIPE, 1)
+        _ = fcntl(lockPipe[1], F_SETFD, FD_CLOEXEC)
+        let spawnArgs = args + ["--lock-fd", "3"], intake = String(decoding: d, as: UTF8.self) + "\n"
+        Thread.detachNewThread {
+            exit(Spawn.run(program: gatePath, args: spawnArgs, argv0: gatePath, secrets: values, stdin: intake,
+                           onOutput: { GateLockWatch.begin() }, extraFD: (child: 3, from: lockRead)))
+        }
+        // GateLockWatch's timers and notifications run on the main run loop; the port keeps it from returning.
+        RunLoop.main.add(Port(), forMode: .default)
+        while true { RunLoop.main.run() }
     }
 
     static func gate(_ raw: [String]) -> Never {
@@ -369,12 +384,32 @@ enum Spawn {
                     onStart: ((pid_t) -> Void)? = nil, extraFD: (child: Int32, from: Int32)? = nil) -> Int32 {
         // H4: -q must come first to keep curl from reading a .curlrc the caller wrote (a proxy, a config, -k).
         let name = (program as NSString).lastPathComponent
+        // RT-11 (3): a psql -f file is read once here, checked, and handed over on standard input, so a file swapped
+        // after the check is never what psql reads.
+        var args = args
+        var feed: [UInt8]? = nil
+        switch ListedProgram.pinnedInput(name, args) {
+        case .none: break
+        case .refused(let why):
+            FileHandle.standardError.write(Data("hushporter: refused: \(why)\n".utf8))
+            return 77
+        case .pinned(let pinnedArgs, let bytes):
+            guard stdin == nil else {
+                FileHandle.standardError.write(Data("hushporter: refused: psql -f cannot be pinned on this path\n".utf8))
+                return 77
+            }
+            args = pinnedArgs
+            feed = bytes
+        }
         let argv = [program] + (Program.isCurl(program) ? ["-q"] + args : ListedProgram.leadingArgs(name) + args)
         // The caller's environment is never passed whole; keys go in after. A listed
         // program (git, psql, ...) gets only the variables on its list: a denylist let GIT_EDITOR, GIT_EXTERNAL_DIFF
         // and BROWSER run a program with the key (2026-10-29).
         let caller = ProcessInfo.processInfo.environment
-        let dirs = [Program.foundIn(args0, path: caller["PATH"] ?? "/usr/bin:/bin"), (program as NSString).deletingLastPathComponent].compactMap { $0 }
+        // CRIT-08: never add caller's symlink directory to child PATH; only the real target binary's directory.
+        // A script's interpreter (`#!/usr/bin/env node`) is found from where the program really is, never from the
+        // caller's PATH (1.0.1: without this no npm-installed CLI started).
+        let dirs = [(program as NSString).deletingLastPathComponent] + SafeEnv.interpreterDirs(program: program)
         // X4 (SPEC 7.8): built for every program, not only the listed ones: a filter let EDITOR, PAGER and BROWSER
         // through to any other bound program. The log names only the steering variables among those left out.
         var (env, stripped) = SafeEnv.built(caller, name: name, dirs: dirs, allow: allow)
@@ -388,7 +423,7 @@ enum Spawn {
         for (k, v) in ListedProgram.env(name) { env[k] = v }
         if stdin == nil { for (k, v) in secrets { env[k] = v } }
         let out = Pipe(), err = Pipe()
-        let input: Pipe? = stdin != nil ? Pipe() : nil
+        let input: Pipe? = stdin != nil || feed != nil ? Pipe() : nil
 
         // posix_spawn, suspended. Only 0, 1 and 2 reach the child (as Foundation's Process does); signals at default.
         var fa: posix_spawn_file_actions_t?
@@ -472,13 +507,29 @@ enum Spawn {
                     }
                     if end, !held.isEmpty { to.write(lines(held)); held = Data() }
                 }
+                // RT-08: while the program is quiet, what can no longer start a value goes out every 250 ms. Feed and
+                // flush take one lock, so the output keeps its order.
+                let order = NSLock()
+                let idle = DispatchSource.makeTimerSource(queue: .global())
+                idle.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250))
+                idle.setEventHandler {
+                    order.lock(); defer { order.unlock() }
+                    let d = s.flushIdle()
+                    if !d.isEmpty { emit(d, end: false) }
+                }
+                idle.resume()
                 while true {
                     let chunk = h.availableData
                     if chunk.isEmpty { break }
+                    order.lock()
                     first?(); first = nil
                     emit(s.feed(chunk), end: false)
+                    order.unlock()
                 }
+                idle.cancel()
+                order.lock()
                 emit(s.finish(), end: true)
+                order.unlock()
                 // Stand-in 7.8 step 9: a stream the scrub stopped says so, once, on standard error.
                 if s.isCut { FileHandle.standardError.write(Data("[output withheld: a secret was still readable in it after scrubbing]\n".utf8)) }
                 group.leave()
@@ -488,10 +539,9 @@ enum Spawn {
         pump(err, scrubErr, .standardError)
         kill(pid, SIGCONT)
         onStart?(pid)
-        if let input, let stdin {
+        if let input, let bytes = feed ?? stdin.map({ Array($0.utf8) }) {
             let w = input.fileHandleForWriting.fileDescriptor
             _ = fcntl(w, F_SETNOSIGPIPE, 1)   // a program that exits without reading its stdin must not kill us
-            let bytes = Array(stdin.utf8)
             var off = 0
             while off < bytes.count {
                 let n = bytes[off...].withUnsafeBytes { Darwin.write(w, $0.baseAddress, $0.count) }
