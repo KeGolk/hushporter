@@ -181,7 +181,7 @@
           "hashes": [
             {
               "alg": "SHA-256",
-              "content": "a95ec0a5327780e4e1bd6516e425916edcfb7dd09328c0762e501b38a1f022fe"
+              "content": "1f3cac4064ed895f51cd503afa361189d4a49f500b4d6ef8dba1cf756197bc15"
             }
           ],
           "name": "hooks/register.tsx",
