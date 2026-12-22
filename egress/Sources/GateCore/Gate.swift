@@ -594,6 +594,12 @@ public final class Gate: @unchecked Sendable {
         return nil
     }
 
+    /// 1.0.3: a request that sent nothing upstream (its token mint failed) gives back the quota it was charged. The
+    /// receipt log still holds its forward line, so a gate that restores quotas from the log counts it after a restart.
+    func giveBack(_ name: String) {
+        lock.withLock { if (grants[name]?.quota ?? 0) > 0, let n = sent[name], n > 0 { sent[name] = n - 1 } }
+    }
+
     /// The decision for a request waiting for a person: never sent to anyone, the server asks the approver.
     public static let heldCode = "approval-held"
     static func held(_ name: String) -> Decision { .refuse(status: 0, reason: name, code: heldCode) }

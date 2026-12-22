@@ -539,6 +539,7 @@ public final class Server: @unchecked Sendable {
                             return reply(c, 503, "the receipt for the mint could not be written; nothing was sent", code: "audit-failed")
                         } catch {
                             audit.write(raw.method, normal, path, grant, 502, "mint failed")
+                            gate.giveBack(grant)
                             return reply(c, 502, "\(grant): could not mint a token", code: "upstream")
                         }
                     }
