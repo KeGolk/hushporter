@@ -31,6 +31,25 @@ paths = ['''^protocol/SPEC\.md$''']
 regexes = ['''sti1_[A-Z][A-Z0-9_]*_[A-Za-z0-9._-]+''']
 
 [[allowlists]]
+description = "Two Stand-in tests: a made-up receipt key of counting digits (checked 2026-12-22)"
+targetRules = ["generic-api-key"]
+paths = ['''^protocol/impl-go/swappoint/localnames_test\.go$''', '''^protocol/poc/test/gaps\.mjs$''']
+condition = "AND"
+regexes = ['''^(?:00112233445566778899aabbccddeeff){2}$''']
+
+[[allowlists]]
+description = "Masking test: a private key whose body is typed text, fakefakefake (checked 2026-12-22)"
+targetRules = ["private-key"]
+paths = ['''^native/Tests/VaultCoreTests/PrivateKeyEndTests\.swift$''']
+
+[[allowlists]]
+description = "Masking test: a made-up GitLab token shape, letters in order (checked 2026-12-22)"
+targetRules = ["gitlab-feature-flag-client-token"]
+paths = ['''^native/Tests/VaultCoreTests/HandleShapeTests\.swift$''']
+condition = "AND"
+regexes = ['''^glffct-AbCdEfGhIjKlMnOpQrSt$''']
+
+[[allowlists]]
 description = "Import fixtures: made-up logins and tokens (the ghp_ checksums are invalid)"
 targetRules = ["generic-api-key", "github-pat"]
 paths = ['''native/Tests/VaultCoreTests/Fixtures/Import/''']
