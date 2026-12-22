@@ -24,7 +24,7 @@ struct StructuredTests {
                 return .init(status: 200, headers: [:], body: try JSONSerialization.data(withJSONObject: ["stand_in": "1.0", "keys": keys]))
             }
             if path.hasSuffix("/refuse") {
-                let p: [String: Any] = ["type": "tag:ivanm.dev,2026:stand-in:refusal:out-of-scope", "title": "out of scope", "status": 403, "detail": "not in GH's paths"]
+                let p: [String: Any] = ["type": "tag:ivanm.dev,2026-03:stand-in:refusal:out-of-scope", "title": "out of scope", "status": 403, "detail": "not in GH's paths"]
                 return .init(status: 403, headers: ["Content-Type": "application/problem+json", "STI-Refusal": "out-of-scope"], body: try JSONSerialization.data(withJSONObject: p))
             }
             let auth = r.value(forHTTPHeaderField: "Authorization") ?? ""
@@ -61,7 +61,7 @@ struct StructuredTests {
     @Test func aGateRefusalIsAToolErrorWithItsProblemObject() async throws {
         let r = await tool(try server(), "http_request", ["key": "GH", "url": "https://api.github.com/refuse"])
         #expect(r.isError && r.text.hasPrefix("HTTP 403"))
-        #expect(r.structured?["type"] as? String == "tag:ivanm.dev,2026:stand-in:refusal:out-of-scope" && r.structured?["status"] as? Int == 403)
+        #expect(r.structured?["type"] as? String == "tag:ivanm.dev,2026-03:stand-in:refusal:out-of-scope" && r.structured?["status"] as? Int == 403)
     }
 
     @Test(arguments: [("https://api.github.com/x#f", "bad-host"), ("http://api.github.com/x", "bad-host"), ("https://u@api.github.com/", "bad-host"),
@@ -69,9 +69,9 @@ struct StructuredTests {
                       ("https://api.github.com:8443/x", "host-not-bound")])
     func aRefusalOfItsOwnHasAProblemObjectToo(url: String, code: String) async throws {
         let r = await tool(try server(), "http_request", ["key": "GH", "url": url])
-        #expect(r.isError && r.structured?["type"] as? String == "tag:ivanm.dev,2026:stand-in:refusal:\(code)", "\(url): \(r.structured ?? [:])")
+        #expect(r.isError && r.structured?["type"] as? String == "tag:ivanm.dev,2026-03:stand-in:refusal:\(code)", "\(url): \(r.structured ?? [:])")
         let unknown = await tool(try server(), "http_request", ["key": "NOPE", "url": "https://api.github.com/"])
-        #expect(unknown.isError && unknown.structured?["type"] as? String == "tag:ivanm.dev,2026:stand-in:refusal:unknown-key")
+        #expect(unknown.isError && unknown.structured?["type"] as? String == "tag:ivanm.dev,2026-03:stand-in:refusal:unknown-key")
     }
 
     /// The default port is the same origin, as a URL parser reads it: it goes to the gate without a port (L3).

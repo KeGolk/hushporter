@@ -244,7 +244,7 @@ public final class MCPServer: @unchecked Sendable {
     /// A tool's answer: the text every client gets, and Stand-in 7.3's structuredContent where there is one.
     struct Out { var text: String; var structured: [String: Any]?; var isError = false }
 
-    static let refusalPrefix = "tag:ivanm.dev,2026:stand-in:refusal:"
+    static let refusalPrefix = "tag:ivanm.dev,2026-03:stand-in:refusal:"
 
     func result(_ name: String, _ a: [String: Any]) async throws -> Out {
         switch name {

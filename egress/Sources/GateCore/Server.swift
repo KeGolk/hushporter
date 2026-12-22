@@ -264,7 +264,7 @@ public final class Server: @unchecked Sendable {
     /// WWW-Authenticate, a 429 Retry-After. `detail` is the gate's own reason, which never holds a value.
     func reply(_ c: NWConnection, _ status: Int, _ reason: String, code: String? = nil, retryAfter: Int? = nil, drain: Bool = false) {
         let code = code ?? Server.defaultCode(status)
-        let problem: [String: Any] = ["type": "tag:ivanm.dev,2026:stand-in:refusal:\(code)", "title": code.replacingOccurrences(of: "-", with: " "),
+        let problem: [String: Any] = ["type": "tag:ivanm.dev,2026-03:stand-in:refusal:\(code)", "title": code.replacingOccurrences(of: "-", with: " "),
                                       "status": status, "detail": reason]
         let body = ((try? JSONSerialization.data(withJSONObject: problem, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()) + Data("\n".utf8)
         var head = "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\nContent-Type: application/problem+json\r\nSTI-Refusal: \(code)\r\n"

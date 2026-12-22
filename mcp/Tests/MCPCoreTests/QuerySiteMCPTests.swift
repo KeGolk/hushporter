@@ -28,6 +28,6 @@ struct QuerySiteMCPTests {
         let s = try server { _ in Issue.record("it was sent") }
         let r = await s.handle(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "http_request", "arguments": ["key": "MAPS_KEY", "url": "https://maps.example.com/v1/geo?key=mine"]]])
         let res = r?["result"] as? [String: Any]
-        #expect(res?["isError"] as? Bool == true && (res?["structuredContent"] as? [String: Any])?["type"] as? String == "tag:ivanm.dev,2026:stand-in:refusal:site-shape")
+        #expect(res?["isError"] as? Bool == true && (res?["structuredContent"] as? [String: Any])?["type"] as? String == "tag:ivanm.dev,2026-03:stand-in:refusal:site-shape")
     }
 }
