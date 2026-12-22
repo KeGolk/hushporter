@@ -18,6 +18,19 @@ let anthropic = "sk-ant-api03-" + String(repeating: "c", count: 40)
     #expect(KeyShape.warning(name: "ANTHROPIC_API_KEY", value: anthropic) == nil)
     #expect(KeyShape.warning(name: "AWS_ACCESS_KEY_ID", value: "AKIA" + String(repeating: "E", count: 16)) == nil)
     #expect(KeyShape.warning(name: "STRIPE_SECRET_KEY", value: "sk_test_" + String(repeating: "f", count: 24)) == nil)
+    // GitHub's installation token since 2026-10 holds an app id and a JWT, with dots.
+    #expect(KeyShape.warning(name: "GITHUB_TOKEN", value: ghsNew) == nil)
+    // Cloudflare: the scannable forms and the older 40-character token.
+    #expect(KeyShape.warning(name: "CLOUDFLARE_API_TOKEN", value: "cfut_" + String(repeating: "g", count: 40) + "0a1b2c3d") == nil)
+    #expect(KeyShape.warning(name: "CLOUDFLARE_API_TOKEN", value: String(repeating: "h", count: 40)) == nil)
+}
+
+@Test func cloudflareNamesAreChecked() {
+    let w = KeyShape.warning(name: "CLOUDFLARE_API_TOKEN", value: String(repeating: "x", count: 20))
+    #expect(w?.contains("Cloudflare") == true)
+    // R2 and Access secrets under the same word are not API tokens, and 40 random characters are not named as one.
+    #expect(KeyShape.warning(name: "CLOUDFLARE_R2_SECRET_ACCESS_KEY", value: String(repeating: "f", count: 64)) == nil)
+    #expect(KeyShape.warning(name: "OPENAI_API_KEY", value: String(repeating: "q", count: 40))?.contains("Cloudflare") == false)
 }
 
 @Test func wrongShapeWarnsWithoutTheValue() {

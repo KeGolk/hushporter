@@ -10,11 +10,13 @@ public enum KeyShape {
         let name, hint: String    // name with its article: "a GitHub token"
         let fits: @Sendable (String) -> Bool  // the key name, upper-cased
         let pattern: String
+        /// Older forms accepted for a name that fits, but too loose to recognise a value by (a password can match).
+        var older: String? = nil
     }
 
     // ponytail: prefixes and lengths from each provider's docs. A format change gets a warning, never a refusal, so a
     // stale row costs one extra click.
-    static let github = #"^(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|[0-9a-f]{40})$"#
+    static let github = #"^(ghs_[A-Za-z0-9._-]{36,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|[0-9a-f]{40})$"#
     static let providers: [Provider] = [
         .init(name: "a GitHub token", hint: "they start with ghp_, github_pat_, gho_, ghu_, ghs_ or ghr_",
               fits: { $0.contains("GITHUB") || $0.hasPrefix("GH_") }, pattern: github),
@@ -30,6 +32,10 @@ public enum KeyShape {
               pattern: #"^(xox[abposr]|xapp)-[A-Za-z0-9-]{10,}$"#),
         .init(name: "a Hugging Face token", hint: "they start with hf_", fits: { $0.contains("HUGGINGFACE") || $0.hasPrefix("HF_") },
               pattern: #"^hf_[A-Za-z0-9]{30,}$"#),
+        .init(name: "a Cloudflare token", hint: "new ones start with cfut_, cfat_ or cfk_; older ones are 40 letters and digits",
+              // API tokens and keys only: R2 and Access secrets under the same word have other shapes.
+              fits: { ($0.contains("CLOUDFLARE") || $0.hasPrefix("CF_")) && ($0.contains("API_TOKEN") || $0.contains("API_KEY")) },
+              pattern: #"^cf(k|ut|at|oat|ast)_[A-Za-z0-9_-]{40,}$"#, older: #"^([A-Za-z0-9_-]{40}|[0-9a-f]{37,45})$"#),
         .init(name: "a Google API key", hint: "they start with AIza and are 39 characters",
               fits: { $0.contains("GEMINI") || $0.contains("GOOGLE_API_KEY") }, pattern: #"^AIza[0-9A-Za-z_-]{35}$"#),
     ]
@@ -45,7 +51,8 @@ public enum KeyShape {
             return "The value has spaces or line breaks in it. Keys almost never do: check what you copied."
         }
         let n = name.uppercased()
-        guard secretWords.contains(where: n.contains), let p = providers.first(where: { $0.fits(n) }), !matches(value, p) else { return nil }
+        guard secretWords.contains(where: n.contains), let p = providers.first(where: { $0.fits(n) }),
+              !matches(value, p), !(p.older.map { value.range(of: $0, options: .regularExpression) != nil } ?? false) else { return nil }
         var s = "This does not look like \(p.name): \(p.hint). It is \(value.count) characters."
         // The AWS secret shape (any 40 characters) is too loose to name as a guess.
         if let other = providers.first(where: { $0.name != p.name && !$0.name.contains("AWS secret") && matches(value, $0) }) {

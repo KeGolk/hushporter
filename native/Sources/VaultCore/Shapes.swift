@@ -10,7 +10,10 @@ public enum Shapes {
     // CLI marks it; the gate (Stand-in mode) withholds the body instead (Scrubber).
     static let table: [(name: String, pattern: String, anchors: [String])] = [
         ("private key", #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----.*?-----END [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----"#, ["-----BEGIN "]),
-        ("github token", #"gh[pousr]_[A-Za-z0-9]{36,252}|github_pat_[A-Za-z0-9_]{22,245}"#, ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]),
+        // ghs_ first: GitHub's installation tokens since 2026-10 are ghs_, the app id, then a JWT with dots, about 520
+        // characters (github.blog changelog 2026-04-24); the older 36-character form is one of them. The stream holds a
+        // whole run of token characters, so the longer limit needs no change there.
+        ("github token", #"ghs_[A-Za-z0-9._-]{36,2044}|gh[pousr]_[A-Za-z0-9]{36,252}|github_pat_[A-Za-z0-9_]{22,245}"#, ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]),
         ("gitlab token", #"glpat-[A-Za-z0-9_-]{20,250}"#, ["glpat-"]),
         ("slack token", #"xox[abeoprs]-[A-Za-z0-9-]{10,251}"#, ["xoxa-", "xoxb-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-"]),
         ("api key", #"sk-(?:proj|svcacct|admin|ant|None)-[A-Za-z0-9_-]{20,248}|sk-[A-Za-z0-9]{48}"#, ["sk-"]),
@@ -52,6 +55,10 @@ public enum Shapes {
         // Stand-in 7.5, 2026-12-02 (suite 976560d): Tailscale `tskey-api-`, `-auth-`, `-client-`, `-scim-`, `-webhook-`
         // and the older untyped `tskey-k`. An API token creates auth keys and returns them as `key`.
         ("tailscale key", #"tskey-[A-Za-z0-9_-]{20,245}"#, ["tskey-"]),
+        // 2026: Cloudflare's scannable tokens, a prefix, 40 characters and a checksum (developers.cloudflare.com, Token
+        // formats): cfk_ global key, cfut_ user token, cfat_ account token, cfoat_ Wrangler's OAuth token; cfast_ was seen
+        // too. The older forms have no prefix and stay with the vault scrubber.
+        ("cloudflare token", #"cf(?:k|ut|at|oat|ast)_[A-Za-z0-9_-]{40,250}"#, ["cfk_", "cfut_", "cfat_", "cfoat_", "cfast_"]),
         // Ours, beyond the list (SPEC 7.5 allows more): lookbehinds keep them off longer words.
         ("jwt", #"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}"#, ["eyJ"]),
         ("aws access key id", #"(?<![A-Z0-9])(AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])"#, ["AKIA", "ASIA"]),

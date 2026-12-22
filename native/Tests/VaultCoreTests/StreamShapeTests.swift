@@ -12,6 +12,7 @@ import Testing
         ("rk_test_", "a", 248), ("whsec_", "a", 250), ("ya29.", "a", 251), ("xapp-", "a", 251), ("glagent-", "a", 245),
         ("pypi-AgEIcHlwaS5vcmc", "a", 230), ("ATATT3", "a", 250), ("dp.audit.", "a", 240), ("sntrys_", "a", 245),
         ("sk.eyJ", "a", 250), ("hvs.", "a", 250), ("tskey-", "a", 245),
+        ("ghs_", "a", 2044), ("ghs_1_eyJ.", "b", 2034), ("cfut_", "a", 250), ("cfoat_", "a", 250),
     ]
 
     @Test(arguments: [1, 3, 255, 256, 4096]) func greatestLength(chunk: Int) {

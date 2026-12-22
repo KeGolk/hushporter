@@ -789,6 +789,96 @@
       "liveCheck": false
     },
     {
+      "kind": "cloudflare token",
+      "provider": "Cloudflare",
+      "name": "CLOUDFLARE_API_TOKEN",
+      "hosts": [
+        "api.cloudflare.com"
+      ],
+      "generator": {
+        "prefix": "cfut_",
+        "parts": [
+          [
+            "alnum",
+            40
+          ],
+          [
+            "hex",
+            8
+          ]
+        ]
+      },
+      "variants": [
+        {
+          "prefix": "cfat_",
+          "provider": "Cloudflare",
+          "name": "CLOUDFLARE_API_TOKEN",
+          "hosts": [
+            "api.cloudflare.com"
+          ],
+          "generator": {
+            "prefix": "cfat_",
+            "parts": [
+              [
+                "alnum",
+                40
+              ],
+              [
+                "hex",
+                8
+              ]
+            ]
+          },
+          "liveCheck": true
+        },
+        {
+          "prefix": "cfk_",
+          "provider": "Cloudflare",
+          "name": "CLOUDFLARE_API_KEY",
+          "hosts": [
+            "api.cloudflare.com"
+          ],
+          "generator": {
+            "prefix": "cfk_",
+            "parts": [
+              [
+                "alnum",
+                40
+              ],
+              [
+                "hex",
+                8
+              ]
+            ]
+          },
+          "liveCheck": true
+        },
+        {
+          "prefix": "cfoat_",
+          "provider": "Cloudflare (Wrangler)",
+          "name": "CLOUDFLARE_API_TOKEN",
+          "hosts": [
+            "api.cloudflare.com"
+          ],
+          "generator": {
+            "prefix": "cfoat_",
+            "parts": [
+              [
+                "alnum",
+                40
+              ],
+              [
+                "hex",
+                8
+              ]
+            ]
+          },
+          "liveCheck": true
+        }
+      ],
+      "liveCheck": true
+    },
+    {
       "kind": "jwt",
       "provider": "JWT",
       "name": "JWT",

@@ -18,7 +18,15 @@ let shaped: [(String, String)] = [
     ("AIza" + String(repeating: "h", count: 35), "google api key"),
     ("tskey-auth-" + String(repeating: "k", count: 12) + "CNTRL-" + String(repeating: "Q", count: 30), "tailscale key"),
     ("tskey-" + String(repeating: "x", count: 20), "tailscale key"),
+    // GitHub's installation tokens since 2026-10: ghs_, the app id, then a JWT, about 520 characters with dots.
+    (ghsNew, "github token"),
+    // Cloudflare's scannable tokens (2026): a prefix, 40 characters, a checksum; cfoat_ is Wrangler's OAuth token.
+    ("cfut_" + String(repeating: "U", count: 40) + "0a1b2c3d", "cloudflare token"),
+    ("cfat_" + String(repeating: "A", count: 40) + "0a1b2c3d", "cloudflare token"),
+    ("cfk_" + String(repeating: "K", count: 40) + "0a1b2c3d", "cloudflare token"),
+    ("cfoat_" + String(repeating: "O", count: 40) + "0a1b2c3d", "cloudflare token"),
 ]
+let ghsNew = "ghs_4812345_eyJ" + String(repeating: "h", count: 30) + ".eyJ" + String(repeating: "p", count: 400) + "." + String(repeating: "s", count: 43)
 
 func redacted(_ s: String) -> String { String(decoding: Shapes.redact(Data(s.utf8)), as: UTF8.self) }
 
@@ -39,7 +47,9 @@ func redacted(_ s: String) -> String { String(decoding: Shapes.redact(Data(s.utf
                  "ghp_short", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----", "eyJhbGciOiJIUzI1NiJ9",
                  "commit 3f2a9c1e7b0d4f5a6b7c8d9e0f1a2b3c4d5e6f7a", "desk-0123456789abcdefghij",
                  // Tailscale near misses: 19 characters after the prefix, a doc example, the bare prefix.
-                 "tskey-" + String(repeating: "x", count: 19), "tskey-auth-k1", "the tskey- prefix"]
+                 "tskey-" + String(repeating: "x", count: 19), "tskey-auth-k1", "the tskey- prefix",
+                 // Cloudflare near misses: 39 characters after the prefix, the bare prefix.
+                 "cfut_" + String(repeating: "x", count: 39), "the cfat_ prefix"]
     for t in texts { #expect(redacted(t) == t) }
 }
 
