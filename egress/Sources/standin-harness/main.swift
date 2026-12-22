@@ -222,6 +222,28 @@ final class Front: @unchecked Sendable {
             return why == nil ? answer(c, 200, Data("{}".utf8))
                 : answer(c, 400, (try? JSONSerialization.data(withJSONObject: ["error": why!])) ?? Data(), refusal: "bad-statement")
         }
+        if !relay, target.hasPrefix("/.well-known/") {
+            // The gate's own rules for its own paths (Stand-in 7.1 and 7.6), as Server applies them to the real gate.
+            let first = headLines.first.map(String.init) ?? ""
+            let method = first.split(separator: " ").first.map(String.init) ?? ""
+            let fields: [(String, String)] = headLines.dropFirst().compactMap { l in
+                guard let i = l.firstIndex(of: ":") else { return nil }
+                return (String(l[..<i]), String(l[l.index(after: i)...]).trimmingCharacters(in: .whitespaces))
+            }
+            if let why = Server.foreignAddress(method: method, target: target, headers: fields, port: inner.testAddressPort ?? 0) {
+                let b = Data(why.utf8)
+                let h = "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(b.count)\r\nConnection: close\r\n\r\n"
+                return c.send(content: Data(h.utf8) + b, completion: .contentProcessed { _ in c.cancel() })
+            }
+            let path = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? target
+            if path == "/.well-known/stand-in", method != "GET" {
+                let h = "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                return c.send(content: Data(h.utf8), completion: .contentProcessed { _ in c.cancel() })
+            }
+            if path != "/.well-known/stand-in" {
+                return answer(c, 404, Data(#"{"error":"the gate has no such path"}"#.utf8))
+            }
+        }
         if target.hasPrefix("/.well-known/stand-in") {
             // A relay's manifest goes only to a grant holder with a fresh proof, and names only the granted keys.
             guard relay, let remote = gate.remote else { return answer(c, 200, manifest()) }
@@ -284,6 +306,7 @@ let front: Front
 do { front = try Front() } catch { die("\(error)") }
 let port = await front.start()
 guard port > 0 else { die("cannot listen") }
+inner.testAddressPort = port
 print("listening http://127.0.0.1:\(port)")
 fflush(stdout)
 while true { try await Task.sleep(for: .seconds(3600)) }

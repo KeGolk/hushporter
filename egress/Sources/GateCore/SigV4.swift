@@ -106,12 +106,20 @@ public enum SigV4 {
         }
     }
 
+    /// Stand-in 1.0.3 (5.2): the services that sign the path as sent and always send the payload hash.
+    public static let s3Family: Set<String> = ["s3", "s3-outposts", "s3-object-lambda", "s3express"]
+
+    /// The canonical path: the S3 family signs it as sent; other services encode it once more.
+    static func canonicalURI(_ path: String, service: String) -> String {
+        s3Family.contains(service) ? path : uriEncode(path, slash: false)
+    }
+
     /// The Authorization for one request, as the reference signs it (protocol/poc/sigv4.mjs): `headers` as sent, `sign`
     /// the lowercase names to sign (`host` always). S3 signs the path as it is; other services encode it once more.
     public static func standIn(method: String, host: String, target: String, headers: [(String, String)], body: Data, accessKeyId: String,
                                secret: String, region: String, service: String, amzDate: String, sign: [String]) -> String {
         let parts = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-        let uri = service == "s3" ? parts[0] : uriEncode(parts[0], slash: false)
+        let uri = canonicalURI(parts[0], service: service)
         let q = (parts.count > 1 ? parts[1] : "").split(separator: "&").map { p -> (String, String) in
             let kv = p.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
             return (kv[0], kv.count > 1 ? kv[1] : "")

@@ -435,7 +435,8 @@ public final class Gate: @unchecked Sendable {
             return .refuse(status: 403, reason: "the target is not exact (a dot segment, a fragment or an empty query)", code: "path-not-plain")
         }
         guard grants.values.contains(where: { $0.hosts.contains(host) }) else {
-            return .refuse(status: 403, reason: "host \(host) is not bound to any key", code: "host-not-bound")
+            // C51: the host is not repeated; the agent typed it, and may have typed a value there.
+            return .refuse(status: 403, reason: "no key is bound to this host", code: "host-not-bound")
         }
         // The placeholder may appear in exactly one place: the bound header of its grant.
         // Never swapped there, so seeing one means something is steering the request: refuse.
@@ -484,7 +485,12 @@ public final class Gate: @unchecked Sendable {
             // A reflecting upstream answering a Range hands the value back a few bytes at a time, under every form.
             if ["range", "if-range"].contains(k.lowercased()) { continue }
             // Stand-in's own headers (STI-Grant, STI-Agent-Says, ...) are for the swap point, never the upstream.
-            if k.lowercased().hasPrefix("sti-") || (links != nil && k.lowercased() == "dpop") { continue }
+            // C56: they are read for handles first; a handle is never at home there.
+            if k.lowercased().hasPrefix("sti-") {
+                if !Encoded.handles(v).isEmpty { return .refuse(status: 403, reason: "a handle in an STI-* header", code: "handle-outside-site") }
+                continue
+            }
+            if links != nil && k.lowercased() == "dpop" { continue }
             let hits = Encoded.handles(v)
             // Proxy-Authorization is for the hop to the swap point: searched like any header, never sent on.
             if k.lowercased() == "proxy-authorization" {
@@ -982,7 +988,7 @@ public final class Gate: @unchecked Sendable {
         let drop: Set = ["authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token", "range", "if-range", "proxy-authorization"]
         var out: [String: String] = [:]
         for (k, v) in r.headers where !drop.contains(k.lowercased()) && !k.lowercased().hasPrefix("sti-") && !(links != nil && k.lowercased() == "dpop") { out[k] = v }
-        if service == "s3" || !lower("x-amz-content-sha256").isEmpty { out["X-Amz-Content-SHA256"] = SigV4.sha256(r.body) }
+        if SigV4.s3Family.contains(service) || !lower("x-amz-content-sha256").isEmpty { out["X-Amz-Content-SHA256"] = SigV4.sha256(r.body) }
         let date = SigV4.amzDate(now)
         out["X-Amz-Date"] = date
         let sign = ["host", "content-type", "content-md5"] + out.keys.map { $0.lowercased() }.filter { $0.hasPrefix("x-amz-") }
@@ -1039,7 +1045,7 @@ public final class Gate: @unchecked Sendable {
             h[k] = v
         }
         // Never trust caller-supplied X-Amz-Content-SHA256: recompute from the actual request body.
-        if p.service == "s3" || !lower("x-amz-content-sha256").isEmpty {
+        if SigV4.s3Family.contains(p.service) || !lower("x-amz-content-sha256").isEmpty {
             h["X-Amz-Content-SHA256"] = SigV4.sha256(r.body)
         }
         var signedNames = Array(Set(p.signed.map { $0.lowercased() })).sorted()

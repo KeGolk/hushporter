@@ -18,6 +18,9 @@ public final class Server: @unchecked Sendable {
     /// Test builds only, like testUpstream: the conformance harness's `clock` route (Stand-in 11.1). Release builds
     /// decide on the Mac's clock whatever this holds.
     public var testClock: (@Sendable () -> Date)?
+    /// Test builds only: the conformance harness listens on a front port and passes each connection to this server on
+    /// another, so the address its clients write in Host is the front one. Release builds judge Host by their own port.
+    public var testAddressPort: Int?
     /// S2: executable run as `notify SUMMARY` when a request needs approval, with the link on its stdin (H3: argv is
     /// readable by every process with `ps`, and the link approves); URL base the phone can reach.
     public var notifyCommand: String?
@@ -336,6 +339,11 @@ public final class Server: @unchecked Sendable {
     /// address with its exact port, and no Origin but this gate's own ("null" is foreign). CONNECT (interception) names
     /// its target in Host, so only its Origin is judged. The approve base the user set is the gate's own address for the
     /// approval page alone. Returns the reason for a refusal, or nil.
+    /// The same check for the conformance harness, whose front answers the manifest itself.
+    public static func foreignAddress(method: String, target: String, headers: [(String, String)], port: Int) -> String? {
+        foreignAddress(HTTP.Raw(method: method, target: target, headers: headers, body: Data()), port: port, approveBase: nil)
+    }
+
     static func foreignAddress(_ raw: HTTP.Raw, port: Int, approveBase: String?) -> String? {
         var hosts = ["127.0.0.1:\(port)", "localhost:\(port)", "[::1]:\(port)"]
         var origins = hosts.map { "http://" + $0 }
@@ -376,7 +384,11 @@ public final class Server: @unchecked Sendable {
             guard raw.target.hasPrefix("/") else { return reply(c, 400, "bad target") }
             raw.target = "/\(h)\(raw.target)"
         } else {
-            if relay == nil, let why = Server.foreignAddress(raw, port: port, approveBase: approveBase) {
+            var addressPort = port
+            #if DEBUG
+            if let p = testAddressPort { addressPort = p }
+            #endif
+            if relay == nil, let why = Server.foreignAddress(raw, port: addressPort, approveBase: approveBase) {
                 // The header's text is not logged: it is the caller's, and could hold anything.
                 audit.write(raw.method, "-", "-", nil, 403, "not addressed to the gate")
                 return plain(c, 403, why)
@@ -430,7 +442,8 @@ public final class Server: @unchecked Sendable {
         // Proxy-Authorization reaches Gate.decide (a handle in it is refused) and is dropped from every forward there.
         // C45: Trailer, Expect and every header a Connection header names go too (Gate.forThisHop), so the decision reads
         // the request as it is sent on.
-        let ours: Set<String> = ["x-hushporter-relay", "x-hushporter-reason", "sti-reason"]
+        // STI-Reason stays: Gate.decide reads every STI-* header for handles (C56) and sends none on.
+        let ours: Set<String> = ["x-hushporter-relay", "x-hushporter-reason"]
         headers = Gate.forThisHop(headers).filter { !ours.contains($0.0.lowercased()) }
         let req = Request(method: raw.method, host: host, path: path, headers: headers, body: raw.body)
         // S27: resolve a bound host before the gate decides, so a refused address uses up no rate or quota.
