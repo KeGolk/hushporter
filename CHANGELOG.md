@@ -53,6 +53,8 @@ What can stop working:
   retry counters don't count.
 - An API that asks for a `DPoP` proof can't be used through the gate on macOS any more; on Linux and Windows it never could.
 - An approver program that answers at once is waited for 100 ms with `--intercept`.
+- A client that compares the whole `type` of a refusal: it now starts with `tag:ivanm.dev,2026-03:stand-in:refusal:`
+  (before: `tag:ivanm.dev,2026:stand-in:refusal:`), as in Stand-in 1.0.3. The code at its end is the same.
 - The mod refuses a helper older than 1.0.3.
 
 Known: the Stand-in test harness passes 64 of the 73 conformance cases. C49, C53, C54, C55, C56 and R10 need remote grants
