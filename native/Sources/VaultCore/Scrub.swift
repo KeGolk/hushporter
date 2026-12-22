@@ -431,6 +431,8 @@ public final class Scrubber: @unchecked Sendable {
     private var sent: [UInt8] = []
     /// How many bytes at the start of `pending` the last `Shapes.safeCut` found to be one held run, nothing sent since.
     private var heldRun = 0
+    /// How many bytes of `pending` have been looked at, and how long it is when it is looked at again.
+    private var checked = 0, nextAt = 0
 
     /// Stand-in 7.8 step 9 (the run binding): a value found only by decoding (NULs between its characters, HTML
     /// entities) is one the program tried to get past the scrub, so the stream stops there instead of being marked.
@@ -621,7 +623,10 @@ public final class Scrubber: @unchecked Sendable {
     /// one stay held until more arrive or the stream ends, so latency is bounded without releasing half an encoding.
     public func flushIdle() -> Data {
         lock.lock(); defer { lock.unlock() }
-        guard !stopped, !shapes, !pending.isEmpty else { return Data() }
+        guard !stopped, !shapes else { return Data() }
+        var first = Data()
+        if pending.count > checked { nextAt = 0; first = feedLocked(Data()) }
+        guard !stopped, !pending.isEmpty else { return first }
         let p = [UInt8](pending)
         let window = max(table.wrapHold, hold + 1)
         var r = p.count
@@ -632,22 +637,32 @@ public final class Scrubber: @unchecked Sendable {
             if p[i] == 0x0A || p[i] == 0x0D { continue }
             if table.couldStartMatch(Array(p[i...])) { r = i; break }
         }
-        guard r > 0 else { return Data() }
+        guard r > 0 else { return first }
         let out = Data(p[0..<r])
         pending = Data(p[r...])
-        heldRun = 0
+        (heldRun, checked, nextAt) = (0, pending.count, 0)
         if ScrubNeedles.mayEscape(out) {
             let o = [UInt8](out)
             sent = Array((sent + (ScrubNeedles.decodedView(o, maps: false)?.bytes ?? o)).suffix(64))
         } else { sent = Array((sent + out.suffix(64)).suffix(64)) }
+        return first + out
+    }
+
+    /// SPEC 7.5: a long text that has to be held is looked at again only when it has grown by an eighth. So the work stays
+    /// in proportion to its length, however small the pieces are in which it comes.
+    private func feedLocked(_ chunk: Data) -> Data {
+        if !stopped, pending.count + chunk.count < nextAt { pending.append(chunk); return Data() }
+        let out = pass(chunk)
+        checked = pending.count
+        nextAt = checked > 2 * max(hold, table.wrapHold, 512) ? checked + checked / 8 : 0
         return out
     }
 
-    private func feedLocked(_ chunk: Data) -> Data {
+    private func pass(_ chunk: Data) -> Data {
         // NULs ahead of the first character a reader sees go out as they are (SPEC 7.5): a sparse file or a disk image
         // is mostly NUL, and nothing in it can start a value.
         if !stopped, pending.isEmpty, ScrubNeedles.allNUL(chunk) { return chunk }
-        let from = max(0, pending.count - hold)
+        let from = max(0, checked - hold)
         pending.append(chunk)
         // SPEC 7.5: a numeric entity padded with 32 or more zeros cuts the stream where it stands. Nothing writes HTML that way but an
         // upstream spreading a value past every hold; none of what is held goes out.
