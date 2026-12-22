@@ -283,7 +283,14 @@ public final class Server: @unchecked Sendable {
 
     /// Stand-in 7.6: a refusal is a status, `STI-Refusal: CODE` and an RFC 9457 problem body; a 401 adds
     /// WWW-Authenticate, a 429 Retry-After. `detail` is the gate's own reason, which never holds a value.
-    func reply(_ c: NWConnection, _ status: Int, _ reason: String, code: String? = nil, retryAfter: Int? = nil, drain: Bool = false) {
+    /// Stand-in 1.0.3 (7.1): the answer to a request not addressed to the gate. A plain text: no STI-Refusal, no receipt.
+    func plain(_ c: NWConnection, _ status: Int, _ text: String) {
+        let body = Data((text + "\n").utf8)
+        let head = "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        c.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in c.cancel() })
+    }
+
+    func reply(_ c: NWConnection, _ status: Int, _ reason: String, code: String? = nil, retryAfter: Int? = nil, drain: Bool = false, extra: String = "") {
         let code = code ?? Server.defaultCode(status)
         let problem: [String: Any] = ["type": "tag:ivanm.dev,2026-03:stand-in:refusal:\(code)", "title": code.replacingOccurrences(of: "-", with: " "),
                                       "status": status, "detail": reason]
@@ -291,6 +298,7 @@ public final class Server: @unchecked Sendable {
         var head = "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\nContent-Type: application/problem+json\r\nSTI-Refusal: \(code)\r\n"
         if status == 401 { head += "WWW-Authenticate: DPoP algs=\"ES256\"\r\n" }
         if status == 429, let retryAfter { head += "Retry-After: \(retryAfter)\r\n" }
+        head += extra
         head += "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         // drain: a refusal sent while the client is still uploading (413 from Content-Length). Closing at once can reset
         // the connection before the client reads the answer (C23 failed so under load): what still arrives is read
@@ -337,7 +345,12 @@ public final class Server: @unchecked Sendable {
             hosts.append(authority); origins.append(scheme + "://" + authority)
         }
         let named = { (n: String) in raw.headers.filter { $0.0.caseInsensitiveCompare(n) == .orderedSame }.map { $0.1.lowercased() } }
-        for o in named("Origin") where !origins.contains(o) { return "requests from a web page are refused: the gate takes none" }
+        let origin = named("Origin")
+        for o in origin where !origins.contains(o) { return "requests from a web page are refused: the gate takes none" }
+        // Stand-in 1.0.3 (7.1): with no Origin, a browser still says where a fetch came from.
+        if origin.isEmpty, named("Sec-Fetch-Site").contains(where: { !["same-origin", "none"].contains($0) }) {
+            return "requests from a web page are refused: the gate takes none"
+        }
         if raw.method == "CONNECT" { return nil }
         guard raw.target.hasPrefix("/") else { return "send the path only (origin-form), not a full URL" }
         let host = named("Host")
@@ -349,7 +362,8 @@ public final class Server: @unchecked Sendable {
     /// (not built yet), so for now it answers 401 there: the names, hosts and limits of a relay's keys are not public.
     func standInManifest(_ c: NWConnection, _ raw: HTTP.Raw) {
         guard relay == nil else { return reply(c, 401, "the relay's manifest needs a grant and a proof", code: "consumer-proof") }
-        guard raw.method == "GET", raw.body.isEmpty else { return reply(c, 400, "GET the manifest, with no body", code: "bad-request") }
+        guard raw.method == "GET" else { return reply(c, 405, "GET the manifest", code: "bad-request", extra: "Allow: GET\r\n") }
+        guard raw.body.isEmpty else { return reply(c, 400, "GET the manifest, with no body", code: "bad-request") }
         let body = gate.standInManifest(audience: approveBase ?? "http://127.0.0.1:\(port)", maxBody: Server.maxBody, receiptJWK: receipts?.publicJWK)
         let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         c.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in c.cancel() })
@@ -364,12 +378,14 @@ public final class Server: @unchecked Sendable {
         } else {
             if relay == nil, let why = Server.foreignAddress(raw, port: port, approveBase: approveBase) {
                 // The header's text is not logged: it is the caller's, and could hold anything.
-                audit.write(raw.method, "-", "-", nil, 400, "not addressed to the gate")
-                return reply(c, 400, why, code: "bad-request")
+                audit.write(raw.method, "-", "-", nil, 403, "not addressed to the gate")
+                return plain(c, 403, why)
             }
             if raw.method == "CONNECT" { return connect(c, raw) }
             if raw.target.hasPrefix("/_hushporter/approve/") { return approvalPage(c, raw) }
             if raw.target == "/.well-known/stand-in" { return standInManifest(c, raw) }
+            // Stand-in 1.0.3 (7.6): no other well-known path is the gate's, and none is a site.
+            if raw.target.hasPrefix("/.well-known/") { return reply(c, 404, "the gate has no such path") }
         }
         // Route: /<host>/<rest>
         let parts = raw.target.dropFirst().split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
@@ -616,6 +632,7 @@ extension Server {
               reason: String?, now: Date) async -> (code: String?, why: String, digest: String?, jws: String?, pass: String?) {
         let normal = HostName.normalize(host) ?? host
         let alwaysAsk = gate.grants[name]?.alwaysAsk == true
+        let kept = gate.approvalHeaders(name)
         if let approver {
             let card = ApprovalCard(name: name, consumer: consumer, method: raw.method, origin: "https://\(normal)", path: path,
                                     bodySHA256: VaultCore.Audit.sha256(raw.body), bodyBytes: raw.body.count,
@@ -628,12 +645,12 @@ extension Server {
                 return Date()
             }
             switch await approver.decide(card, audience: gate.remote?.audience ?? approveBase ?? "http://127.0.0.1:\(port)", now: clock,
-                                         alwaysAsk: alwaysAsk, headers: Approvals.headerKey(raw.headers)) {
+                                         alwaysAsk: alwaysAsk, headers: Approvals.headerKey(raw.headers, site: kept.site, sigv4: kept.sigv4)) {
             case .approved(let d, let jws, let pass): return (nil, "approved", d, jws, pass)
             case .refused(let code, let why): return (code, why, nil, nil, nil)
             }
         }
-        let scope = Approvals.scope(grant: name, method: raw.method, path: path, headers: raw.headers)
+        let scope = Approvals.scope(grant: name, method: raw.method, path: path, headers: raw.headers, site: kept.site, sigv4: kept.sigv4)
         if approvals.isApproved(scope, now: now, alwaysAsk: alwaysAsk) { return (nil, "remembered", nil, nil, nil) }
         guard let cmd = notifyCommand else { return ("approval-denied", "\(name) needs approval and no notification channel is set", nil, nil, nil) }
         // S19: the card shows what exactly would go: the body by size and hash, and the agent's reason.

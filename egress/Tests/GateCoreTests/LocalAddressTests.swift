@@ -59,7 +59,42 @@ import Testing
         return String(decoding: out, as: UTF8.self)
     }
 
-    func refused(_ r: String) -> Bool { r.hasPrefix("HTTP/1.1 400") && r.lowercased().contains("sti-refusal: bad-request") }
+    /// Stand-in 1.0.3 (7.1, C57): a plain 403 text, with no STI-Refusal, no receipt and no handle.
+    func refused(_ r: String) -> Bool {
+        r.hasPrefix("HTTP/1.1 403") && !r.lowercased().contains("sti-refusal") && r.lowercased().contains("content-type: text/plain")
+    }
+
+    /// With no Origin, a Sec-Fetch-Site that is not same-origin or none is a web page's request too.
+    @Test func aCrossSiteFetchWithoutOriginIsRefused() async throws {
+        let (s, port, h, up) = try await start()
+        for site in ["cross-site", "same-site", "CROSS-SITE", "anything"] {
+            let f = send(port, "GET /api.example.test/v1/me HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nSec-Fetch-Site: \(site)\r\nAuthorization: Bearer \(h)\r\n\r\n")
+            #expect(refused(f), "Sec-Fetch-Site \(site): \(f.prefix(60))")
+        }
+        #expect(up.hits == 0)
+        for site in ["same-origin", "none"] {
+            let f = send(port, "GET /api.example.test/v1/me HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nSec-Fetch-Site: \(site)\r\nAuthorization: Bearer \(h)\r\n\r\n")
+            #expect(f.hasPrefix("HTTP/1.1 200"), "Sec-Fetch-Site \(site): \(f.prefix(60))")
+        }
+        let http10 = send(port, "GET /.well-known/stand-in HTTP/1.0\r\n\r\n")
+        #expect(refused(http10) && !http10.contains(h), "HTTP/1.0 without Host: \(http10.prefix(60))")
+        withExtendedLifetime(s) {}
+    }
+
+    /// Stand-in 1.0.3 (7.6, C60): other /.well-known/ paths are 404, the manifest under another method 405 with Allow.
+    @Test func wellKnownPathsAndMethods() async throws {
+        let (s, port, h, up) = try await start()
+        for p in ["/.well-known/other", "/.well-known/stand-in/x", "/.well-known/"] {
+            let r = send(port, "GET \(p) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n")
+            #expect(r.hasPrefix("HTTP/1.1 404") && !r.contains(h), "\(p): \(r.prefix(60))")
+        }
+        for m in ["POST", "PUT", "DELETE"] {
+            let r = send(port, "\(m) /.well-known/stand-in HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nContent-Length: 0\r\n\r\n")
+            #expect(r.hasPrefix("HTTP/1.1 405") && r.lowercased().contains("allow: get") && !r.contains(h), "\(m): \(r.prefix(80))")
+        }
+        #expect(up.hits == 0)
+        withExtendedLifetime(s) {}
+    }
 
     @Test func aForeignHostGetsNoManifestAndNoSwap() async throws {
         let (s, port, h, up) = try await start()

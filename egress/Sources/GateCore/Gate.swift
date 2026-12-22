@@ -283,6 +283,12 @@ public final class Gate: @unchecked Sendable {
         grants.values.flatMap { g in [(name: g.name, value: g.value)] + g.extra.map { (name: $0.key, value: $0.value) } }
     }
 
+    /// For `Approvals.headerKey`: the header a grant's handle goes in, and whether the grant signs SigV4.
+    public func approvalHeaders(_ name: String) -> (site: String?, sigv4: Bool) {
+        guard let g = grants[name] else { return (nil, false) }
+        return (g.header, g.signer == "sigv4" || g.sigv4Site != nil)
+    }
+
     /// What the agent is given: the prefix (N1) and the handle the gate looks for. Past the TTL a key gets a new
     /// handle here (Stand-in 6: reading the manifest after `handle_exp` gives a new one); the old one reads `expired`.
     public func placeholder(for name: String, now: Date = Date()) -> String? {

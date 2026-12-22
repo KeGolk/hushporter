@@ -34,8 +34,8 @@ public final class Approvals: @unchecked Sendable {
 
     /// The scope a remembered approval is held under: the grant, the method and the path with its query (G2: an
     /// approved `?id=1` does not approve `?id=2`), and (1.0.3) the request's headers by `headerKey`.
-    public static func scope(grant: String, method: String, path: String, headers: [(String, String)] = []) -> String {
-        "\(grant) \(method.uppercased()) \(path) \(headerKey(headers))"
+    public static func scope(grant: String, method: String, path: String, headers: [(String, String)] = [], site: String? = nil, sigv4: Bool = false) -> String {
+        "\(grant) \(method.uppercased()) \(path) \(headerKey(headers, site: site, sigv4: sigv4))"
     }
 
     /// 1.0.3: headers left out of a remembered read's key, by exact name. Framing and hop-by-hop ones the gate handles
@@ -46,13 +46,21 @@ public final class Approvals: @unchecked Sendable {
                                           "transfer-encoding", "upgrade", "traceparent", "tracestate", "sentry-trace", "x-request-id",
                                           "x-stainless-retry-count"]
 
-    /// A hash of the request's headers but `perRequest`: names in lower case, values as sent, sorted, so their order
-    /// does not count and a second copy does.
-    public static func headerKey(_ headers: [(String, String)]) -> String {
+    /// Stand-in 1.0.3 (SPEC 8, C58): what the swap point drops before it forwards does not count either.
+    static let dropped: Set<String> = ["range", "if-range", "dpop", "accept-encoding", "accept-charset", "proxy-authorization"]
+    /// At a SigV4 site, the signature's own headers, which change with every request.
+    static let sigv4Own: Set<String> = ["authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token"]
+
+    /// A hash of the request's headers but `perRequest`, `dropped`, `STI-*`, the site's own header (`site`, which holds
+    /// the handle) and, at a SigV4 site, `sigv4Own`: names in lower case, values as sent, sorted, so their order does
+    /// not count and a second copy does.
+    public static func headerKey(_ headers: [(String, String)], site: String? = nil, sigv4: Bool = false) -> String {
         var lines: [String] = []
+        let own = site?.lowercased()
         for (name, value) in headers {
             let n = name.lowercased()
-            if !perRequest.contains(n) { lines.append(n + ":" + value + "\n") }
+            if perRequest.contains(n) || dropped.contains(n) || n.hasPrefix("sti-") || n == own || (sigv4 && sigv4Own.contains(n)) { continue }
+            lines.append(n + ":" + value + "\n")
         }
         lines.sort()
         return String(VaultCore.Audit.sha256(Data(lines.joined().utf8)).prefix(32))
