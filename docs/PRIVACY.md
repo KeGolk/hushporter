@@ -70,6 +70,9 @@ updating stays `./install.sh`. It stores the last accepted feed's date and versi
 These listen only on your Mac, and send nothing out:
 
 - The gate and the approval cards listen on `127.0.0.1` (unless you pass `--relay`).
+- An approval card shows the reason as the agent typed it, not masked. It goes to the approver that is set, which is
+  Hushporter's own panel on this machine. A notification command you set gets the reason masked (since 1.0.3) and may
+  send it on.
 - The MCP server talks to the gate on `127.0.0.1` and to the helper over a pipe.
 - The ssh-agent and the browser-fill host use unix sockets in `~/.local/state/hushporter`.
 - The password-export parser runs in a macOS sandbox that allows no network and no file access.
@@ -93,7 +96,8 @@ Names, never values, unless stated.
 | `/usr/local/libexec/hushporter/` | The installed programs, the mod, the browser extension, `zxcvbn.js` and, after the next install, `SHA256SUMS`. Root-owned. |
 | `~/Library/LaunchAgents/hushporter.app.plist` | The login item that starts the menu bar app. |
 
-Receipts, audit lines and the health report never hold a key value or a password. If you find one in any of them,
+Hushporter never writes a key value or a password into receipts, audit lines or the health report itself; the limits for
+text that someone types are in the rows above. If you find one in any of them,
 that is a security bug: report it as [SECURITY.md](../SECURITY.md) says. Remove the state folder at any time; the
 vault itself is in the keychain, not in that folder.
 

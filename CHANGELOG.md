@@ -29,9 +29,11 @@ Security:
   token the agent typed as an argument stood there. Known token shapes, and the values of the keys the run uses, are now
   masked before the line is written. Limits: a value of another form that the run does not use stays, and lines already
   in the log are not cleaned.
-- macOS: the reason an agent gives was cut to 200 characters before it was masked, so a value across the cut left its
-  start in the gate's log and in the text for the notification command, which got the reason unmasked. It is now masked
-  first, for both.
+- macOS: the gate handed the reason an agent gives to your notification command without masking it. If you set one (for
+  a phone notification, for example) and an agent typed a value or a token into its reason, that text could leave your
+  Mac with the notification. The reason is now masked first. Without a notification command nothing was sent.
+- macOS: the same reason was cut to 200 characters before it was masked for the gate's log, so a value across the cut
+  left its start there. It is now masked first, then cut.
 - 6to4, Teredo and other special address ranges count as private, so a bound host that points there is refused.
 - A handle prefix that ends in a letter or a digit, or a format with one right next to `{value}`, hid the handle from the
   gate. The handle then went to the API unswapped (a handle, not a value). Neither is accepted now.
