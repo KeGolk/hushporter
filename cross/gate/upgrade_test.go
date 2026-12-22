@@ -2,9 +2,13 @@ package gate
 
 import (
 	"encoding/json"
+	"net"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"hushporter-cross/vault"
 	"standin-go/swappoint"
 )
 
@@ -84,5 +88,44 @@ func TestAPolicyThatCannotBeConvertedSaysWhatToChange(t *testing.T) {
 				t.Errorf("%s: the message does not say %q: %s", what, want, msg)
 			}
 		}
+	}
+}
+
+// The gate itself, on a vault an older version sealed: it serves, or it says what to change.
+func TestTheGateStartsOnAnOldVault(t *testing.T) {
+	d := t.TempDir()
+	open := func(key string) *vault.Vault {
+		policy := `{"stand_in_policy": 1, "audience": "http://127.0.0.1:8899", "receipts": {"path": "` + filepath.Join(d, "r.jsonl") + `"}, "keys": [` + key + `]}`
+		vp := filepath.Join(t.TempDir(), "vault")
+		pw := []byte("made-up-password-for-a-test-0123")
+		if err := vault.Create(vp, pw, &vault.Contents{Policy: []byte(policy), Values: map[string][]byte{"K": []byte("made-up-upgrade-value-0123")}, ReceiptKey: make([]byte, 32)}); err != nil {
+			t.Fatal(err)
+		}
+		v, err := vault.Open(vp, pw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeVault(open(`{"name": "K", "locations": ["https://api.invalid"], "approval": "none", "exp": null, "note": null, "approval": "each"}`), ln)
+	}()
+	// A gate that refuses its policy says so at once; one that serves is still serving after two seconds.
+	select {
+	case err := <-done:
+		t.Fatalf("the gate did not start: %v", err)
+	case <-time.After(2 * time.Second):
+	}
+	if h := handleOf(t, "http://"+ln.Addr().String(), "K"); h == "" {
+		t.Fatal("no handle for the key")
+	}
+	ln.Close()
+	ln2, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer ln2.Close()
+	err := ServeVault(open(`{"name": "K", "locations": ["https://api.invalid"], "approval": "none", "site": {"header": "X-Key", "prefix": "key"}}`), ln2)
+	if err == nil || !strings.Contains(err.Error(), `"K"`) || !strings.Contains(err.Error(), "hushporter init --policy") {
+		t.Fatalf("the refusal does not say what to change: %v", err)
 	}
 }
