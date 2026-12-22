@@ -106,9 +106,11 @@ public final class Server: @unchecked Sendable {
 
     /// A refusal once the target is read: its receipt first, then the answer.
     func refuse(_ c: NWConnection, _ raw: HTTP.Raw, host: String, path: String, consumer: String, name: String? = nil,
-                _ status: Int, _ reason: String, code: String? = nil, retryAfter: Int? = nil) {
+                _ status: Int, _ reason: String, code: String? = nil, retryAfter: Int? = nil,
+                approved: String? = nil, approval: String? = nil, pass: String? = nil) {
         let code = code ?? Server.defaultCode(status)
-        receipt(raw, host: host, path: path, consumer: consumer, name: name, code: code)
+        // Stand-in 8 and 9: a request refused after a person approved it keeps that approval in its receipt.
+        receipt(raw, host: host, path: path, consumer: consumer, name: name, code: code, approved: approved, approval: approval, pass: pass)
         onRefuse?(consumer)
         reply(c, status, reason, code: code, retryAfter: retryAfter)
     }
@@ -422,7 +424,8 @@ public final class Server: @unchecked Sendable {
         func proceed(_ decided: Decision, who: String, approved: String?, approval: String?, pass: String?) {
         if locked {
             return refuse(c, raw, host: host, path: path, consumer: who, 423,
-                          "the vault is locked on the Mac: unlock it there, then try again", code: "locked")
+                          "the vault is locked on the Mac: unlock it there, then try again", code: "locked",
+                          approved: approved, approval: approval, pass: pass)
         }
         var decision = decided
         var sendPath = path
@@ -431,7 +434,8 @@ public final class Server: @unchecked Sendable {
             case .forwardTo: return reply(c, 500, "unreachable")
             case .refuse(let status, let why, let code, let retryAfter):
                 audit.write(raw.method, host, path, nil, status, why)
-                refuse(c, raw, host: host, path: path, consumer: who, status, why, code: code, retryAfter: retryAfter)
+                refuse(c, raw, host: host, path: path, consumer: who, status, why, code: code, retryAfter: retryAfter,
+                       approved: approved, approval: approval, pass: pass)
             case .forward(let out, let grant):
                 guard let normal = HostName.normalize(host) else { return refuse(c, raw, host: host, path: path, consumer: who, 400, "bad host", code: "bad-host") }
                 // L7: through the relay the gate swaps keys, nothing else; a request without one is not the relay's to send.
