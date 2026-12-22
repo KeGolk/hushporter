@@ -49,7 +49,7 @@ func Start(policyPath string, v Vault, ln net.Listener) error {
 	}
 	cfg, err := swappoint.ParsePolicy(raw, v)
 	if err != nil {
-		return err
+		return explainPolicyError(raw, err)
 	}
 	sp, err := swappoint.New(cfg)
 	if err != nil {

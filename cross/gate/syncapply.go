@@ -87,8 +87,13 @@ func originFor(host string) (string, error) {
 // approval and keeps every other member of the key (site, paths, limits). The
 // new policy must parse with the new values, or nothing changes. Save writes it.
 func ApplySync(v *vault.Vault, changes []bundle.Item) error {
+	// 1.0.3: a policy an older version sealed is first read the way it read it; the sync saves it in the new form.
+	old, _, err := upgradePolicy(v.Policy())
+	if err != nil {
+		return err
+	}
 	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(v.Policy(), &doc); err != nil {
+	if err := json.Unmarshal(old, &doc); err != nil {
 		return errors.New("the vault's policy does not parse")
 	}
 	var keys []map[string]json.RawMessage
@@ -177,7 +182,7 @@ func ApplySync(v *vault.Vault, changes []bundle.Item) error {
 	}
 	rk, _ := v.ReceiptKey()
 	if _, err := swappoint.ParsePolicy(policy, mem{vals, rk}); err != nil {
-		return fmt.Errorf("the synced policy does not parse: %v", err)
+		return fmt.Errorf("the synced policy does not parse: %v", explainPolicyError(policy, err))
 	}
 	v.Update(policy, set, del)
 	return nil

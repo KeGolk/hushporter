@@ -251,13 +251,21 @@ func ServeVault(v *vault.Vault, ln net.Listener) error {
 		return err
 	}
 	defer stop()
-	raw, err := withApprover(v.Policy(), url)
+	// 1.0.3: a policy an older version sealed is read the way it read it (upgrade.go).
+	old, notes, err := upgradePolicy(v.Policy())
+	if err != nil {
+		return err
+	}
+	for _, n := range notes {
+		fmt.Fprintln(os.Stderr, "hushporter: "+n)
+	}
+	raw, err := withApprover(old, url)
 	if err != nil {
 		return err
 	}
 	cfg, err := swappoint.ParsePolicy(raw, v)
 	if err != nil {
-		return err
+		return explainPolicyError(raw, err)
 	}
 	sp, err := swappoint.New(cfg)
 	if err != nil {
