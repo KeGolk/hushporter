@@ -57,7 +57,8 @@ func redacted(_ s: String) -> String { String(decoding: Shapes.redact(Data(s.utf
     // Every cut point of a stream holding each shape: the shape never comes out, whole or in part.
     for (v, kind) in shaped {
         let body = Data(("A response with " + v + " in the middle.\n").utf8)
-        for cut in stride(from: 1, to: body.count, by: 7) {
+        // The end of a key block is cut everywhere: its dashes also start a header.
+        for cut in 1..<body.count where cut % 7 == 1 || cut > 16 + v.utf8.count - 40 {
             let s = Scrubber(secrets: [], shapes: true)
             var out = s.feed(body.prefix(cut))
             out += s.feed(body.suffix(from: cut))
@@ -65,6 +66,14 @@ func redacted(_ s: String) -> String { String(decoding: Shapes.redact(Data(s.utf
             let text = String(decoding: out, as: UTF8.self)
             #expect(text == "A response with [secret shape: \(kind)] in the middle.\n", "\(kind) at cut \(cut)")
         }
+    }
+}
+
+/// The last line end is often trimmed from what a tool prints.
+@Test func aShapeThatEndsTheTextIsMarked() {
+    for (v, kind) in shaped {
+        let s = Scrubber(secrets: [], shapes: true)
+        #expect(String(decoding: s.feed(Data(("$ cat it\n" + v).utf8)) + s.finish(), as: UTF8.self) == "$ cat it\n[secret shape: \(kind)]")
     }
 }
 

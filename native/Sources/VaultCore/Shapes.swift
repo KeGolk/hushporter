@@ -162,17 +162,22 @@ public enum Shapes {
     /// bytes after them, and 256 before, are decoded again. A run that reaches back into them holds everything.
     static func safeCut(_ d: Data, held known: Int) -> (cut: Int, run: Bool) {
         let b = [UInt8](d)
-        var cut = b.count
-        if let begin = lastRange(of: "-----BEGIN ", in: b), openKeyBlock(Data(b[begin...])) { cut = begin }
+        // `closed`: where a whole key block ends. A cut never falls into it: the dashes at its end read as the start of
+        // a token, and a key that was the last thing in the text went out unmarked (2026-12-22).
+        var (cut, closed) = (b.count, 0)
+        if let begin = lastRange(of: "-----BEGIN ", in: b) {
+            let tail = Data(b[begin...])
+            if openKeyBlock(tail) { cut = begin } else { closed = begin + wholeKeyBlock(tail) }
+        }
         let whole = cut == b.count
         var i = cut
-        while i > 0, isToken(b[i - 1]) { i -= 1 }
+        while i > closed, isToken(b[i - 1]) { i -= 1 }
         // C32: a token written with escapes inside it (`\/`, `\u002B`, `%2F`, `&#47;`) is held whole, so its decoded view
         // is read before any of it goes out. The run is then measured in that view: an escape that decodes to a token
         // character extends it, one that does not (`%20`, `\n`, `&amp;`) ends it, and the cut never falls inside an
         // escape. Counting every escape byte as part of the run held a whole `%20%20...` body up to 1 MiB and read it
         // again for every chunk (9 times slower, measured 2026-12-08).
-        guard i > 0, isEscape(b[i - 1]) else { return (i, i == 0 && whole) }
+        guard i > closed, isEscape(b[i - 1]) else { return (i, i == 0 && whole) }
         // An escape byte still in the view is one not finished yet (`ghp\u00` at the end of a chunk, or `ghp\` with
         // nothing to decode yet) or a literal one: held either way.
         let held = { (c: UInt8) in isToken(c) || isEscape(c) }
@@ -180,14 +185,21 @@ public enum Shapes {
         let w = whole && known > 256 ? min(known, cut) - 256 : 0
         let floor = w > 0 ? min(known, cut) : 0
         guard let (view, from, _) = ScrubNeedles.decodedView(Array(b[w..<cut])) else {
-            while i > w, held(b[i - 1]) { i -= 1 }
+            while i > max(w, closed), held(b[i - 1]) { i -= 1 }
             return i <= floor ? (0, whole) : (i, false)
         }
         var j = view.count
         while j > 0, held(view[j - 1]) { j -= 1 }
         if j == view.count { return (cut, false) }
-        let start = w + from[j]
+        let start = max(w + from[j], closed)
         return start <= floor ? (0, whole) : (start, false)
+    }
+
+    /// The length of the private key block `tail` starts with; 0 when it starts with none that is whole.
+    private static func wholeKeyBlock(_ tail: Data) -> Int {
+        guard let s = String(data: tail, encoding: .isoLatin1),
+              let m = compiled[0].1.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)), m.range.location == 0 else { return 0 }
+        return m.range.length
     }
 
     /// A block start whose header is cut off, or a private key block whose end has not arrived yet. A certificate's
