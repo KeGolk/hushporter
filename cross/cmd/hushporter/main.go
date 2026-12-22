@@ -36,7 +36,7 @@ import (
 	"hushporter-cross/vault"
 )
 
-const version = "1.0.1"
+const version = "1.0.2"
 
 func fail(msg string, code int) {
 	fmt.Fprintln(os.Stderr, "hushporter: "+msg)

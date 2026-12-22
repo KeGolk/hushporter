@@ -53,7 +53,7 @@ function world($: Engine, on: On, opts: { installed?: boolean; display?: string;
       state.versionFails--
       return { value: { exitCode: 124, stdout: '', stderr: 'timed out', isStdoutTruncated: false, isStderrTruncated: false } }
     }
-    if (e.argv[1] === '--version') return { value: { exitCode: 0, stdout: `hushporter ${opts.helperVersion ?? '1.0.1'}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (e.argv[1] === '--version') return { value: { exitCode: 0, stdout: `hushporter ${opts.helperVersion ?? '1.0.2'}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     if (e.argv[1] === 'scrub') {
       const input = String((e as { init?: { stdin?: unknown } }).init?.stdin ?? '')
       if (e.argv.includes('--decoys') && opts.decoy !== undefined && input.includes(opts.decoy)) return { value: { exitCode: 1, stdout: 'aws:prod-admin\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -587,20 +587,20 @@ test('I1: password manager exports are refused by folder, by name and by their f
 })
 
 // M16: a helper below the minimum safe version is refused, not used: the mod and the helper ship together, and an
-// older helper lacks fixes the mod relies on (H1 to H5 in 0.4.52; the RT-01 to RT-13 helper fixes in 1.0.1).
+// older helper lacks fixes the mod relies on (H1 to H5 in 0.4.52; the RT-01 to RT-13 helper fixes in 1.0.1; the text and gate fixes in 1.0.2).
 test('a helper below the minimum safe version is refused for its commands and named in the note', async ($, on) => {
-  const w = world($, on, { helperVersion: '1.0.0' })
+  const w = world($, on, { helperVersion: '1.0.1' })
   await w.start()
   const r = await w.bash('/usr/local/libexec/hushporter/hushporter run GITHUB_TOKEN -- gh api user')
   expect(r.deny).toContain('minimum safe version')
-  expect(r.deny).toContain('1.0.0')
+  expect(r.deny).toContain('1.0.1')
   expect((await w.bash('hushporter gate OPENAI')).deny).toContain('minimum safe version')
   expect((await w.bash('ls -la')).deny).toBeUndefined()
   expect(await w.note()).toContain('minimum safe version')
 })
 
 test('a helper at the minimum safe version is used as usual', async ($, on) => {
-  const w = world($, on, { helperVersion: '1.0.1' })
+  const w = world($, on, { helperVersion: '1.0.2' })
   await w.start()
   expect((await w.bash('/usr/local/libexec/hushporter/hushporter run GITHUB_TOKEN -- gh api user')).deny).toBeUndefined()
   expect(await w.note()).not.toContain('minimum safe version')
@@ -661,7 +661,7 @@ test('RT-07: only the installed helper path may import secrets files or exports'
 // tool results are withheld and the helper's own commands refused until a later probe answers.
 test('RT-07: a failed version probe fails closed and is asked again', async ($, on) => {
   const v = 'PLANT-' + 'q8'.repeat(12)
-  const w = world($, on, { vaultValue: v, helperVersion: '1.0.1', versionFails: 99 })
+  const w = world($, on, { vaultValue: v, helperVersion: '1.0.2', versionFails: 99 })
   await w.start()
   const r1 = await w.bash('cat app.env') as unknown as { result: { stdout: string } }
   expect(JSON.stringify(r1)).not.toContain(v)

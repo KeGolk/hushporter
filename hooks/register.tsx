@@ -17,7 +17,7 @@ import type { EngineInterface, Register } from 'claude-code'
 export const BIN = '/usr/local/libexec/hushporter/hushporter'
 /** M16: the oldest helper this mod will use. Raise it whenever a release fixes a security bug the mod relies on; the
  *  mod then refuses the helper's commands and says to update, instead of running an old helper quietly. */
-export const MIN_SAFE_HELPER = '1.0.1'
+export const MIN_SAFE_HELPER = '1.0.2'
 export const OFF_KEY = 'hushporter:off'
 
 export const NOTE =
