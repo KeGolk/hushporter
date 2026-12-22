@@ -245,7 +245,7 @@ public final class Gate: @unchecked Sendable {
             guard g.value.count >= 8 else { throw GateError.shortValue(g.name) }
             guard g.format.contains("{value}") else { throw GateError.badFormat(g.name) }
             // 1.0.3: it ends in - or _, so the handle after it is still found (its pattern wants no letter or digit before).
-            guard g.placeholderPrefix.range(of: "^([A-Za-z0-9_-]{0,15}[_-])?$", options: .regularExpression) != nil else { throw GateError.badFormat(g.name) }
+            guard g.placeholderPrefix.range(of: "^([A-Za-z0-9_-]{0,15}[_-])?$", options: .regularExpression) != nil else { throw GateError.badIntake("\(g.name): its handle prefix must end in - or _. Set it again: hushporter rule \(g.name) placeholder-prefix PREFIX (or none)") }
             // S16: every template must render with what was handed over, and no extra header may carry a placeholder.
             for t in [g.format] + Array(g.headers.values) {
                 do { _ = try Template.render(t, value: g.value, extra: g.extra) } catch { throw GateError.badFormat(g.name) }

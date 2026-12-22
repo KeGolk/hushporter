@@ -187,7 +187,9 @@ func scopedPathMustBePlain(path: String) throws {
 /// letter or digit before `sti1_`), so it would go upstream unswapped. Such a prefix is refused when the gate starts.
 @Test func aPrefixThatGluesOntoTheHandleIsRefused() throws {
     for bad in ["abc", "sk-proj", "AKIA", "x1"] {
-        #expect(throws: (any Error).self, "\(bad)") { try Gate(grants: [{ var x = Grant(name: "X", value: secret, hosts: ["a.com"]); x.placeholderPrefix = bad; return x }()]) }
+        // A prefix an older version took stops the gate, so the message says which key and what to run.
+        let why = #expect(throws: GateError.self, "\(bad)") { try Gate(grants: [{ var x = Grant(name: "X", value: secret, hosts: ["a.com"]); x.placeholderPrefix = bad; return x }()]) }
+        #expect(why.map { "\($0)".contains("hushporter rule X placeholder-prefix") } == true, "\(why.map { "\($0)" } ?? "none")")
     }
     for good in ["", "sk-ant-", "ghp_", "x-", "_"] {
         let g = try Gate(grants: [{ var x = Grant(name: "X", value: secret, hosts: ["a.com"]); x.placeholderPrefix = good; return x }()])
