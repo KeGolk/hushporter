@@ -20,21 +20,30 @@ enum RequestID: Hashable {
 public actor StdioRequests {
     private final class Call {
         var task: Task<Void, Never>?
-        /// A tool call that goes to the gate, where an approval card can be open for minutes.
-        var mayAsk: Bool
-        init(mayAsk: Bool) { self.mayAsk = mayAsk }
+        /// The call has gone to the gate with a key that may ask: an approval card can be open for minutes.
+        var mayAsk = false
     }
-    /// Marks the call a handler is running for.
-    @TaskLocal private static var clear: (@Sendable () async -> Void)?
+    /// Asks whether the call a handler is running for may still go to the gate.
+    @TaskLocal private static var gate: (@Sendable (Bool) async -> Bool)?
 
-    /// For a handler that knows its request opens no card: the call then finishes and answers after the input has ended.
-    static func noCardForThisCall() async { await clear?() }
+    /// A handler says this right before it sends a request to the gate; `asks`: the request may open an approval card.
+    /// Throws when it may and the input has ended: nobody waits for the answer, so nothing is sent.
+    static func aboutToSend(asks: Bool) async throws {
+        if let gate, await !gate(asks) { throw CancellationError() }
+    }
 
-    private func noCard(_ call: Call) { call.mayAsk = false }
+    private func maySend(_ call: Call, asks: Bool) -> Bool {
+        guard asks else { return true }
+        call.mayAsk = true
+        guard ended else { return true }
+        dropped += 1
+        call.task?.cancel()
+        return false
+    }
 
     private func run(_ message: [String: Any], _ call: Call) async -> [String: Any]? {
         nonisolated(unsafe) let call = call, message = message
-        return await Self.$clear.withValue({ await self.noCard(call) }) { await handle(message) }
+        return await Self.$gate.withValue({ await self.maySend(call, asks: $0) }) { await handle(message) }
     }
 
     private let handle: ([String: Any]) async -> [String: Any]?
@@ -42,6 +51,9 @@ public actor StdioRequests {
     private var active: [RequestID: Call] = [:]
     /// Calls whose id is none of JSON-RPC's: no message can name them, but the end of the input stops them too.
     private var unnamed: [ObjectIdentifier: Call] = [:]
+    private var ended = false
+    /// How many calls the end of the input stopped.
+    public private(set) var dropped = 0
 
     public init(handle: @escaping ([String: Any]) async -> [String: Any]?,
                 send: @escaping ([String: Any]) -> Void) {
@@ -59,7 +71,7 @@ public actor StdioRequests {
         }
         guard let id = RequestID(rawID) else {
             // Let the protocol handler return the error appropriate to this request.
-            let call = Call(mayAsk: Self.goesToGate(message)), key = ObjectIdentifier(call)
+            let call = Call(), key = ObjectIdentifier(call)
             unnamed[key] = call
             let task = Task {
                 let reply = Task.isCancelled ? nil : await run(message, call)
@@ -74,7 +86,7 @@ public actor StdioRequests {
             return nil
         }
 
-        let call = Call(mayAsk: Self.goesToGate(message))
+        let call = Call()
         active[id] = call
         let task = Task {
             let reply = Task.isCancelled ? nil : await run(message, call)
@@ -87,18 +99,15 @@ public actor StdioRequests {
         return task
     }
 
-    /// Every tool but the ones that never ask the gate for a request: http_request and the imported API tools.
-    private static func goesToGate(_ message: [String: Any]) -> Bool {
-        guard message["method"] as? String == "tools/call", let name = (message["params"] as? [String: Any])?["name"] as? String else { return false }
-        return !["list_keys", "request_key", "run_with_keys"].contains(name)
-    }
-
     /// Stand-in section 8: a client that closed the input no longer waits. Its open calls that may have a card on the
-    /// screen are dropped, so that a yes that comes after sends nothing; everything else finishes and answers, so a
-    /// request piped in by a script works. Gives how many were dropped.
-    public func inputEnded() -> Int {
-        let gone = (Array(active.values) + Array(unnamed.values)).filter(\.mayAsk)
-        for call in gone { call.task?.cancel() }
-        return gone.count
+    /// screen are dropped, so that a yes that comes after sends nothing, and a call that has not come that far is
+    /// dropped when it would (`aboutToSend`). Everything else finishes and answers, so a request piped in by a script
+    /// works.
+    public func inputEnded() {
+        ended = true
+        for call in Array(active.values) + Array(unnamed.values) where call.mayAsk {
+            dropped += 1
+            call.task?.cancel()
+        }
     }
 }

@@ -104,15 +104,52 @@ func theEndOfInputLeavesACallThatOpensNoCard(asks: Bool?) async throws {
     let t = try #require(await requests.receive(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "http_request",
         "arguments": ["key": "GH", "url": "https://api.github.com/x"]]]))
     while await running.count < 1 { await Task.yield() }
-    #expect(await requests.inputEnded() == (asks == false ? 0 : 1))
+    await requests.inputEnded()
+    #expect(await requests.dropped == (asks == false ? 0 : 1))
     await t.value
     #expect(sent.count == (asks == false ? 1 : 0))
+}
+
+/// The same with the input closed at once, as a pipe does (egress/scripts/leakcheck.sh): the server has not read yet
+/// whether the key asks. One that doesn't is sent and answers; one that may ask is never sent.
+@Test(arguments: [false, true, nil] as [Bool?])
+func anInputClosedAtOnceLosesNoCallThatOpensNoCard(asks: Bool?) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    var key: [String: Any] = ["name": "GH", "placeholder": ph, "hosts": ["api.github.com"]]
+    if let asks { key["asks"] = asks }
+    let url = dir.appendingPathComponent("manifest.json")
+    try JSONSerialization.data(withJSONObject: ["port": 8899, "keys": [key]]).write(to: url)
+    let fetched = StrictArgumentsTests.Sent(), sent = StrictArgumentsTests.Sent()
+    let s = MCPServer(manifestURL: url, trustPort: { _ in true }, fetch: { r in
+        fetched.add(r); return .init(status: 200, headers: [:], body: Data("ok".utf8))
+    }, run: { _ in (0, "") })
+    let gate = Gate()
+    let requests = StdioRequests(handle: { m in await gate.wait(); return await s.handle(m) },
+                                 send: { _ in sent.add(URLRequest(url: URL(string: "x:answer")!)) })
+    let t = try #require(await requests.receive(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "http_request",
+        "arguments": ["key": "GH", "url": "https://api.github.com/x"]]]))
+    await requests.inputEnded()
+    await gate.open()
+    await t.value
+    #expect(await requests.dropped == (asks == false ? 0 : 1))
+    #expect(fetched.count == (asks == false ? 1 : 0))
+    #expect(sent.count == (asks == false ? 1 : 0))
+}
+
+/// Holds a handler back until the test lets it go.
+private actor Gate {
+    private var isOpen = false
+    func open() { isOpen = true }
+    func wait() async { while !isOpen { await Task.yield() } }
 }
 
 @Test func theEndOfInputStopsCallsToTheGateAndNoOthers() async throws {
     let running = Started()
     let stopped = StrictArgumentsTests.Sent()
     let requests = StdioRequests(handle: { msg in
+        let name = (msg["params"] as? [String: Any])?["name"] as? String ?? ""
+        if ["http_request", "gh_getIssue"].contains(name) { try? await StdioRequests.aboutToSend(asks: true) }
         await running.add()
         do { try await Task.sleep(for: .milliseconds(1500)) } catch { stopped.add(URLRequest(url: URL(string: "x:\(msg["id"]!)")!)) }
         return ["id": msg["id"]!, "result": "done"]
@@ -125,7 +162,8 @@ func theEndOfInputLeavesACallThatOpensNoCard(asks: Bool?) async throws {
     // An id JSON-RPC doesn't have: nothing can cancel this one by name, and it is stopped all the same.
     let odd = try #require(await requests.receive(["jsonrpc": "2.0", "id": 1.5, "method": "tools/call", "params": ["name": "http_request"]]))
     while await running.count < 5 { await Task.yield() }
-    #expect(await requests.inputEnded() == 3)
+    await requests.inputEnded()
+    #expect(await requests.dropped == 3)
     #expect(http.isCancelled && api.isCancelled && odd.isCancelled, "a call to the gate went on after the client had gone")
     #expect(!run.isCancelled && !list.isCancelled)
     for t in [http, api, odd, run, list] { await t.value }

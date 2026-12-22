@@ -387,7 +387,7 @@ public final class MCPServer: @unchecked Sendable {
             r.setValue(k.format.replacingOccurrences(of: "{value}", with: k.placeholder), forHTTPHeaderField: k.header)
         }
         if let why = a["reason"] as? String { r.setValue(String(why.prefix(200)), forHTTPHeaderField: "X-Hushporter-Reason") }
-        if !k.asks { await StdioRequests.noCardForThisCall() }
+        try await StdioRequests.aboutToSend(asks: k.asks)
         return try await fetch(r)
     }
 

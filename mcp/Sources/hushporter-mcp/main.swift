@@ -107,13 +107,16 @@ Task {
                 }
             }
         } catch {}
-        let dropped = await requests.inputEnded()
+        await requests.inputEnded()
+    }
+    let dropped = await requests.dropped
+    if dropped > 0 {
         #if DEBUG
         // The conformance harness is this server's own child and ends with it; a real gate goes on. Leave it the time to
         // see the call go and write its receipt.
-        if dropped > 0, CommandLine.arguments.contains("--config") { try? await Task.sleep(for: .seconds(1)) }
+        if CommandLine.arguments.contains("--config") { try? await Task.sleep(for: .seconds(1)) }
         #endif
-        if dropped > 0 { FileHandle.standardError.write(Data("hushporter-mcp: the input was closed while \(dropped) call(s) with a key that asks for approval were open; they were stopped\n".utf8)) }
+        FileHandle.standardError.write(Data("hushporter-mcp: the input was closed while \(dropped) call(s) with a key that asks for approval were open; they were stopped\n".utf8))
     }
     exit(0)
 }
