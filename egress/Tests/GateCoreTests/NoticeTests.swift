@@ -88,7 +88,7 @@ final class NoticeUpstream: @unchecked Sendable {
         var a = sockaddr_in(); a.sin_family = sa_family_t(AF_INET); a.sin_port = UInt16(port).bigEndian; a.sin_addr.s_addr = inet_addr("127.0.0.1")
         _ = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
         let auth = key ? "Authorization: Bearer \(try #require(gate.placeholder(for: "GITHUB_TOKEN")))\r\n" : ""
-        let req = Data("GET /api.example.test\(path) HTTP/1.1\r\nHost: g\r\n\(auth)\r\n".utf8)
+        let req = Data("GET /api.example.test\(path) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\(auth)\r\n".utf8)
         _ = req.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
         var out = Data(), buf = [UInt8](repeating: 0, count: 65536)
         while true { let n = recv(fd, &buf, buf.count, 0); if n <= 0 { break }; out.append(contentsOf: buf[0..<n]) }
@@ -170,7 +170,7 @@ final class NoticeUpstream: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         var a = sockaddr_in(); a.sin_family = sa_family_t(AF_INET); a.sin_port = UInt16(port).bigEndian; a.sin_addr.s_addr = inet_addr("127.0.0.1")
         _ = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
-        let req = Data("GET /api.example.test\(path) HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer \(try #require(gate.placeholder(for: "GITHUB_TOKEN")))\r\n\r\n".utf8)
+        let req = Data("GET /api.example.test\(path) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(try #require(gate.placeholder(for: "GITHUB_TOKEN")))\r\n\r\n".utf8)
         let t0 = Date()
         _ = req.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
         var b = [UInt8](repeating: 0, count: 1)

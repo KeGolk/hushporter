@@ -301,6 +301,29 @@ public final class Server: @unchecked Sendable {
         }
     }
 
+    /// 1.0.3: a loopback gate answers only requests addressed to itself. A web page that points its own name at
+    /// 127.0.0.1 (DNS rebinding) reaches this port as a same-origin page, with its name in Host and, when the browser
+    /// sends one, in Origin; a page cannot set either. So: an origin-form target, exactly one Host that is this gate's
+    /// address with its exact port, and no Origin but this gate's own ("null" is foreign). CONNECT (interception) names
+    /// its target in Host, so only its Origin is judged. The approve base the user set is the gate's own address for the
+    /// approval page alone. Returns the reason for a refusal, or nil.
+    static func foreignAddress(_ raw: HTTP.Raw, port: Int, approveBase: String?) -> String? {
+        var hosts = ["127.0.0.1:\(port)", "localhost:\(port)", "[::1]:\(port)"]
+        var origins = hosts.map { "http://" + $0 }
+        if raw.target.hasPrefix("/_hushporter/approve/"), let b = approveBase.flatMap(URLComponents.init(string:)),
+           let scheme = b.scheme?.lowercased(), let h = b.host?.lowercased() {
+            let authority = (h.contains(":") ? "[\(h)]" : h) + (b.port.map { ":\($0)" } ?? "")
+            hosts.append(authority); origins.append(scheme + "://" + authority)
+        }
+        let named = { (n: String) in raw.headers.filter { $0.0.caseInsensitiveCompare(n) == .orderedSame }.map { $0.1.lowercased() } }
+        for o in named("Origin") where !origins.contains(o) { return "requests from a web page are refused: the gate takes none" }
+        if raw.method == "CONNECT" { return nil }
+        guard raw.target.hasPrefix("/") else { return "send the path only (origin-form), not a full URL" }
+        let host = named("Host")
+        guard host.count == 1, hosts.contains(host[0]) else { return "the Host header must be this gate's address, 127.0.0.1:\(port)" }
+        return nil
+    }
+
     /// Stand-in 6: the manifest, to the gate's loopback peers. A relay gives it only to a grant holder with a proof
     /// (not built yet), so for now it answers 401 there: the names, hosts and limits of a relay's keys are not public.
     func standInManifest(_ c: NWConnection, _ raw: HTTP.Raw) {
@@ -318,6 +341,11 @@ public final class Server: @unchecked Sendable {
             guard raw.target.hasPrefix("/") else { return reply(c, 400, "bad target") }
             raw.target = "/\(h)\(raw.target)"
         } else {
+            if relay == nil, let why = Server.foreignAddress(raw, port: port, approveBase: approveBase) {
+                // The header's text is not logged: it is the caller's, and could hold anything.
+                audit.write(raw.method, "-", "-", nil, 400, "not addressed to the gate")
+                return reply(c, 400, why, code: "bad-request")
+            }
             if raw.method == "CONNECT" { return connect(c, raw) }
             if raw.target.hasPrefix("/_hushporter/approve/") { return approvalPage(c, raw) }
             if raw.target == "/.well-known/stand-in" { return standInManifest(c, raw) }

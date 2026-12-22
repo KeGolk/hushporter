@@ -41,7 +41,7 @@ import Testing
         let (s, port, h) = try await start { if mode == "each" { $0.approve = true } else { $0.approveWrites = true }; $0.quota = 1 }
         for _ in 0..<2 {
             let t0 = Date()
-            let r = send(port, "POST /pay.example.test/v1/charges HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer \(h)\r\nContent-Length: 2\r\n\r\n", body: "{}")
+            let r = send(port, "POST /pay.example.test/v1/charges HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(h)\r\nContent-Length: 2\r\n\r\n", body: "{}")
             #expect(Date().timeIntervalSince(t0) < 1, "it waited")
             #expect(r.hasPrefix("HTTP/1.1 403"), "\(r.prefix(40))")
             #expect(r.lowercased().contains("sti-refusal: approval-denied"), "\(r.replacingOccurrences(of: "\r\n", with: " | ").prefix(400))")
@@ -49,7 +49,7 @@ import Testing
             // The second try is refused the same way, not for a spent quota of 1.
             #expect(!r.lowercased().contains("sti-refusal: quota"))
         }
-        #expect(!send(port, "POST /pay.example.test/v1/x HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer \(h)\r\nContent-Length: 1\r\n\r\n", body: "1").contains(secret))
+        #expect(!send(port, "POST /pay.example.test/v1/x HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(h)\r\nContent-Length: 1\r\n\r\n", body: "1").contains(secret))
         withExtendedLifetime(s) {}   // `_ = s` does not keep the server alive in an optimised build
     }
 }

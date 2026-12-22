@@ -39,7 +39,7 @@ import Testing
         let (s, port) = try await start()
         let body = Data(repeating: 0x61, count: Server.maxBody)
         // An unbound host: the decision runs (403 host-not-bound) only if the whole body was taken.
-        let (status, _) = exchange(port, head: "POST /unbound.example/x HTTP/1.1\r\nHost: g\r\nContent-Length: \(body.count)\r\n\r\n", body: body)
+        let (status, _) = exchange(port, head: "POST /unbound.example/x HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nContent-Length: \(body.count)\r\n\r\n", body: body)
         #expect(status?.hasPrefix("HTTP/1.1 403") == true, "\(status ?? "no answer")")
         withExtendedLifetime(s) {}   // `_ = s` does not keep the server alive in an optimised build
     }
@@ -47,7 +47,7 @@ import Testing
     @Test func aBodyOverMaxBodyIsRefusedFromItsLengthBeforeAnyOfItIsSent() async throws {
         let (s, port) = try await start()
         let t0 = Date()
-        let (status, raw) = exchange(port, head: "POST /api.example.test/x HTTP/1.1\r\nHost: g\r\nContent-Length: \(Server.maxBody + 1)\r\n\r\n", timeout: 3)
+        let (status, raw) = exchange(port, head: "POST /api.example.test/x HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nContent-Length: \(Server.maxBody + 1)\r\n\r\n", timeout: 3)
         #expect(status?.hasPrefix("HTTP/1.1 413") == true, "\(status ?? "no answer")")
         #expect(String(decoding: raw, as: UTF8.self).lowercased().contains("sti-refusal: too-large"))
         #expect(Date().timeIntervalSince(t0) < 2)
@@ -56,7 +56,7 @@ import Testing
 
     @Test func theManifestHasMaxBodyHandlesAndNoValue() async throws {
         let (s, port) = try await start()
-        let (status, raw) = exchange(port, head: "GET /.well-known/stand-in HTTP/1.1\r\nHost: g\r\n\r\n")
+        let (status, raw) = exchange(port, head: "GET /.well-known/stand-in HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n")
         #expect(status?.hasPrefix("HTTP/1.1 200") == true, "\(status ?? "no answer")")
         let text = String(decoding: raw, as: UTF8.self)
         #expect(!text.contains(secret))
@@ -74,7 +74,7 @@ import Testing
 
     @Test func aRelayDoesNotGiveItsManifestAway() async throws {
         let (s, port) = try await start(relay: [])
-        let (status, raw) = exchange(port, head: "GET /.well-known/stand-in HTTP/1.1\r\nHost: g\r\n\r\n")
+        let (status, raw) = exchange(port, head: "GET /.well-known/stand-in HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n")
         #expect(status?.hasPrefix("HTTP/1.1 401") == true, "\(status ?? "no answer")")
         #expect(!String(decoding: raw, as: UTF8.self).contains("GITHUB_TOKEN"))
         withExtendedLifetime(s) {}   // `_ = s` does not keep the server alive in an optimised build

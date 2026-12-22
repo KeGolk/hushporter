@@ -16,7 +16,7 @@ import Testing
         s.testUpstream = "http://127.0.0.1:9/{host}"
         let port = try await s.start()
         let h = try #require(gate.placeholder(for: "LOCK_KEY"))
-        let req = "GET /lock.example.test/v1/me HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer \(h)\r\n\r\n"
+        let req = "GET /lock.example.test/v1/me HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(h)\r\n\r\n"
         let send = ApprovalServerTests().send
         s.locked = true
         let r = send(port, req, "")

@@ -86,7 +86,7 @@ import Testing
         s.dial = r.dial
         let port = try await s.start()
         let h = try #require(gate.placeholder(for: "REBIND_KEY"))
-        let out = ApprovalServerTests().send(port, "GET /api.rebind.example/v1/me HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer \(h)\r\n\r\n")
+        let out = ApprovalServerTests().send(port, "GET /api.rebind.example/v1/me HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(h)\r\n\r\n")
         #expect(r.calls["api.rebind.example"] == 1, "resolved \(r.calls["api.rebind.example"] ?? 0) times")
         #expect(r.dialed == ["203.0.113.7:443"], "dialed \(r.dialed)")
         #expect(out.hasPrefix("HTTP/1.1 502"), "\(out.prefix(60))")
@@ -104,7 +104,7 @@ import Testing
         s.dial = r.dial
         let port = try await s.start()
         let h = try #require(gate.placeholder(for: "MINT_KEY"))
-        let out = ApprovalServerTests().send(port, "GET /api.rebind.example/v1/me HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer \(h)\r\n\r\n")
+        let out = ApprovalServerTests().send(port, "GET /api.rebind.example/v1/me HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(h)\r\n\r\n")
         #expect(r.calls["token.rebind.example"] == 1, "token host resolved \(r.calls["token.rebind.example"] ?? 0) times")
         #expect(r.dialed.first == "203.0.113.7:443" && !r.dialed.contains { $0.hasPrefix("127.") }, "dialed \(r.dialed)")
         #expect(out.hasPrefix("HTTP/1.1 502"), "\(out.prefix(60))")
