@@ -1139,7 +1139,11 @@ public final class Gate: @unchecked Sendable {
     }
 
     /// One field a caller wrote, as a log may hold it (`ScrubNeedles.logSafe`).
-    func logSafe(_ s: String) -> String { needles?.logSafe(s) ?? s }
+    /// C51: values first, then known token shapes, which the agent may have typed itself; a whole handle stays.
+    func logSafe(_ s: String) -> String {
+        let v = needles?.logSafe(s) ?? s
+        return String(decoding: Shapes.redact(Data(v.utf8), standIn: true), as: UTF8.self)
+    }
 
     /// A request's host and path, as a log may hold them. A value can hold a `/`, and then stands half in each.
     func logTarget(_ host: String, _ path: String) -> (host: String, path: String) {

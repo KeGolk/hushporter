@@ -216,12 +216,6 @@ final class Front: @unchecked Sendable {
             headLines.dropFirst().first { $0.lowercased().hasPrefix(n + ":") }.map { String($0.dropFirst(n.count + 1)).trimmingCharacters(in: .whitespaces) }
         }
         let payload = buf.subdata(in: from..<(from + length))
-        if target == "/.well-known/stand-in/statements" {
-            guard let remote = gate.remote else { return answer(c, 400, Data(#"{"error":"no custodian"}"#.utf8)) }
-            let why = remote.apply(statement: String(decoding: payload, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), now: clock.now())
-            return why == nil ? answer(c, 200, Data("{}".utf8))
-                : answer(c, 400, (try? JSONSerialization.data(withJSONObject: ["error": why!])) ?? Data(), refusal: "bad-statement")
-        }
         if !relay, target.hasPrefix("/.well-known/") {
             // The gate's own rules for its own paths (Stand-in 7.1 and 7.6), as Server applies them to the real gate.
             let first = headLines.first.map(String.init) ?? ""
@@ -236,13 +230,19 @@ final class Front: @unchecked Sendable {
                 return c.send(content: Data(h.utf8) + b, completion: .contentProcessed { _ in c.cancel() })
             }
             let path = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? target
-            if path == "/.well-known/stand-in", method != "GET" {
-                let h = "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            if path == "/.well-known/stand-in", method != "GET", method != "HEAD" {
+                let h = "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 return c.send(content: Data(h.utf8), completion: .contentProcessed { _ in c.cancel() })
             }
-            if path != "/.well-known/stand-in" {
+            if path != "/.well-known/stand-in", path != "/.well-known/stand-in/statements" {
                 return answer(c, 404, Data(#"{"error":"the gate has no such path"}"#.utf8))
             }
+        }
+        if target == "/.well-known/stand-in/statements" {
+            guard let remote = gate.remote else { return answer(c, 400, Data(#"{"error":"no custodian"}"#.utf8)) }
+            let why = remote.apply(statement: String(decoding: payload, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), now: clock.now())
+            return why == nil ? answer(c, 200, Data("{}".utf8))
+                : answer(c, 400, (try? JSONSerialization.data(withJSONObject: ["error": why!])) ?? Data(), refusal: "bad-statement")
         }
         if target.hasPrefix("/.well-known/stand-in") {
             // A relay's manifest goes only to a grant holder with a fresh proof, and names only the granted keys.

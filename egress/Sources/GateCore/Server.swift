@@ -370,11 +370,11 @@ public final class Server: @unchecked Sendable {
     /// (not built yet), so for now it answers 401 there: the names, hosts and limits of a relay's keys are not public.
     func standInManifest(_ c: NWConnection, _ raw: HTTP.Raw) {
         guard relay == nil else { return reply(c, 401, "the relay's manifest needs a grant and a proof", code: "consumer-proof") }
-        guard raw.method == "GET" else { return reply(c, 405, "GET the manifest", code: "bad-request", extra: "Allow: GET\r\n") }
+        guard raw.method == "GET" || raw.method == "HEAD" else { return reply(c, 405, "GET the manifest", code: "bad-request", extra: "Allow: GET, HEAD\r\n") }
         guard raw.body.isEmpty else { return reply(c, 400, "GET the manifest, with no body", code: "bad-request") }
         let body = gate.standInManifest(audience: approveBase ?? "http://127.0.0.1:\(port)", maxBody: Server.maxBody, receiptJWK: receipts?.publicJWK)
         let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-        c.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in c.cancel() })
+        c.send(content: Data(head.utf8) + (raw.method == "HEAD" ? Data() : body), completion: .contentProcessed { _ in c.cancel() })
     }
 
     func handle(_ c: NWConnection, _ raw: HTTP.Raw, _ box: Received, fixedHost: String? = nil) {
@@ -395,7 +395,8 @@ public final class Server: @unchecked Sendable {
             }
             if raw.method == "CONNECT" { return connect(c, raw) }
             if raw.target.hasPrefix("/_hushporter/approve/") { return approvalPage(c, raw) }
-            if raw.target == "/.well-known/stand-in" { return standInManifest(c, raw) }
+            // C60: a query changes nothing.
+            if raw.target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0] == "/.well-known/stand-in" { return standInManifest(c, raw) }
             // Stand-in 1.0.3 (7.6): no other well-known path is the gate's, and none is a site.
             if raw.target.hasPrefix("/.well-known/") { return reply(c, 404, "the gate has no such path") }
         }

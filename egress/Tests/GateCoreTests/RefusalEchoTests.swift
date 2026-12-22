@@ -17,6 +17,15 @@ import Testing
         }
     }
 
+    /// C51: a credential the agent typed in a path is cleaned from what the logs and receipts write, a handle is not.
+    @Test func aTypedCredentialLeavesTheLoggedPath() throws {
+        let g = try gate(), cred = "gh" + "p_" + String(repeating: "Ab1", count: 12), h = g.placeholder(for: "OPENAI")!
+        let t = g.logTarget("nowhere.example", "/x/\(cred)/y")
+        #expect(!t.path.contains(cred.dropFirst(4)), "\(t.path)")
+        #expect(t.path.hasPrefix("/x/") && t.path.hasSuffix("/y"), "\(t.path)")
+        #expect(g.logTarget("api.openai.com", "/v1/\(h)").path == "/v1/\(h)", "a handle in a path was cut")
+    }
+
     @Test func aSecondHandleInAnSTIHeaderIsOneHandle() throws {
         let g = try gate(), h = g.placeholder(for: "OPENAI")!
         for name in ["STI-Reason", "sti-note", "STI-Grant-Extra"] {
