@@ -5,60 +5,62 @@ import Foundation
 /// never given (another user's token in an API answer, a config file fetched over the gate) is not handed over either.
 public enum Shapes {
     // Stand-in 7.5's list, in its order: prefixes each issuer chose so scanners can find them, matched wherever they
-    // stand, the run taken greedily, at most 256 characters in all. Our extras (JWTs, AWS key ids) come after, so a
+    // stand, the run taken greedily. 1.0.3 (Stand-in's list of that release): no upper length where the issuer fixes
+    // none; the stream holds a whole run of token characters, up to 1 MiB. Our extras (JWTs, AWS key ids) come after, so a
     // listed shape that holds one (Mapbox's `sk.eyJ`) is taken whole first. The private key block comes first: the
     // CLI marks it; the gate (Stand-in mode) withholds the body instead (Scrubber).
     static let table: [(name: String, pattern: String, anchors: [String])] = [
         ("private key", #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----.*?-----END [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----"#, ["-----BEGIN "]),
-        // ghs_ first: GitHub's installation tokens since 2026-10 are ghs_, the app id, then a JWT with dots, about 520
-        // characters (github.blog changelog 2026-04-24); the older 36-character form is one of them. The stream holds a
-        // whole run of token characters, so the longer limit needs no change there.
-        ("github token", #"ghs_[A-Za-z0-9._-]{36,2044}|gh[pousr]_[A-Za-z0-9]{36,252}|github_pat_[A-Za-z0-9_]{22,245}"#, ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]),
-        ("gitlab token", #"glpat-[A-Za-z0-9_-]{20,250}"#, ["glpat-"]),
-        ("slack token", #"xox[abeoprs]-[A-Za-z0-9-]{10,251}"#, ["xoxa-", "xoxb-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-"]),
-        ("api key", #"sk-(?:proj|svcacct|admin|ant|None)-[A-Za-z0-9_-]{20,248}|sk-[A-Za-z0-9]{48}"#, ["sk-"]),
-        ("stripe key", #"[rs]k_(?:live|test)_[A-Za-z0-9]{16,248}"#, ["sk_live_", "sk_test_", "rk_live_", "rk_test_"]),
-        ("webhook secret", #"whsec_[A-Za-z0-9]{24,250}"#, ["whsec_"]),
+        // ghs_ and ghu_ first: GitHub's installation and user tokens since 2026-10 hold the app id and a JWT with dots,
+        // about 520 characters (github.blog changelog 2026-04-24); the older 36-character form is one of them.
+        ("github token", #"gh[su]_[A-Za-z0-9._-]{36,}|gh[por]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}"#, ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]),
+        ("gitlab token", #"glpat-[A-Za-z0-9_.-]{20,}"#, ["glpat-"]),
+        ("slack token", #"xox[abeoprs]-[A-Za-z0-9-]{10,}"#, ["xoxa-", "xoxb-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-"]),
+        ("api key", #"sk-(?:proj|svcacct|admin|ant|None)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{48}"#, ["sk-"]),
+        ("stripe key", #"[rs]k_(?:org|live|test)_[A-Za-z0-9_]{16,}"#, ["sk_live_", "sk_test_", "rk_live_", "rk_test_", "sk_org_", "rk_org_"]),
+        ("webhook secret", #"whsec_[A-Za-z0-9+/=_-]{24,}"#, ["whsec_"]),
         ("google api key", #"AIza[0-9A-Za-z_-]{35}"#, ["AIza"]),
-        ("google oauth token", #"ya29\.[0-9A-Za-z_-]{20,251}"#, ["ya29."]),
+        // 1.0.3, with Stand-in: Google's newer key form, from one user's report; the length is a guess.
+        ("google cloud key", #"AQ\.Ab[A-Za-z0-9_-]{30,}"#, ["AQ.Ab"]),
+        ("google oauth token", #"ya29\.[0-9A-Za-z_.-]{20,}"#, ["ya29."]),
         ("npm token", #"npm_[A-Za-z0-9]{36}"#, ["npm_"]),
         ("hugging face token", #"hf_[A-Za-z0-9]{34}"#, ["hf_"]),
         ("digitalocean token", #"dop_v1_[0-9a-f]{64}"#, ["dop_v1_"]),
         ("openrouter key", #"sk-or-v1-[0-9a-f]{64}"#, ["sk-or-v1-"]),
         ("groq key", #"gsk_[A-Za-z0-9]{52}"#, ["gsk_"]),
-        ("slack app token", #"xapp-[A-Za-z0-9-]{10,251}"#, ["xapp-"]),
+        ("slack app token", #"xapp-[A-Za-z0-9-]{10,}"#, ["xapp-"]),
         ("shopify token", #"shp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}"#, ["shpat_", "shpca_", "shppa_", "shpss_"]),
         ("sendgrid key", #"SG\.[A-Za-z0-9_.-]{66}"#, ["SG."]),
         ("linear key", #"lin_api_[A-Za-z0-9]{40}"#, ["lin_api_"]),
         ("linear oauth token", #"lin_oauth_[0-9a-f]{64}"#, ["lin_oauth_"]),
-        ("gitlab service token", #"gl(?:ptt|dt|rt|soat|cbt|imt|agent|oas|ft)-[A-Za-z0-9_-]{20,245}"#,
-         ["glptt-", "gldt-", "glrt-", "glsoat-", "glcbt-", "glimt-", "glagent-", "gloas-", "glft-"]),
-        ("grafana token", #"glsa_[A-Za-z0-9_]{32,64}"#, ["glsa_"]),
-        ("docker hub token", #"dckr_pat_[A-Za-z0-9_-]{20,64}"#, ["dckr_pat_"]),
-        ("pypi token", #"pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,230}"#, ["pypi-AgEIcHlwaS5vcmc"]),
-        ("figma token", #"figd_[A-Za-z0-9_-]{30,100}"#, ["figd_"]),
+        ("gitlab service token", #"gl(?:ptt|dt|rtr?|soat|cbt|imt|agent|oas|ft|jsrt|wt|ffct|hcat)-[A-Za-z0-9_.-]{20,}"#,
+         ["glptt-", "gldt-", "glrt-", "glrtr-", "glsoat-", "glcbt-", "glimt-", "glagent-", "gloas-", "glft-", "gljsrt-", "glwt-", "glffct-", "glhcat-"]),
+        ("grafana token", #"glsa_[A-Za-z0-9_]{32,}"#, ["glsa_"]),
+        ("docker hub token", #"dckr_(?:pat|oat)_[A-Za-z0-9_-]{20,}"#, ["dckr_pat_", "dckr_oat_"]),
+        ("pypi token", #"pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}"#, ["pypi-AgEIcHlwaS5vcmc"]),
+        ("figma token", #"figd_[A-Za-z0-9_-]{30,}"#, ["figd_"]),
         ("replicate token", #"r8_[A-Za-z0-9]{30,40}"#, ["r8_"]),
-        ("xai key", #"xai-[A-Za-z0-9]{60,100}"#, ["xai-"]),
-        ("perplexity key", #"pplx-[A-Za-z0-9]{40,60}"#, ["pplx-"]),
-        ("atlassian token", #"ATATT3[A-Za-z0-9_=-]{50,250}"#, ["ATATT3"]),
+        ("xai key", #"xai-[A-Za-z0-9]{60,}"#, ["xai-"]),
+        ("perplexity key", #"pplx-[A-Za-z0-9]{40,}"#, ["pplx-"]),
+        ("atlassian token", #"ATATT3[A-Za-z0-9_=-]{50,}"#, ["ATATT3"]),
         ("postman key", #"PMAK-[0-9a-f-]{59}"#, ["PMAK-"]),
-        ("doppler token", #"dp\.(?:pt|st|ct|sa|scim|audit)\.[A-Za-z0-9]{40,240}"#, ["dp.pt.", "dp.st.", "dp.ct.", "dp.sa.", "dp.scim.", "dp.audit."]),
+        ("doppler token", #"dp\.(?:pt|st|ct|sa|scim|audit)\.[A-Za-z0-9]{40,}"#, ["dp.pt.", "dp.st.", "dp.ct.", "dp.sa.", "dp.scim.", "dp.audit."]),
         ("pulumi token", #"pul-[0-9a-f]{40}"#, ["pul-"]),
-        ("sentry token", #"sntrys_[A-Za-z0-9+/=_-]{50,245}|sntryu_[0-9a-f]{64}"#, ["sntrys_", "sntryu_"]),
+        ("sentry token", #"sntrys_[A-Za-z0-9+/=_-]{50,}|sntryu_[0-9a-f]{64}"#, ["sntrys_", "sntryu_"]),
         ("databricks token", #"dapi[0-9a-f]{32}"#, ["dapi"]),
         ("digitalocean oauth token", #"do[or]_v1_[0-9a-f]{64}"#, ["doo_v1_", "dor_v1_"]),
         ("netlify token", #"nfp_[A-Za-z0-9]{36}"#, ["nfp_"]),
-        ("supabase token", #"sbp_[0-9a-f]{40}"#, ["sbp_"]),
-        ("mapbox secret token", #"sk\.eyJ[A-Za-z0-9_.-]{30,250}"#, ["sk.eyJ"]),
-        ("square token", #"sq0(?:atp|csp)-[A-Za-z0-9_-]{22,60}"#, ["sq0atp-", "sq0csp-"]),
-        ("vault token", #"hv[sbr]\.[A-Za-z0-9_-]{24,250}"#, ["hvs.", "hvb.", "hvr."]),
+        ("supabase token", #"sbp_[A-Za-z0-9_]{40,}|sb_secret_[A-Za-z0-9_-]{20,}"#, ["sbp_", "sb_secret_"]),
+        ("mapbox secret token", #"sk\.eyJ[A-Za-z0-9_.-]{30,}"#, ["sk.eyJ"]),
+        ("square token", #"sq0(?:atp|csp)-[A-Za-z0-9_-]{22,}"#, ["sq0atp-", "sq0csp-"]),
+        ("vault token", #"hv[sbr]\.[A-Za-z0-9_-]{24,}"#, ["hvs.", "hvb.", "hvr."]),
         // Stand-in 7.5, 2026-12-02 (suite 976560d): Tailscale `tskey-api-`, `-auth-`, `-client-`, `-scim-`, `-webhook-`
         // and the older untyped `tskey-k`. An API token creates auth keys and returns them as `key`.
-        ("tailscale key", #"tskey-[A-Za-z0-9_-]{20,245}"#, ["tskey-"]),
+        ("tailscale key", #"tskey-[A-Za-z0-9_-]{20,}"#, ["tskey-"]),
         // 2026: Cloudflare's scannable tokens, a prefix, 40 characters and a checksum (developers.cloudflare.com, Token
         // formats): cfk_ global key, cfut_ user token, cfat_ account token, cfoat_ Wrangler's OAuth token; cfast_ was seen
         // too. The older forms have no prefix and stay with the vault scrubber.
-        ("cloudflare token", #"cf(?:k|ut|at|oat|ast)_[A-Za-z0-9_-]{40,250}"#, ["cfk_", "cfut_", "cfat_", "cfoat_", "cfast_"]),
+        ("cloudflare token", #"cf(?:k|ut|at|oat|ast)_[A-Za-z0-9_-]{40,}"#, ["cfk_", "cfut_", "cfat_", "cfoat_", "cfast_"]),
         // Ours, beyond the list (SPEC 7.5 allows more): lookbehinds keep them off longer words.
         ("jwt", #"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}"#, ["eyJ"]),
         ("aws access key id", #"(?<![A-Z0-9])(AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])"#, ["AKIA", "ASIA"]),
@@ -113,12 +115,29 @@ public enum Shapes {
         guard wanted.contains(true), var s = String(data: d, encoding: .isoLatin1) else { return d }
         var hit = false
         for (i, (mark, re)) in compiled.enumerated() where wanted[i] {
-            let r = NSRange(s.startIndex..., in: s)
-            guard re.firstMatch(in: s, range: r) != nil else { continue }
-            s = re.stringByReplacingMatches(in: s, range: r, withTemplate: NSRegularExpression.escapedTemplate(for: String(decoding: standIn ? credential : mark, as: UTF8.self)))
+            let ns = s as NSString
+            let found = re.matches(in: s, range: NSRange(location: 0, length: ns.length)).filter { !isHandle(ns, $0.range) }
+            guard !found.isEmpty else { continue }
+            let m = String(decoding: standIn ? credential : mark, as: UTF8.self)
+            let out = NSMutableString(string: ns)
+            for f in found.reversed() { out.replaceCharacters(in: f.range, with: m) }
+            s = out as String
             hit = true
         }
         return hit ? (s.data(using: .isoLatin1) ?? d) : d
+    }
+
+    /// 1.0.3: a handle the gate gave out, with or without the prefix that makes it look like the vendor's token, is not
+    /// a credential. Only a whole one: the match must be exactly a prefix (up to 16 letters, digits, - or _, ending in
+    /// - or _, as `hushporter` takes one) and a well-formed handle, with no letter or digit after it. A real token that
+    /// holds `sti1_`, or runs on past a handle, is cut.
+    static let handleWhole = try! NSRegularExpression(pattern: #"^(?:[A-Za-z0-9_-]{0,15}[_-])?sti1_[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}$"#)
+
+    static func isHandle(_ s: NSString, _ r: NSRange) -> Bool {
+        guard r.length <= 16 + 5 + 64 + 1 + 30 + 1, r.length >= 37 else { return false }
+        let end = r.location + r.length
+        if end < s.length, let c = UnicodeScalar(s.character(at: end)), c.isASCII, CharacterSet.alphanumerics.contains(c) { return false }
+        return handleWhole.firstMatch(in: s.substring(with: r), range: NSRange(location: 0, length: r.length)) != nil
     }
 
     /// Whether `d` holds the literal of any shape but the private key block: the cheap test before `holdsAny`.
@@ -131,7 +150,7 @@ public enum Shapes {
         w[0] = false
         guard w.contains(true), let s = String(data: d, encoding: .isoLatin1) else { return false }
         let r = NSRange(s.startIndex..., in: s)
-        return compiled.indices.contains { w[$0] && compiled[$0].1.firstMatch(in: s, range: r) != nil }
+        return compiled.indices.contains { i in w[i] && compiled[i].1.matches(in: s, range: r).contains { !isHandle(s as NSString, $0.range) } }
     }
 
     /// How much of a stream buffer can go out now without cutting a shape in two: not past the start of an

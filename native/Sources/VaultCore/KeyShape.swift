@@ -16,7 +16,7 @@ public enum KeyShape {
 
     // ponytail: prefixes and lengths from each provider's docs. A format change gets a warning, never a refusal, so a
     // stale row costs one extra click.
-    static let github = #"^(ghs_[A-Za-z0-9._-]{36,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|[0-9a-f]{40})$"#
+    static let github = #"^(gh[su]_[A-Za-z0-9._-]{36,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|[0-9a-f]{40})$"#
     static let providers: [Provider] = [
         .init(name: "a GitHub token", hint: "they start with ghp_, github_pat_, gho_, ghu_, ghs_ or ghr_",
               fits: { $0.contains("GITHUB") || $0.hasPrefix("GH_") }, pattern: github),

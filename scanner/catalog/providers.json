@@ -316,6 +316,19 @@
       "liveCheck": true
     },
     {
+      "kind": "google cloud key",
+      "provider": "Google",
+      "name": "GOOGLE_API_KEY",
+      "hosts": [],
+      "generator": {
+        "prefix": "AQ.Ab",
+        "alphabet": "alnum_-",
+        "length": 40
+      },
+      "hostNote": "a newer Google key form from one user's report; its length is a guess",
+      "liveCheck": false
+    },
+    {
       "kind": "google oauth token",
       "provider": "Google OAuth",
       "name": "GOOGLE_OAUTH_TOKEN",
@@ -722,7 +735,21 @@
         "alphabet": "hex",
         "length": 40
       },
-      "liveCheck": false
+      "liveCheck": false,
+      "variants": [
+        {
+          "prefix": "sb_secret_",
+          "provider": "Supabase",
+          "name": "SUPABASE_SECRET_KEY",
+          "hosts": [],
+          "generator": {
+            "prefix": "sb_secret_",
+            "alphabet": "alnum_-",
+            "length": 32
+          },
+          "liveCheck": false
+        }
+      ]
     },
     {
       "kind": "mapbox secret token",

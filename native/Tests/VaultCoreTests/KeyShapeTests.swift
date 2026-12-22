@@ -20,6 +20,8 @@ let anthropic = "sk-ant-api03-" + String(repeating: "c", count: 40)
     #expect(KeyShape.warning(name: "STRIPE_SECRET_KEY", value: "sk_test_" + String(repeating: "f", count: 24)) == nil)
     // GitHub's installation token since 2026-10 holds an app id and a JWT, with dots.
     #expect(KeyShape.warning(name: "GITHUB_TOKEN", value: ghsNew) == nil)
+    // Stand-in 1.0.3: the user token (ghu_) takes the same form.
+    #expect(KeyShape.warning(name: "GITHUB_TOKEN", value: "ghu_" + ghsNew.dropFirst(4)) == nil)
     // Cloudflare: the scannable forms and the older 40-character token.
     #expect(KeyShape.warning(name: "CLOUDFLARE_API_TOKEN", value: "cfut_" + String(repeating: "g", count: 40) + "0a1b2c3d") == nil)
     #expect(KeyShape.warning(name: "CLOUDFLARE_API_TOKEN", value: String(repeating: "h", count: 40)) == nil)

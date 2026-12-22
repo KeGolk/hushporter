@@ -13,6 +13,8 @@ import Testing
         ("pypi-AgEIcHlwaS5vcmc", "a", 230), ("ATATT3", "a", 250), ("dp.audit.", "a", 240), ("sntrys_", "a", 245),
         ("sk.eyJ", "a", 250), ("hvs.", "a", 250), ("tskey-", "a", 245),
         ("ghs_", "a", 2044), ("ghs_1_eyJ.", "b", 2034), ("cfut_", "a", 250), ("cfoat_", "a", 250),
+        ("ghu_1_eyJ.", "c", 2500), ("tskey-", "d", 2400), ("xapp-", "e", 3000), ("AQ.Ab", "f", 2100), ("sb_secret_", "g", 2200),
+        ("dckr_oat_", "h", 2050), ("glrtr-", "i", 2000), ("sk_org_", "j", 2600), ("sk-proj-", "k", 5000),
     ]
 
     @Test(arguments: [1, 3, 255, 256, 4096]) func greatestLength(chunk: Int) {
