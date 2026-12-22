@@ -29,9 +29,12 @@ enum StandinRun {
         let receipts = Receipts(path: path, key: (r["key_hex"] as? String).flatMap(hex))
         let names = Array(rest[2..<dash]), argv = Array(rest[(dash + 1)...])
 
+        // What the agent typed may hold a value: it is taken out of the receipt and the refusal.
+        let needles = ScrubNeedles(secrets: keys.values.map { (name: $0.name, value: $0.value) })
         switch decide(keys, names: names, argv: argv) {
-        case .refuse(let code, let detail):
-            guard receipts.write(["decision": "refuse", "code": code, "names": names, "program": argv.first ?? ""]) else { refused("audit-failed", "the receipt could not be written; nothing ran") }
+        case .refuse(let code, let said):
+            let detail = needles.logSafe(said)
+            guard receipts.write(["decision": "refuse", "code": code, "names": names.map(needles.logSafe), "program": needles.logSafe(argv.first ?? "")]) else { refused("audit-failed", "the receipt could not be written; nothing ran") }
             refused(code, detail)
         case .run(let real, let ks):
             guard receipts.write(["decision": "run", "names": names, "program": real, "argv_sha256": argvDigest(Array(argv.dropFirst())), "exposure": "E2"]) else {
