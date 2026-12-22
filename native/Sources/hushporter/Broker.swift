@@ -7,7 +7,8 @@ enum Broker {
     struct Request {
         var names: [String] = []
         var stdinTemplate: String?
-        /// S19: what the agent says the run is for; shown on the approval card as "Agent says" and logged.
+        /// S19: what the agent says the run is for; shown on the approval card as "Agent says" and logged, each cut to
+        /// 200 characters where it is used: the log masks it first.
         var reason: String?
         var argv: [String] = []
     }
@@ -19,7 +20,7 @@ enum Broker {
             let a = args[i]
             if a == "--" { r.argv = Array(args[(i + 1)...]); break }
             if a == "--stdin", i + 1 < args.count { r.stdinTemplate = args[i + 1]; i += 2; continue }
-            if a == "--reason", i + 1 < args.count { r.reason = String(Display.safe(args[i + 1]).prefix(200)); i += 2; continue }
+            if a == "--reason", i + 1 < args.count { r.reason = Display.safe(args[i + 1]); i += 2; continue }
             guard KeyName.isValid(a) else { return nil }
             r.names.append(a)
             i += 1
@@ -109,7 +110,7 @@ enum Broker {
             toAsk = []
         }
         if !toAsk.isEmpty {
-            switch ApproveFlow.present(keys: toAsk, program: program, command: commandLine, claudeRan: claudeRan, policy: policy, changed: changed, agentSays: reason) {
+            switch ApproveFlow.present(keys: toAsk, program: program, command: commandLine, claudeRan: claudeRan, policy: policy, changed: changed, agentSays: reason.map { String($0.prefix(200)) }) {
             case .cancelled:
                 Audit.log(.init(kind: "run", key: toAsk.joined(separator: ","), program: program, command: commandLine, outcome: "cancelled"))
                 fail("you declined \(toAsk.joined(separator: ", ")) for \(program)", code: 77)
@@ -140,7 +141,7 @@ enum Broker {
         }
         if let cache { policy.fingerprints = cache }
         try? Store.save(policy)
-        Audit.log(.init(kind: "run", key: names.joined(separator: ","), program: program, command: commandLine, outcome: "allowed", reason: reason.map { "agent says: \($0)" }, pass: passID, values: values))
+        Audit.log(.init(kind: "run", key: names.joined(separator: ","), program: program, command: commandLine, outcome: "allowed", reason: reason.map { "agent says: " + Audit.typed($0, values: values, limit: 200) }, pass: passID, values: values))
         return (policy, values)
     }
 

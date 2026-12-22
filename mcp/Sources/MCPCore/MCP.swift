@@ -386,7 +386,7 @@ public final class MCPServer: @unchecked Sendable {
         } else if k.query == nil {
             r.setValue(k.format.replacingOccurrences(of: "{value}", with: k.placeholder), forHTTPHeaderField: k.header)
         }
-        if let why = a["reason"] as? String { r.setValue(String(why.prefix(200)), forHTTPHeaderField: "X-Hushporter-Reason") }
+        if let why = a["reason"] as? String { r.setValue(MCPServer.reason(why), forHTTPHeaderField: "X-Hushporter-Reason") }
         try await StdioRequests.aboutToSend(asks: k.asks)
         return try await fetch(r)
     }
@@ -401,7 +401,7 @@ public final class MCPServer: @unchecked Sendable {
         case "run_with_keys":
             guard let keys = a["keys"] as? [String], !keys.isEmpty, let program = a["program"] as? String else { throw ToolError("keys and program are required") }
             guard keys.allSatisfy({ $0.range(of: "^[A-Za-z0-9_]+$", options: .regularExpression) != nil }) else { throw ToolError("bad key name") }
-            let why = (a["reason"] as? String).map { ["--reason", String($0.prefix(200))] } ?? []
+            let why = (a["reason"] as? String).map { ["--reason", MCPServer.reason($0)] } ?? []
             let (code, out) = try await run(["run"] + why + keys + ["--", program] + (a["args"] as? [String] ?? []))
             return "exit \(code)\n\(String(out.prefix(MCPServer.maxBody)))"
         case "request_key":
@@ -409,7 +409,7 @@ public final class MCPServer: @unchecked Sendable {
             guard let name = a["name"] as? String, name.range(of: "^[A-Z][A-Z0-9_]{1,63}$", options: .regularExpression) != nil else { throw ToolError("name must be like OPENAI_API_KEY") }
             var args = ["add", name]
             if let h = a["host"] as? String, h.range(of: "^[A-Za-z0-9.-]{1,253}$", options: .regularExpression) != nil { args += ["--host", h.lowercased()] }
-            if let why = a["reason"] as? String { args += ["--reason", String(why.prefix(200))] }
+            if let why = a["reason"] as? String { args += ["--reason", MCPServer.reason(why)] }
             let (code, _) = try await run(args)
             return code == 0 ? "stored \(name). It is usable once the user starts the gate with it (hushporter gate \(name)); call list_keys then."
                              : "not stored (the user cancelled or the panel failed, exit \(code))"
@@ -417,6 +417,14 @@ public final class MCPServer: @unchecked Sendable {
             guard let t = await apiTools().first(where: { $0.name == name }) else { throw UnknownTool() }
             return try await callApi(t, a)
         }
+    }
+
+    /// The agent's reason as it is handed on. The gate and `hushporter` mask what looks like a value and then cut to 200
+    /// characters; this server knows neither values nor shapes, so its own bound is far behind theirs and ends at a space.
+    static func reason(_ s: String) -> String {
+        guard s.count > 2000 else { return s }
+        let cut = s.prefix(2000)
+        return String(cut.lastIndex(where: \.isWhitespace).map { cut[..<$0] } ?? cut.prefix(0))
     }
 
     /// Placeholders are not secrets, but there is no reason to echo them back into the model either.

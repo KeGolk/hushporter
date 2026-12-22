@@ -39,6 +39,14 @@ struct AuditTypedValueTests {
         }
     }
 
+    /// The agent's reason is cut to 200 characters for the log: masked first, whatever stands across the cut.
+    @Test func aReasonCutInAValueLeavesNoPart() {
+        let pad = String(repeating: "word ", count: 38)   // what follows starts at character 190
+        #expect(!Audit.typed(pad + Self.typed, limit: 200).contains("Zq7"))
+        #expect(!Audit.typed(pad + "pw/ann+Lee=4471x", values: [("DB", "pw/ann+Lee=4471x")], limit: 200).contains("pw/"))
+        #expect(Audit.typed(pad + "plain words here", limit: 200) == pad + "plain word")
+    }
+
     @Test func aPlainCommandStaysAsItWas() throws {
         let c = "psql -c 'select 1' --host db.example.com [secret DB]"
         #expect(Audit.Entry(kind: "run", command: c, outcome: "allowed").command == c)

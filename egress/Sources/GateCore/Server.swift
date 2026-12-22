@@ -438,8 +438,10 @@ public final class Server: @unchecked Sendable {
         // Stand-in 8: STI-Reason is percent-encoded UTF-8, cleaned for the card (AgentSays); X-Hushporter-Reason is the
         // older plain form.
         let says = headers.first { $0.0.caseInsensitiveCompare("STI-Reason") == .orderedSame }.flatMap { AgentSays.decodeCounting($0.1) }
-        let reason = says.map { String(Display.safe($0.text).prefix(200)) } ?? headers.first { $0.0.caseInsensitiveCompare("X-Hushporter-Reason") == .orderedSame }
-            .map { String(Display.safe($0.1).prefix(200)) }
+        // For the log and the notification: masked first, then cut. Cut first, a value the agent typed leaves its start.
+        let typed = headers.first { $0.0.caseInsensitiveCompare("STI-Reason") == .orderedSame }.flatMap { AgentSays.decodeWhole($0.1) }
+            ?? headers.first { $0.0.caseInsensitiveCompare("X-Hushporter-Reason") == .orderedSame }?.1
+        let reason = typed.map { String(gate.logSafe(Display.safe($0)).prefix(200)) }
         // Proxy-Authorization reaches Gate.decide (a handle in it is refused) and is dropped from every forward there.
         // C45: Trailer, Expect and every header a Connection header names go too (Gate.forThisHop), so the decision reads
         // the request as it is sent on.

@@ -42,16 +42,12 @@ public enum Audit {
         /// The use pass (docs/specs/pass-design.md) that answered instead of a panel: its id, nothing else.
         public var pass: String?
 
-        /// `values`: the keys the caller already holds. Their values, in any form `ScrubNeedles.logSafe` knows, and then
-        /// known token shapes come out of what the caller typed, before the cut: a cut one would leave its start.
+        /// `values`: the keys the caller already holds, taken out of what was typed (`Audit.typed`).
         public init(kind: String, key: String? = nil, program: String? = nil, command: String? = nil, outcome: String, reason: String? = nil,
                     via: String? = nil, parent: String? = nil, pass: String? = nil, values: [(String, String)] = []) {
-            let needles = values.isEmpty ? nil : ScrubNeedles(secrets: values.map { (name: $0.0, value: $0.1) })
-            func safe(_ s: String?) -> String? {
-                s.map { String(decoding: Shapes.redact(Data((needles?.logSafe($0) ?? $0).utf8)), as: UTF8.self) }
-            }
-            self.at = Date(); self.kind = kind; self.key = key; self.program = safe(program)
-            self.command = safe(command).map { String($0.prefix(400)) }; self.outcome = outcome; self.reason = safe(reason)
+            self.at = Date(); self.kind = kind; self.key = key; self.program = program.map { Audit.typed($0, values: values) }
+            self.command = command.map { Audit.typed($0, values: values, limit: 400) }; self.outcome = outcome
+            self.reason = reason.map { Audit.typed($0, values: values) }
             self.via = via; self.parent = parent; self.pass = pass
         }
 
@@ -60,6 +56,13 @@ public enum Audit {
             Entry(kind: "store", key: name, outcome: "allowed", reason: (replacing ? "replaced" : "added") + " in \(via)",
                   via: via, parent: parent.map { String(($0 as NSString).lastPathComponent.prefix(64)) })
         }
+    }
+
+    /// Text someone typed, as the log may hold it: the values given, in any form `ScrubNeedles.logSafe` knows, and then
+    /// known token shapes are masked, and only then is it cut. Cut first, a value would leave its start.
+    public static func typed(_ s: String, values: [(String, String)] = [], limit: Int = .max) -> String {
+        let v = values.isEmpty ? s : ScrubNeedles(secrets: values.map { (name: $0.0, value: $0.1) }).logSafe(s)
+        return String(String(decoding: Shapes.redact(Data(v.utf8)), as: UTF8.self).prefix(limit))
     }
 
     /// S18: signs the chain's head with a key only the installed hushporter binary can read. Nil in the gate, the

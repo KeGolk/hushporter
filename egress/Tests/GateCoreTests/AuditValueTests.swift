@@ -111,6 +111,43 @@ import Testing
         #expect(!safe.contains(other) && safe.contains("api.example.test/[credential] key=GITHUB_TOKEN"))
     }
 
+    /// The agent's reason is cut to 200 characters. A value or a token across the cut must not leave its start there, in
+    /// the log or in what the notification command is told (that one can leave this Mac).
+    @Test(arguments: ["X-Hushporter-Reason", "STI-Reason"]) func aReasonCutInAValueLeavesNoPart(_ header: String) async throws {
+        let token = "gh" + "p_" + (0..<36).map { _ in String("ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789".randomElement()!) }.joined()
+        for typed in [plain, token] {
+            let dir = try AuditFileTests.folder(), url = dir.appendingPathComponent("audit.log"), told = dir.appendingPathComponent("told")
+            let script = dir.appendingPathComponent("notify.sh")
+            try "#!/bin/sh\nprintf '%s' \"$1\" > '\(told.path).part' && mv '\(told.path).part' '\(told.path)'\n".write(to: script, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+            var g = Grant(name: "PAY_KEY", value: plain, hosts: ["pay.example.test"])
+            g.approve = true
+            let gate = try Gate(grants: [g])
+            let s = try Server(gate: gate, host: "127.0.0.1", port: 0, relay: nil, audit: Audit(url: url))
+            s.reportRejections = false
+            s.testUpstream = "http://127.0.0.1:9/{host}"
+            s.notifyCommand = script.path
+            let port = try await s.start()
+            defer { s.stop() }
+            let reason = String(repeating: "word ", count: 37) + typed + " and more"   // the value starts at character 185
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+            var a = sockaddr_in(); a.sin_family = sa_family_t(AF_INET); a.sin_port = UInt16(port).bigEndian; a.sin_addr.s_addr = inet_addr("127.0.0.1")
+            _ = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+            let sent = header == "STI-Reason" ? reason.replacingOccurrences(of: " ", with: "%20") : reason
+            let req = Data("GET /pay.example.test/v1 HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(gate.placeholder(for: "PAY_KEY")!)\r\n\(header): \(sent)\r\n\r\n".utf8)
+            _ = req.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
+            let until = Date() + 60
+            while !FileManager.default.fileExists(atPath: told.path), Date() < until { try await Task.sleep(for: .milliseconds(20)) }
+            close(fd)
+            let log = try String(contentsOf: url, encoding: .utf8), said = try String(contentsOf: told, encoding: .utf8)
+            for (what, text) in [("the log", log), ("the notification", said)] {
+                #expect(text.contains("agent says: word word"), "\(what) has no reason")
+                #expect(!text.contains(typed.prefix(8)), "\(what) holds the start of what was typed")
+            }
+        }
+    }
+
     /// Lines an earlier version wrote are cleaned where they stand; every other byte stays, and so does a line that
     /// another gate appends.
     @Test func earlierLinesAreCleanedInPlace() async throws {

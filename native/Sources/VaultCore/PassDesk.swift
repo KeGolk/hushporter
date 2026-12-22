@@ -467,7 +467,7 @@ public final class PassDesk: @unchecked Sendable {
         let kind: FullPassJournal.Entry.Kind
         let what: String
         switch c.kind {
-        case .rule: kind = .rule; what = String(c.args.dropFirst().joined(separator: " ").prefix(200))
+        case .rule: kind = .rule; what = Audit.typed(c.args.dropFirst().joined(separator: " "), limit: 200)
         case .put: kind = old == nil ? .added : .replaced; what = old == nil ? "added" : "new value"
         case .forget: kind = .forgot; what = "forgotten"
         }

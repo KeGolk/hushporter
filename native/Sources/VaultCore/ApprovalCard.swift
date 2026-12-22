@@ -91,11 +91,14 @@ public enum AgentSays {
         return cleanCounting(s)
     }
 
+    /// The whole header, cleaned and not cut, for a log that masks it first.
+    public static func decodeWhole(_ header: String) -> String? { header.removingPercentEncoding.map { cleanCounting($0, limit: .max).text } }
+
     /// Control, zero-width and bidi characters go, each run replaced by one space; cut to 500 code points.
     public static func clean(_ s: String) -> String { cleanCounting(s).text }
 
     /// `clean`, plus how many of those characters it took out (text cut at 500 is not counted: it was not hidden).
-    public static func cleanCounting(_ s: String) -> (text: String, removed: Int) {
+    public static func cleanCounting(_ s: String, limit: Int = 500) -> (text: String, removed: Int) {
         var out = String.UnicodeScalarView()
         var inRun = false
         var removed = 0
@@ -112,6 +115,6 @@ public enum AgentSays {
             inRun = false
             out.append(u)
         }
-        return (String(String.UnicodeScalarView(out.prefix(500))), removed)
+        return (String(String.UnicodeScalarView(out.prefix(limit))), removed)
     }
 }
