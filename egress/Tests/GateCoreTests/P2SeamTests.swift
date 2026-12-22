@@ -65,7 +65,7 @@ import Testing
         func resolve(_ host: String) -> [String] {
             lock.withLock {
                 calls[host, default: 0] += 1
-                return calls[host] == 1 ? ["203.0.113.7"] : ["127.0.0.1"]
+                return calls[host] == 1 ? ["93.184.215.14"] : ["127.0.0.1"]
             }
         }
         /// Records the address and sends the attempt to a closed local port, so it fails at once.
@@ -88,7 +88,7 @@ import Testing
         let h = try #require(gate.placeholder(for: "REBIND_KEY"))
         let out = ApprovalServerTests().send(port, "GET /api.rebind.example/v1/me HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(h)\r\n\r\n")
         #expect(r.calls["api.rebind.example"] == 1, "resolved \(r.calls["api.rebind.example"] ?? 0) times")
-        #expect(r.dialed == ["203.0.113.7:443"], "dialed \(r.dialed)")
+        #expect(r.dialed == ["93.184.215.14:443"], "dialed \(r.dialed)")
         #expect(out.hasPrefix("HTTP/1.1 502"), "\(out.prefix(60))")
         withExtendedLifetime(s) {}
     }
@@ -106,7 +106,7 @@ import Testing
         let h = try #require(gate.placeholder(for: "MINT_KEY"))
         let out = ApprovalServerTests().send(port, "GET /api.rebind.example/v1/me HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(h)\r\n\r\n")
         #expect(r.calls["token.rebind.example"] == 1, "token host resolved \(r.calls["token.rebind.example"] ?? 0) times")
-        #expect(r.dialed.first == "203.0.113.7:443" && !r.dialed.contains { $0.hasPrefix("127.") }, "dialed \(r.dialed)")
+        #expect(r.dialed.first == "93.184.215.14:443" && !r.dialed.contains { $0.hasPrefix("127.") }, "dialed \(r.dialed)")
         #expect(out.hasPrefix("HTTP/1.1 502"), "\(out.prefix(60))")
         withExtendedLifetime(s) {}
     }
@@ -118,7 +118,7 @@ import Testing
         pg.dial = r.dial
         #expect(pg.connectUpstream() == nil)
         #expect(r.calls["db.rebind.example"] == 1, "resolved \(r.calls["db.rebind.example"] ?? 0) times")
-        #expect(r.dialed == ["203.0.113.7:5432"], "dialed \(r.dialed)")
+        #expect(r.dialed == ["93.184.215.14:5432"], "dialed \(r.dialed)")
         // A name whose first answer is private is refused before any connection.
         let pg2 = try T.pgGate(host: "db2.rebind.example", tls: "require")
         let r2 = Rebinder()
@@ -130,9 +130,9 @@ import Testing
     }
 
     @Test func pinnedPlanRefusesAnyPrivateAnswerAndKeepsAPrivateNameTheUserChose() {
-        #expect(Pinned.plan(host: "a.example", check: true) { _ in ["203.0.113.7", "10.0.0.1"] }.refusal != nil)
+        #expect(Pinned.plan(host: "a.example", check: true) { _ in ["93.184.215.14", "10.0.0.1"] }.refusal != nil)
         #expect(Pinned.plan(host: "a.example", check: true) { _ in [] }.refusal != nil)
-        #expect(Pinned.plan(host: "a.example", check: true) { _ in ["203.0.113.7", "2001:db8::1"] }.addresses == ["203.0.113.7", "2001:db8::1"])
+        #expect(Pinned.plan(host: "a.example", check: true) { _ in ["93.184.215.14", "2606:4700::1111"] }.addresses == ["93.184.215.14", "2606:4700::1111"])
         #expect(Pinned.plan(host: "db.internal", check: true) { _ in ["10.1.2.3"] }.addresses == ["10.1.2.3"])
         var called = false
         #expect(Pinned.plan(host: "10.1.2.3", check: true) { _ in called = true; return [] }.addresses == ["10.1.2.3"])

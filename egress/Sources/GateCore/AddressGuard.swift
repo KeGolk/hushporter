@@ -25,7 +25,14 @@ public enum AddressGuard {
         if b[0..<6] == [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01],
            privateV4(UInt32(b[6]) << 24 | UInt32(b[7]) << 16 | UInt32(b[9]) << 8 | UInt32(b[10])) { return true }
         if b[0] & 0xfe == 0xfc { return true }                                        // fc00::/7
-        if b[0] == 0xfe && b[1] & 0xc0 == 0x80 { return true }                        // fe80::/10
+        if b[0] == 0xfe && b[1] & 0x80 == 0x80 { return true }                        // fe80::/10, fec0::/10 (old site-local)
+        // 1.0.3: special-purpose space no public API lives in. 2001::/23 is the IETF protocol block (Teredo 2001::/32,
+        // which carries an obfuscated IPv4 address, benchmarking 2001:2::/48, ORCHID 2001:10::/28 and the rest).
+        if b[0] == 0x20 && b[1] == 0x01 && b[2] & 0xfe == 0x00 { return true }        // 2001::/23
+        if b[0..<4] == [0x20, 0x01, 0x0d, 0xb8] { return true }                        // 2001:db8::/32 documentation
+        if b[0] == 0x3f && b[1] == 0xff && b[2] & 0xf0 == 0x00 { return true }         // 3fff::/20 documentation
+        if b[0] == 0x5f && b[1] == 0x00 { return true }                                // 5f00::/16 SRv6 SIDs
+        if b[0..<6] == [0x01, 0x00, 0x00, 0x00, 0x00, 0x00] { return true }            // 100::/48 discard and dummy
         if b[0] == 0xff { return true }                                               // multicast
         return false
     }
@@ -34,6 +41,9 @@ public enum AddressGuard {
         let o1 = a >> 24, o2 = (a >> 16) & 0xff
         return o1 == 0 || o1 == 10 || o1 == 127 || (o1 == 169 && o2 == 254) || (o1 == 172 && (16...31).contains(o2))
             || (o1 == 192 && o2 == 168) || (o1 == 100 && (64...127).contains(o2)) || (o1 == 198 && (18...19).contains(o2)) || o1 >= 224
+            // 1.0.3: IETF protocol (192.0.0.0/24), documentation (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) and
+            // the 6to4 relay (192.88.99.0/24).
+            || [0xC00000, 0xC00002, 0xC63364, 0xCB0071, 0xC05863].contains(a >> 8)
     }
 
     /// A host the user bound on purpose to their own network: an address in a private range, or a local-only name.
