@@ -150,7 +150,7 @@
   "references": {
     "note": "already safe: never a finding, also when inside a shape hit (N1 prefix placeholders such as sk-proj-sti1_...)",
     "standInHandleParity": "Gate.pattern",
-    "standInHandle": "(?<![A-Za-z0-9])(sti1_)[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}(?![A-Za-z0-9])|(hp_)[A-Za-z0-9_]+?_[A-Za-z0-9]{24}",
+    "standInHandle": "(?<![A-Za-z0-9])(sti1_)[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}(?![A-Za-z0-9])|(?<![A-Za-z0-9])(hp_)[A-Za-z0-9_]+?_[A-Za-z0-9]{24}",
     "marks": [
       "[secret ",
       "[secret shape: ",

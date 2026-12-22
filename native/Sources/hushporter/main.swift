@@ -362,7 +362,7 @@ func rule(_ args: [String]) -> Never {
         what = "the gate sends \(name) in the \(args[2]) header"
     case "placeholder-prefix" where args.count == 3:
         // N1: `rule OPENAI_API_KEY placeholder-prefix sk-proj-` for SDKs that refuse a key without its prefix.
-        guard args[2] == "none" || args[2].range(of: "^[A-Za-z0-9_-]{1,16}$", options: .regularExpression) != nil else { fail("a prefix is up to 16 letters, digits, - or _", code: 64) }
+        guard args[2] == "none" || args[2].range(of: "^[A-Za-z0-9_-]{0,15}[_-]$", options: .regularExpression) != nil else { fail("a prefix is up to 16 letters, digits, - or _, and ends in - or _", code: 64) }
         r.gate = r.gate ?? GateRule(); r.gate!.placeholderPrefix = args[2] == "none" ? nil : args[2]
         what = args[2] == "none" ? "\(name)'s placeholder has no prefix" : "\(name)'s placeholder starts with \(args[2])"
     case "query" where args.count == 3:

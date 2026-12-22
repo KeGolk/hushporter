@@ -200,7 +200,7 @@ public final class Gate: @unchecked Sendable {
     public var remote: GateRemote?
     /// A Stand-in handle (5.1, with its lookarounds), or the legacy `hp_NAME_<24>` for names a handle cannot hold.
     public static let pattern = try! NSRegularExpression(
-        pattern: "(?<![A-Za-z0-9])(sti1_)[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}(?![A-Za-z0-9])|(hp_)[A-Za-z0-9_]+?_[A-Za-z0-9]{24}")
+        pattern: "(?<![A-Za-z0-9])(sti1_)[A-Z][A-Z0-9_]{0,63}_[A-Za-z0-9]{30}(?![A-Za-z0-9])|(?<![A-Za-z0-9])(hp_)[A-Za-z0-9_]+?_[A-Za-z0-9]{24}")
 
     public init(grants list: [Grant], handleTTL: TimeInterval = 0, now: Date = Date()) throws {
         self.handleTTL = handleTTL
@@ -244,7 +244,8 @@ public final class Gate: @unchecked Sendable {
             guard !g.hosts.isEmpty else { throw GateError.noHosts(g.name) }
             guard g.value.count >= 8 else { throw GateError.shortValue(g.name) }
             guard g.format.contains("{value}") else { throw GateError.badFormat(g.name) }
-            guard g.placeholderPrefix.range(of: "^[A-Za-z0-9_-]{0,16}$", options: .regularExpression) != nil else { throw GateError.badFormat(g.name) }
+            // 1.0.3: it ends in - or _, so the handle after it is still found (its pattern wants no letter or digit before).
+            guard g.placeholderPrefix.range(of: "^([A-Za-z0-9_-]{0,15}[_-])?$", options: .regularExpression) != nil else { throw GateError.badFormat(g.name) }
             // S16: every template must render with what was handed over, and no extra header may carry a placeholder.
             for t in [g.format] + Array(g.headers.values) {
                 do { _ = try Template.render(t, value: g.value, extra: g.extra) } catch { throw GateError.badFormat(g.name) }

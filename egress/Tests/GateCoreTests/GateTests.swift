@@ -183,6 +183,21 @@ func scopedPathMustBePlain(path: String) throws {
     #expect(throws: (any Error).self) { try Gate(grants: [{ var x = Grant(name: "X", value: secret, hosts: ["a.com"]); x.placeholderPrefix = "bad prefix!"; return x }()]) }
 }
 
+/// 1.0.3: a prefix that ends in a letter or digit glues onto the handle, which is then not found (its pattern wants no
+/// letter or digit before `sti1_`), so it would go upstream unswapped. Such a prefix is refused when the gate starts.
+@Test func aPrefixThatGluesOntoTheHandleIsRefused() throws {
+    for bad in ["abc", "sk-proj", "AKIA", "x1"] {
+        #expect(throws: (any Error).self, "\(bad)") { try Gate(grants: [{ var x = Grant(name: "X", value: secret, hosts: ["a.com"]); x.placeholderPrefix = bad; return x }()]) }
+    }
+    for good in ["", "sk-ant-", "ghp_", "x-", "_"] {
+        let g = try Gate(grants: [{ var x = Grant(name: "X", value: secret, hosts: ["a.com"]); x.placeholderPrefix = good; return x }()])
+        let ph = g.placeholder(for: "X")!
+        let r = Request(method: "GET", host: "a.com", path: "/", headers: [("Authorization", "Bearer \(ph)")], body: Data())
+        guard case .forward(let h, _) = g.decide(r) else { Issue.record("\(good) refused"); continue }
+        #expect(h["Authorization"] == "Bearer \(secret)", "\(good)")
+    }
+}
+
 /// L8: placeholders draw every character evenly (rejection sampling); 24 random characters after the name.
 @Test func placeholdersAreUniform() {
     var counts: [Character: Int] = [:]
