@@ -42,10 +42,16 @@ public enum Audit {
         /// The use pass (docs/specs/pass-design.md) that answered instead of a panel: its id, nothing else.
         public var pass: String?
 
+        /// `values`: the keys the caller already holds. Their values, in any form `ScrubNeedles.logSafe` knows, and then
+        /// known token shapes come out of what the caller typed, before the cut: a cut one would leave its start.
         public init(kind: String, key: String? = nil, program: String? = nil, command: String? = nil, outcome: String, reason: String? = nil,
-                    via: String? = nil, parent: String? = nil, pass: String? = nil) {
-            self.at = Date(); self.kind = kind; self.key = key; self.program = program
-            self.command = command.map { String($0.prefix(400)) }; self.outcome = outcome; self.reason = reason
+                    via: String? = nil, parent: String? = nil, pass: String? = nil, values: [(String, String)] = []) {
+            let needles = values.isEmpty ? nil : ScrubNeedles(secrets: values.map { (name: $0.0, value: $0.1) })
+            func safe(_ s: String?) -> String? {
+                s.map { String(decoding: Shapes.redact(Data((needles?.logSafe($0) ?? $0).utf8)), as: UTF8.self) }
+            }
+            self.at = Date(); self.kind = kind; self.key = key; self.program = safe(program)
+            self.command = safe(command).map { String($0.prefix(400)) }; self.outcome = outcome; self.reason = safe(reason)
             self.via = via; self.parent = parent; self.pass = pass
         }
 

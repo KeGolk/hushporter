@@ -25,6 +25,10 @@ Security:
 - A value the agent typed itself into a request's method, host or path stood in the gate's log, in the text of a
   refusal, and in what `scope suggest` showed. It is taken out before the line is written. Limits: this covers the values
   of keys the gate serves and known token shapes, and lines written by older versions are not cleaned.
+- macOS: `hushporter run` wrote the command line to its own log (`~/.local/state/hushporter/audit.jsonl`) as typed, so a
+  token the agent typed as an argument stood there. Known token shapes, and the values of the keys the run uses, are now
+  masked before the line is written. Limits: a value of another form that the run does not use stays, and lines already
+  in the log are not cleaned.
 - 6to4, Teredo and other special address ranges count as private, so a bound host that points there is refused.
 - A handle prefix that ends in a letter or a digit, or a format with one right next to `{value}`, hid the handle from the
   gate. The handle then went to the API unswapped (a handle, not a value). Neither is accepted now.

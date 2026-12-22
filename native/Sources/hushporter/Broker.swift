@@ -126,7 +126,7 @@ enum Broker {
         var values: [(String, String)] = []
         for name in names {
             guard let v = Sources.value(name, policy: policy) else {
-                Audit.log(.init(kind: "run", key: name, program: program, command: commandLine, outcome: "failed", reason: "value unavailable"))
+                Audit.log(.init(kind: "run", key: name, program: program, command: commandLine, outcome: "failed", reason: "value unavailable", values: values))
                 fail("could not read \(name) (missing, or Bitwarden locked)", code: 74)
             }
             values.append((name, v))
@@ -140,7 +140,7 @@ enum Broker {
         }
         if let cache { policy.fingerprints = cache }
         try? Store.save(policy)
-        Audit.log(.init(kind: "run", key: names.joined(separator: ","), program: program, command: commandLine, outcome: "allowed", reason: reason.map { "agent says: \($0)" }, pass: passID))
+        Audit.log(.init(kind: "run", key: names.joined(separator: ","), program: program, command: commandLine, outcome: "allowed", reason: reason.map { "agent says: \($0)" }, pass: passID, values: values))
         return (policy, values)
     }
 
