@@ -796,6 +796,11 @@ public final class Scrubber: @unchecked Sendable {
         }
         if escapedShape(pending, view: standInView(pending)) { stopped = true; markedShape = true; pending = Data(); return Data() }
         defer { pending = Data() }
+        // A private key cut off before its END line: what comes before it is marked as usual, the rest is the key's.
+        if shapes, let begin = Shapes.openKeyBlockStart(pending) {
+            markedShape = true
+            return redacted(pending.prefix(begin)) + Shapes.compiled[0].0
+        }
         return redacted(pending)
     }
 

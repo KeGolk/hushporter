@@ -202,6 +202,14 @@ public enum Shapes {
         return m.range.length
     }
 
+    /// 1.0.3: where an unfinished private key block starts, when the text ends inside one: a key cut off before its END
+    /// line (`head` of a key file) is marked from its BEGIN line on, as the whole block would be.
+    static func openKeyBlockStart(_ d: Data) -> Int? {
+        let b = [UInt8](d)
+        guard let begin = lastRange(of: "-----BEGIN ", in: b), openKeyBlock(Data(b[begin...])) else { return nil }
+        return begin
+    }
+
     /// A block start whose header is cut off, or a private key block whose end has not arrived yet. A certificate's
     /// block is not held.
     static func openKeyBlock(_ tail: Data) -> Bool {
