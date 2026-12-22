@@ -137,6 +137,9 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"js
 
 Expect two JSON lines, the second listing exactly `list_keys`, `http_request`, `request_key`, `run_with_keys`.
 
+A call with a key that asks for approval needs its client to stay: when the input closes before the answer, the call is
+dropped and nothing is sent.
+
 ## Cloud sessions and servers (relay, ROADMAP S1)
 
 A cloud agent holds only placeholders and a relay token; the real value stays on the Mac.

@@ -3,6 +3,60 @@
 Every security-relevant change, in plain words. Newest first. Versions are the helper's (`hushporter --version`);
 the mod's version in `.claude-plugin/plugin.json` moves with it.
 
+## 1.0.3 (2026-12-22)
+
+Security release. Vault format, stand-in handles and the Stand-in wire format are unchanged. Takes Stand-in 1.0.3.
+
+Security:
+- The gate answered a request with any `Host` and any `Origin`. A web page could use DNS rebinding to send requests with
+  the keys the gate serves, within their rules; it could not read a value. The gate now answers only at its own address
+  and port, and refuses another `Origin`, `null` and a cross-site `Sec-Fetch-Site` with a plain 403. A relay is not
+  affected: it asks for its token.
+- A yes that came after the agent had hung up still sent the request. While a card is open the gate now watches the
+  connection, and `hushporter-mcp` drops a call that may be waiting for a yes when the client cancels it or closes the
+  server's input. Nothing is sent then.
+- A read the user allowed for a while could go out later with other headers. It now counts only for the same headers.
+- Tokens the masking did not know: GitHub's new `ghs_` tokens (about 520 characters), Cloudflare's 2026 keys and
+  tokens, Google's `AQ.` keys, Supabase's `sb_secret_` keys, Stripe's organisation keys, Docker's `oat` tokens and
+  GitLab's newer service tokens. They are masked in the gate's answers and in the output of commands, and the key
+  recognition knows them.
+- A private key at the very end of a text is now masked while the vault is locked, too. One cut off before its END line
+  is marked as well.
+- A value the agent typed itself into a request's method, host or path stood in the gate's log, in the text of a
+  refusal, and in what `scope suggest` showed. It is taken out before the line is written. Limits: this covers the values
+  of keys the gate serves and known token shapes, and lines written by older versions are not cleaned.
+- 6to4, Teredo and other special address ranges count as private, so a bound host that points there is refused.
+- A handle prefix that ends in a letter or a digit, or a format with one right next to `{value}`, hid the handle from the
+  gate. The handle then went to the API unswapped (a handle, not a value). Neither is accepted now.
+- `http_request` left out an argument of a wrong type and sent the request without it. It now refuses it.
+- Masking a long text that is held back no longer takes more and more time per byte.
+
+Fixed:
+- A token that could not be minted no longer uses up the key's quota.
+- S3's other services (`s3-outposts`, `s3-object-lambda`, `s3express`) are signed as S3 is.
+- Linux and Windows: the gate starts with a policy that an older version sealed, although Stand-in 1.0.3 reads policies
+  more strictly. Where a rule can't be read in the new way it names the key and what to change.
+
+What can stop working:
+- macOS, Linux and Windows: a client that asks the gate at another name than `127.0.0.1`, `localhost` or `[::1]` with
+  the gate's port (a container, a name in `/etc/hosts`), or that sends an `Origin` of its own. It gets a plain 403.
+- A key whose handle prefix does not end in `-` or `_`, or whose format has a letter or a digit right next to `{value}`,
+  stops the gate at the start. The message names the key and the command that sets it right (macOS), or the steps for a
+  new policy (Linux and Windows). Hushporter sets neither by itself.
+- `http_request`: an unknown argument, one of a wrong type, an `STI-*` header and a port in the URL (`:443` too) are
+  refused.
+- A script that pipes an `http_request` into `hushporter-mcp` and closes the input at once gets no answer when the key
+  asks for approval. Keep the input open until the answer is there.
+- A client that changes a header on every try is asked again for a read that was allowed for a while. Trace headers and
+  retry counters don't count.
+- An approver program that answers at once is waited for 100 ms with `--intercept`.
+- The mod refuses a helper older than 1.0.3.
+
+Known: the Stand-in test harness passes 64 of the 73 conformance cases. C49, C53, C54, C55, C56 and R10 need remote grants
+or Stand-in's own relay, and one row each in C57 and C60 asks a route that only the harness has; the installed gate has
+none of these. C59 is about how strictly a program reads Stand-in's config file, which the installed gate does not read.
+See docs/THREAT-MODEL.md.
+
 ## 1.0.2 (2026-12-22)
 
 Security release. Vault format, stand-in handles and the Stand-in wire format are unchanged. Takes Stand-in 1.0.2.

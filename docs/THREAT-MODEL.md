@@ -49,6 +49,19 @@ Residuals after SPEC-1 (vault-health, 2026-10-24, 26/26 unit tests, lands after 
 - Bindings are by real path, not content hash: an in-place rewrite of `/opt/homebrew/bin/gh` keeps its binding.
   Fix path: record the code-signing identity or cdhash at bind time and refuse on change (ROADMAP, new MUST M7).
 
+Residuals after 1.0.3 (2026-12-22):
+- The gate can tell a web page from a program only by what the browser sends (`Host`, `Origin`, `Sec-Fetch-Site`). A
+  program on this Mac that runs as the user can send what it likes and use the keys the gate serves, within their rules.
+- The cleaning of the gate's log and of refusals covers the values of keys the gate serves and known token shapes. A
+  secret of another kind that an agent types into an address stays readable there. Lines and receipts from before 1.0.3
+  are not cleaned.
+- A request that has already gone out can't be called back: hanging up stops only what still waits for a yes.
+- A key with a handle prefix or a format the gate can't use stops the whole gate. Leaving out only that key would also
+  leave its value out of the masking of other keys' answers.
+- The Stand-in test harness (debug builds only) does not hold the rules of Stand-in 1.0.3 for remote grants: a consumer
+  name taken by another holder (C53), several cards for one root grant (C54), signed parts read in two ways (C55) and a
+  second `STI-Grant` (C56). The installed gate takes no remote grants, so none of them reaches it.
+
 Residuals after 1.0.2 (2026-12-22):
 - The Stand-in test harness forgets revoked links, the custodian's device list and used approvals and proofs when it
   restarts (Stand-in conformance case C49). The installed Mac gate takes no custodian statements, so this does not
