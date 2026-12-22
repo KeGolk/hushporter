@@ -28,6 +28,8 @@ Security:
 - 6to4, Teredo and other special address ranges count as private, so a bound host that points there is refused.
 - A handle prefix that ends in a letter or a digit, or a format with one right next to `{value}`, hid the handle from the
   gate. The handle then went to the API unswapped (a handle, not a value). Neither is accepted now.
+- macOS: a `DPoP` header went on to the API, and a read that was allowed for a while did not count a change in it. It is
+  meant for the gate and no longer goes further, as on Linux and Windows.
 - `http_request` left out an argument of a wrong type and sent the request without it. It now refuses it.
 - Masking a long text that is held back no longer takes more and more time per byte.
 
@@ -49,6 +51,7 @@ What can stop working:
   asks for approval. Keep the input open until the answer is there.
 - A client that changes a header on every try is asked again for a read that was allowed for a while. Trace headers and
   retry counters don't count.
+- An API that asks for a `DPoP` proof can't be used through the gate on macOS any more; on Linux and Windows it never could.
 - An approver program that answers at once is waited for 100 ms with `--intercept`.
 - The mod refuses a helper older than 1.0.3.
 

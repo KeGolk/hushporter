@@ -494,11 +494,10 @@ public final class Gate: @unchecked Sendable {
                 if !Encoded.handles(v).isEmpty { return .refuse(status: 403, reason: "a handle in an STI-* header", code: "handle-outside-site") }
                 continue
             }
-            if links != nil && k.lowercased() == "dpop" { continue }
             let hits = Encoded.handles(v)
-            // Proxy-Authorization is for the hop to the swap point: searched like any header, never sent on.
-            if k.lowercased() == "proxy-authorization" {
-                if !hits.isEmpty { return .refuse(status: 403, reason: "a handle in Proxy-Authorization", code: "handle-outside-site") }
+            // Proxy-Authorization and DPoP are for the hop to the swap point: searched like any header, never sent on.
+            if ["proxy-authorization", "dpop"].contains(k.lowercased()) {
+                if !hits.isEmpty { return .refuse(status: 403, reason: "a handle in \(k.lowercased() == "dpop" ? "DPoP" : "Proxy-Authorization")", code: "handle-outside-site") }
                 continue
             }
             if hits.isEmpty { out[k] = v; continue }
@@ -660,7 +659,7 @@ public final class Gate: @unchecked Sendable {
         var out = params
         out[named[0]] = "\(q)=\(enc)"
         var headers: [String: String] = [:]
-        for (k, v) in r.headers where !["range", "if-range", "proxy-authorization"].contains(k.lowercased()) && !k.lowercased().hasPrefix("sti-") && !(links != nil && k.lowercased() == "dpop") { headers[k] = v }
+        for (k, v) in r.headers where !["range", "if-range", "proxy-authorization", "dpop"].contains(k.lowercased()) && !k.lowercased().hasPrefix("sti-") { headers[k] = v }
         return .forwardTo(path: parts[0] + "?" + out.joined(separator: "&"), headers: headers, grant: name)
     }
 
@@ -994,9 +993,9 @@ public final class Gate: @unchecked Sendable {
             return shape("SigV4 is signed in Authorization, never in the query")
         }
         if let refused = admit(g, r, host: host, links: links, now: now) { return refused }
-        let drop: Set = ["authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token", "range", "if-range", "proxy-authorization"]
+        let drop: Set = ["authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token", "range", "if-range", "proxy-authorization", "dpop"]
         var out: [String: String] = [:]
-        for (k, v) in r.headers where !drop.contains(k.lowercased()) && !k.lowercased().hasPrefix("sti-") && !(links != nil && k.lowercased() == "dpop") { out[k] = v }
+        for (k, v) in r.headers where !drop.contains(k.lowercased()) && !k.lowercased().hasPrefix("sti-") { out[k] = v }
         if SigV4.s3Family.contains(service) || !lower("x-amz-content-sha256").isEmpty { out["X-Amz-Content-SHA256"] = SigV4.sha256(r.body) }
         let date = SigV4.amzDate(now)
         out["X-Amz-Date"] = date
@@ -1041,10 +1040,10 @@ public final class Gate: @unchecked Sendable {
             return .refuse(status: 403, reason: "presigned URLs are not supported", code: "site-shape")
         }
         if let refused = admit(g, r, host: host, links: links, now: now) { return refused }
-        let drop: Set<String> = ["authorization", "proxy-authorization", "x-amz-content-sha256", "x-amz-security-token", "range", "if-range"]
+        let drop: Set<String> = ["authorization", "proxy-authorization", "dpop", "x-amz-content-sha256", "x-amz-security-token", "range", "if-range"]
         var h: [String: String] = [:]
         var seenAmz = Set<String>()
-        for (k, v) in r.headers where !drop.contains(k.lowercased()) && !k.lowercased().hasPrefix("sti-") && !(links != nil && k.lowercased() == "dpop") {
+        for (k, v) in r.headers where !drop.contains(k.lowercased()) && !k.lowercased().hasPrefix("sti-") {
             let lk = k.lowercased()
             if lk.hasPrefix("x-amz-") {
                 if !seenAmz.insert(lk).inserted {
