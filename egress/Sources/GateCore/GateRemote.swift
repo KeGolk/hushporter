@@ -46,6 +46,9 @@ public final class GateRemote: @unchecked Sendable {
         do {
             let p = try GrantJOSE.verify(jws, key: custodianJWK)
             let c = p.claims
+            // Section 13, closed world: a claim the statement's type cannot have refuses it, not taken in part.
+            let member = ["sti-revocation+jwt": "revoked", "sti-devices+jwt": "devices"][p.header["typ"] as? String ?? ""]
+            if let member, let k = c.keys.first(where: { !["iss", "aud", "iat", "seq", member].contains($0) }) { return "unknown claim \(k)" }
             if p.header["typ"] as? String == "sti-devices+jwt" {
                 guard c["iss"] as? String == custodianID else { return "not from the custodian" }
                 guard c["aud"] as? String == audience else { return "for another swap point" }

@@ -92,6 +92,10 @@ public final class ApprovalDevices: @unchecked Sendable {
     private var keys: [(x: String, y: String)] = []
     private var had = false
     private var seq = -1
+    /// Moves on with each list taken: what was approved for later under an older list is forgotten, since the device
+    /// that approved it may be the one taken away.
+    private var epoch = 0
+    var currentEpoch: Int { lock.withLock { epoch } }
 
     public init(jwks: [Any]) throws {
         keys = try jwks.map { try GrantJOSE.jwk($0) }
@@ -106,12 +110,14 @@ public final class ApprovalDevices: @unchecked Sendable {
         do {
             parsed = try list.map { d in
                 guard let o = d as? [String: Any] else { throw GrantError("each device is {name, jwk}") }
+                if let k = o.keys.first(where: { $0 != "name" && $0 != "jwk" }) { throw GrantError("unknown device member \(k)") }
+                guard o["name"] is String else { throw GrantError("a device has no name") }
                 return try GrantJOSE.jwk(o["jwk"])
             }
         } catch let e as GrantError { return e.reason } catch { return "unreadable device list" }
         return lock.withLock {
             guard s > seq else { return "a seq already used" }
-            seq = s; keys = parsed; had = true
+            seq = s; keys = parsed; had = true; epoch += 1
             return nil
         }
     }
@@ -130,7 +136,7 @@ public final class CardApprover: @unchecked Sendable {
     let timeout: TimeInterval
     private let lock = NSLock()
     private var waiting: Set<String> = []
-    private var remembered: [String: (until: Date, uses: Int)] = [:]
+    private var remembered: [String: (until: Date, uses: Int, epoch: Int)] = [:]
     private var usedJTIs: [String: Date] = [:]
 
     /// How a card reaches the approver: the HTTP status and body of its answer, nil when nothing came back. Tests
@@ -184,7 +190,7 @@ public final class CardApprover: @unchecked Sendable {
         let slot = card.consumer + "\u{0}" + card.name
         let early: Outcome? = lock.withLock {
             if card.isRead, !alwaysAsk, var r = remembered[digest] {
-                if r.until > now(), r.uses > 0 {
+                if r.until > now(), r.uses > 0, r.epoch == devices.currentEpoch {
                     r.uses -= 1
                     remembered[digest] = r.uses > 0 ? r : nil
                     return .approved(digest: digest, jws: nil)
@@ -246,7 +252,8 @@ public final class CardApprover: @unchecked Sendable {
         // A write is approved once. A read may be remembered for its digest: min(remember, 3600) s and min(uses, 20)
         // requests counting this one. Never a pass answer, and never any answer for an "always ask" key.
         if card.isRead, let remember, let uses, remember > 0, min(uses, 20) - 1 > 0, pass == nil, !alwaysAsk {
-            lock.withLock { remembered[digest] = (t.addingTimeInterval(TimeInterval(min(remember, 3600))), min(uses, 20) - 1) }
+            let epoch = devices.currentEpoch
+            lock.withLock { remembered[digest] = (t.addingTimeInterval(TimeInterval(min(remember, 3600))), min(uses, 20) - 1, epoch) }
         }
         return .approved(digest: digest, jws: jws, pass: pass)
     }

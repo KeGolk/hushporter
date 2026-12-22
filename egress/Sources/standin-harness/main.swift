@@ -219,7 +219,8 @@ final class Front: @unchecked Sendable {
         if target == "/.well-known/stand-in/statements" {
             guard let remote = gate.remote else { return answer(c, 400, Data(#"{"error":"no custodian"}"#.utf8)) }
             let why = remote.apply(statement: String(decoding: payload, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), now: clock.now())
-            return why == nil ? answer(c, 200, Data("{}".utf8)) : answer(c, 400, (try? JSONSerialization.data(withJSONObject: ["error": why!])) ?? Data())
+            return why == nil ? answer(c, 200, Data("{}".utf8))
+                : answer(c, 400, (try? JSONSerialization.data(withJSONObject: ["error": why!])) ?? Data(), refusal: "bad-statement")
         }
         if target.hasPrefix("/.well-known/stand-in") {
             // A relay's manifest goes only to a grant holder with a fresh proof, and names only the granted keys.
