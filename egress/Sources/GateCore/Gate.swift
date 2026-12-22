@@ -411,14 +411,14 @@ public final class Gate: @unchecked Sendable {
         consumer = r.headers.contains { $0.0.lowercased() == "sti-grant" } || remote?.relay == true ? "remote" : "local"
         // Stand-in 7.4: methods that are never forwarded, and a body where none belongs.
         if ["TRACE", "CONNECT"].contains(r.method.uppercased()) || r.method != r.method.uppercased() {
-            return .refuse(status: 400, reason: "\(r.method) is never forwarded", code: "bad-request")
+            return .refuse(status: 400, reason: "\(Gate.named(r.method)) is never forwarded", code: "bad-request")
         }
         if ["GET", "HEAD"].contains(r.method), !r.body.isEmpty { return .refuse(status: 400, reason: "a body on \(r.method)", code: "bad-request") }
         if r.headers.filter({ $0.0.lowercased() == "content-type" }).count > 1 {
             return .refuse(status: 400, reason: "Content-Type is sent more than once", code: "bad-request")
         }
         // A port is another origin, even the default one: the host is the bound name and nothing else.
-        if r.host.contains(":") { return .refuse(status: 403, reason: "\(r.host) is another origin than the bound host", code: "host-not-bound") }
+        if r.host.contains(":") { return .refuse(status: 403, reason: "a host with a port is another origin than the bound host", code: "host-not-bound") }
         guard let host = HostName.normalize(r.host) else { return .refuse(status: 400, reason: "bad host", code: "bad-host") }
         // Stand-in 7.4: only exact targets go out, scoped or not: no dot segment, fragment or empty query.
         // Plain ASCII only, as RFC 9112 has it: every rule below reads the target as text, and Swift takes `?` with a
@@ -566,7 +566,7 @@ public final class Gate: @unchecked Sendable {
         var applying: [(link: GrantChain.Link, detail: GrantChain.Detail, index: Int)] = []
         for link in links ?? [] {
             let a = GrantChain.allowing(link, name: g.name, origin: "https://\(host)", method: r.method, path: r.path)
-            if a.isEmpty { return .refuse(status: 403, reason: "the grant does not allow \(r.method) \(host) for \(g.name)", code: "out-of-grant") }
+            if a.isEmpty { return .refuse(status: 403, reason: "the grant does not allow \(Gate.named(r.method)) \(host) for \(g.name)", code: "out-of-grant") }
             applying += a.map { (link, $0.0, $0.1) }
         }
         // Stand-in 8: the strictest approval of the key and of every applying detail. A request that needs one is
@@ -708,6 +708,11 @@ public final class Gate: @unchecked Sendable {
         }
     }
 
+    /// A method as a refusal may name it. Any word is a method to HTTP, and the agent may have typed a value there (M10).
+    static func named(_ method: String) -> String {
+        ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"].contains(method) ? method : "this method"
+    }
+
     static func outOfScope(_ r: Request, _ g: Grant) -> String? {
         if rewritesPath(r.headers) { return "\(g.name): path is not plain (a header rewrites the path upstream)" }
         let pathOnly = String(r.path.split(separator: "?", maxSplits: 1).first ?? "")
@@ -734,10 +739,10 @@ public final class Gate: @unchecked Sendable {
             return "\(g.name): method override is not allowed with an approval, a method scope or imported operations"
         }
         if ApiOperation.match(g.operations, method: r.method, path: r.path)?.policy == "block" {
-            return "\(g.name): the user blocked \(r.method.uppercased()) on this path"
+            return "\(g.name): the user blocked \(Gate.named(r.method.uppercased())) on this path"
         }
         if !g.methods.isEmpty {
-            if !g.methods.contains(r.method.uppercased()) { return "\(g.name) does not allow \(r.method)" }
+            if !g.methods.contains(r.method.uppercased()) { return "\(g.name) does not allow \(Gate.named(r.method))" }
         }
         if !g.pathPrefixes.isEmpty {
             // Upstreams resolve `..`, `%2e` and `%2f` after we compare, so a scoped path must already be plain.

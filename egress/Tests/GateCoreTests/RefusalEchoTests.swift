@@ -17,6 +17,26 @@ import Testing
         }
     }
 
+    /// M10: a value of letters only can stand where a method stands, and a host with a port is refused before it is read.
+    @Test func aTypedMethodOrAHostWithAPortIsNotRepeated() throws {
+        let typed = "QWERTZUIOPLKJHGFDSA"
+        for g in [try gate(), try gate { $0.methods = ["GET"] }] {
+            for r in [Request(method: typed, host: "api.openai.com", path: "/v1/models", headers: [("Authorization", "Bearer \(g.placeholder(for: "OPENAI")!)")], body: Data()),
+                      Request(method: typed.lowercased(), host: "api.openai.com", path: "/v1/models", headers: [("Authorization", "Bearer \(g.placeholder(for: "OPENAI")!)")], body: Data()),
+                      Request(method: "GET", host: "\(typed).example:443", path: "/", headers: [], body: Data())] {
+                guard case .refuse(_, let why, _, _) = g.decide(r) else { continue }
+                #expect(!why.lowercased().contains(typed.lowercased()), "the refusal repeats what was typed: \(why)")
+            }
+        }
+        // The log takes the method too, and http_request raises it to upper case: the value's case is all that is lost.
+        let word = try gate { $0.value = typed.lowercased() + "abcdefgh" }
+        #expect(!word.logSafe(typed + "ABCDEFGH").lowercased().contains(typed.lowercased()), "the log holds a value in another case")
+        // A method everyone knows is still named: the text is there to help.
+        let g = try gate { $0.methods = ["GET"] }
+        guard case .refuse(403, let why, "out-of-scope", _) = g.decide(req(g, method: "DELETE")) else { Issue.record("DELETE was not out of scope"); return }
+        #expect(why == "OPENAI does not allow DELETE")
+    }
+
     /// C51: a credential the agent typed in a path is cleaned from what the logs and receipts write, a handle is not.
     @Test func aTypedCredentialLeavesTheLoggedPath() throws {
         let g = try gate(), cred = "gh" + "p_" + String(repeating: "Ab1", count: 12), h = g.placeholder(for: "OPENAI")!
