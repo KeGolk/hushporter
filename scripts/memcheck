@@ -8,7 +8,10 @@ cd "$(dirname "$0")/.."
 W=$(mktemp -d "${TMPDIR:-/tmp}/hp-mem.XXXXXX")
 # Stop every process this script started, on exit, interrupt or error: its children, and anything naming this
 # run's folder (a background pipeline's gate is a grandchild, not a child).
-trap 'exec 3>&- 2>/dev/null; pkill -P $$ 2>/dev/null; pkill -f -- "$W/" 2>/dev/null; wait 2>/dev/null || true; rm -rf "$W"' EXIT
+# KILL, not TERM: a process the debugger left stopped does not act on TERM, and the wait below then never ends
+# (22 Dec 2026, 18 minutes).
+# Each step may find nothing to do. Without "|| true", set -e ends the cleanup there and leaves the folder behind.
+trap 'exec 3>&- 2>/dev/null || true; pkill -KILL -P $$ 2>/dev/null || true; pkill -KILL -f -- "$W/" 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$W"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 VALUE="hpmem$(openssl rand -hex 16)"
