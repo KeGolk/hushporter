@@ -99,6 +99,8 @@ import Testing
             #expect(PassLink.bind(fd, path) && listen(fd, 4) == 0)
             let t = Thread {
                 let c = accept(fd, nil, nil)
+                // The asker may have given up and closed before this reply is written; that must not end the test process.
+                var one: Int32 = 1; setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
                 var b = [UInt8](repeating: 0, count: 4096); _ = read(c, &b, b.count)
                 if !reply.isEmpty { _ = reply.utf8CString.withUnsafeBufferPointer { write(c, $0.baseAddress, reply.utf8.count) } }
                 else { usleep(1_500_000) }   // says nothing for longer than the asker waits

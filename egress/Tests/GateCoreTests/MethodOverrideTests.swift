@@ -64,7 +64,8 @@ import Testing
     }
 
     /// The patterns a backtracking engine runs over a run of white space again and again, and the ones that are only
-    /// quadratic, which 3 KB does not show: each answers in well under a second.
+    /// quadratic, which 3 KB does not show. A debug build reads each in about 0.6 s on an idle M5 Max; the bound leaves
+    /// room for a busy machine and stays far below the minutes a reader that goes back over the text would take.
     @Test func longTextIsReadInStepWithItsLength() {
         var rows: [(String, String)] = ["name*", "name*1", "name=\"_method"].map { ("text/plain", $0 + String(repeating: " ", count: 3000)) }
         rows += [("text/plain", " ", 200_000), (Self.form, ".", 200_000), ("application/json", "{", 200_000),
@@ -74,7 +75,7 @@ import Testing
         for (type, body) in rows {
             let t = Date()
             _ = overrides("/x", type, Data(body.utf8))
-            #expect(Date().timeIntervalSince(t) < 1, "\(type) \(body.prefix(20)): \(Date().timeIntervalSince(t)) s")
+            #expect(Date().timeIntervalSince(t) < 5, "\(type) \(body.prefix(20)): \(Date().timeIntervalSince(t)) s")
         }
     }
 
