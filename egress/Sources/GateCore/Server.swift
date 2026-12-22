@@ -586,12 +586,12 @@ extension Server {
                 return Date()
             }
             switch await approver.decide(card, audience: gate.remote?.audience ?? approveBase ?? "http://127.0.0.1:\(port)", now: clock,
-                                         alwaysAsk: alwaysAsk) {
+                                         alwaysAsk: alwaysAsk, headers: Approvals.headerKey(raw.headers)) {
             case .approved(let d, let jws, let pass): return (nil, "approved", d, jws, pass)
             case .refused(let code, let why): return (code, why, nil, nil, nil)
             }
         }
-        let scope = Approvals.scope(grant: name, method: raw.method, path: path)
+        let scope = Approvals.scope(grant: name, method: raw.method, path: path, headers: raw.headers)
         if approvals.isApproved(scope, now: now, alwaysAsk: alwaysAsk) { return (nil, "remembered", nil, nil, nil) }
         guard let cmd = notifyCommand else { return ("approval-denied", "\(name) needs approval and no notification channel is set", nil, nil, nil) }
         // S19: the card shows what exactly would go: the body by size and hash, and the agent's reason.

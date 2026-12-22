@@ -31,16 +31,17 @@ import Testing
     _ = await a.ask(scope: Approvals.scope(grant: "G", method: "get", path: "/v1/models?x=1"), summary: "s", write: false) { t in
         DispatchQueue.global().async { a.resolve(t, true, remember: 600) }
     }
-    // G2: the query is part of the scope.
-    #expect(Approvals.scope(grant: "G", method: "get", path: "/v1/models?x=1") == "G GET /v1/models?x=1")
+    // G2: the query is part of the scope, and (1.0.3) the headers' key.
+    let h = " " + Approvals.headerKey([])
+    #expect(Approvals.scope(grant: "G", method: "get", path: "/v1/models?x=1") == "G GET /v1/models?x=1" + h)
     // Another path, query or method is not covered.
-    #expect(!a.isApproved("G GET /v1/files"))
-    #expect(!a.isApproved("G GET /v1/models"))
-    #expect(!a.isApproved("G GET /v1/models?x=2"))
-    #expect(!a.isApproved("G POST /v1/models"))
+    #expect(!a.isApproved("G GET /v1/files" + h))
+    #expect(!a.isApproved("G GET /v1/models" + h))
+    #expect(!a.isApproved("G GET /v1/models?x=2" + h))
+    #expect(!a.isApproved("G POST /v1/models" + h))
     // Twenty uses, then it asks again.
-    for _ in 0..<Approvals.maxUses { #expect(a.isApproved("G GET /v1/models?x=1")) }
-    #expect(!a.isApproved("G GET /v1/models?x=1"))
+    for _ in 0..<Approvals.maxUses { #expect(a.isApproved("G GET /v1/models?x=1" + h)) }
+    #expect(!a.isApproved("G GET /v1/models?x=1" + h))
 }
 
 @Test func aWriteIsNeverRemembered() async {

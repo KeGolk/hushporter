@@ -33,9 +33,29 @@ public final class Approvals: @unchecked Sendable {
     }
 
     /// The scope a remembered approval is held under: the grant, the method and the path with its query (G2: an
-    /// approved `?id=1` does not approve `?id=2`).
-    public static func scope(grant: String, method: String, path: String) -> String {
-        "\(grant) \(method.uppercased()) \(path)"
+    /// approved `?id=1` does not approve `?id=2`), and (1.0.3) the request's headers by `headerKey`.
+    public static func scope(grant: String, method: String, path: String, headers: [(String, String)] = []) -> String {
+        "\(grant) \(method.uppercased()) \(path) \(headerKey(headers))"
+    }
+
+    /// 1.0.3: headers left out of a remembered read's key, by exact name. Framing and hop-by-hop ones the gate handles
+    /// itself, and ones that change on every request: W3C trace context, Sentry's trace, request ids, and the retry
+    /// count the Anthropic and OpenAI SDKs send. Every other header counts, so a header missing here asks once too
+    /// often, never too rarely.
+    static let perRequest: Set<String> = ["host", "content-length", "connection", "keep-alive", "proxy-connection", "te", "trailer",
+                                          "transfer-encoding", "upgrade", "traceparent", "tracestate", "sentry-trace", "x-request-id",
+                                          "x-stainless-retry-count"]
+
+    /// A hash of the request's headers but `perRequest`: names in lower case, values as sent, sorted, so their order
+    /// does not count and a second copy does.
+    public static func headerKey(_ headers: [(String, String)]) -> String {
+        var lines: [String] = []
+        for (name, value) in headers {
+            let n = name.lowercased()
+            if !perRequest.contains(n) { lines.append(n + ":" + value + "\n") }
+        }
+        lines.sort()
+        return String(VaultCore.Audit.sha256(Data(lines.joined().utf8)).prefix(32))
     }
 
     /// G2: the path and query as the card shows them: made safe to read, and cut with the hash of the whole target
@@ -185,17 +205,19 @@ public final class CardApprover: @unchecked Sendable {
 
     /// `alwaysAsk`: the key is marked "always ask" (SPEC 8.2); an answer that names a pass is then a denial, and no
     /// answer for it is remembered or taken from what was remembered before the mark.
-    public func decide(_ card: ApprovalCard, audience: String, now: @escaping () -> Date, alwaysAsk: Bool = false) async -> Outcome {
-        let digest = card.digest
+    /// `headers`: `Approvals.headerKey` of the request (1.0.3): a remembered read approves only the same headers.
+    public func decide(_ card: ApprovalCard, audience: String, now: @escaping () -> Date, alwaysAsk: Bool = false,
+                       headers: String = "") async -> Outcome {
+        let digest = card.digest, kept = digest + "\u{0}" + headers
         let slot = card.consumer + "\u{0}" + card.name
         let early: Outcome? = lock.withLock {
-            if card.isRead, !alwaysAsk, var r = remembered[digest] {
+            if card.isRead, !alwaysAsk, var r = remembered[kept] {
                 if r.until > now(), r.uses > 0, r.epoch == devices.currentEpoch {
                     r.uses -= 1
-                    remembered[digest] = r.uses > 0 ? r : nil
+                    remembered[kept] = r.uses > 0 ? r : nil
                     return .approved(digest: digest, jws: nil)
                 }
-                remembered[digest] = nil
+                remembered[kept] = nil
             }
             if waiting.contains(slot) { return .refused(code: "approval-timeout", reason: "a card for this agent and key is already waiting for the user") }
             waiting.insert(slot)
@@ -253,7 +275,7 @@ public final class CardApprover: @unchecked Sendable {
         // requests counting this one. Never a pass answer, and never any answer for an "always ask" key.
         if card.isRead, let remember, let uses, remember > 0, min(uses, 20) - 1 > 0, pass == nil, !alwaysAsk {
             let epoch = devices.currentEpoch
-            lock.withLock { remembered[digest] = (t.addingTimeInterval(TimeInterval(min(remember, 3600))), min(uses, 20) - 1, epoch) }
+            lock.withLock { remembered[kept] = (t.addingTimeInterval(TimeInterval(min(remember, 3600))), min(uses, 20) - 1, epoch) }
         }
         return .approved(digest: digest, jws: jws, pass: pass)
     }
