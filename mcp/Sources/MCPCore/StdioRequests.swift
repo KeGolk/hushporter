@@ -21,8 +21,20 @@ public actor StdioRequests {
     private final class Call {
         var task: Task<Void, Never>?
         /// A tool call that goes to the gate, where an approval card can be open for minutes.
-        let toGate: Bool
-        init(toGate: Bool) { self.toGate = toGate }
+        var mayAsk: Bool
+        init(mayAsk: Bool) { self.mayAsk = mayAsk }
+    }
+    /// Marks the call a handler is running for.
+    @TaskLocal private static var clear: (@Sendable () async -> Void)?
+
+    /// For a handler that knows its request opens no card: the call then finishes and answers after the input has ended.
+    static func noCardForThisCall() async { await clear?() }
+
+    private func noCard(_ call: Call) { call.mayAsk = false }
+
+    private func run(_ message: [String: Any], _ call: Call) async -> [String: Any]? {
+        nonisolated(unsafe) let call = call, message = message
+        return await Self.$clear.withValue({ await self.noCard(call) }) { await handle(message) }
     }
 
     private let handle: ([String: Any]) async -> [String: Any]?
@@ -47,10 +59,10 @@ public actor StdioRequests {
         }
         guard let id = RequestID(rawID) else {
             // Let the protocol handler return the error appropriate to this request.
-            let call = Call(toGate: Self.goesToGate(message)), key = ObjectIdentifier(call)
+            let call = Call(mayAsk: Self.goesToGate(message)), key = ObjectIdentifier(call)
             unnamed[key] = call
             let task = Task {
-                let reply = Task.isCancelled ? nil : await handle(message)
+                let reply = Task.isCancelled ? nil : await run(message, call)
                 unnamed.removeValue(forKey: key)
                 if !Task.isCancelled, let reply { send(reply) }
             }
@@ -62,10 +74,10 @@ public actor StdioRequests {
             return nil
         }
 
-        let call = Call(toGate: Self.goesToGate(message))
+        let call = Call(mayAsk: Self.goesToGate(message))
         active[id] = call
         let task = Task {
-            let reply = Task.isCancelled ? nil : await handle(message)
+            let reply = Task.isCancelled ? nil : await run(message, call)
             // The client can reuse the ID as soon as it cancels. Only this particular call can finish itself.
             guard active[id] === call else { return }
             active.removeValue(forKey: id)
@@ -81,10 +93,11 @@ public actor StdioRequests {
         return !["list_keys", "request_key", "run_with_keys"].contains(name)
     }
 
-    /// Stand-in section 8: a client that closed the input no longer waits. Its open calls to the gate are dropped, so
-    /// that a yes on a card that is still open sends nothing; everything else finishes. Gives how many were dropped.
+    /// Stand-in section 8: a client that closed the input no longer waits. Its open calls that may have a card on the
+    /// screen are dropped, so that a yes that comes after sends nothing; everything else finishes and answers, so a
+    /// request piped in by a script works. Gives how many were dropped.
     public func inputEnded() -> Int {
-        let gone = (Array(active.values) + Array(unnamed.values)).filter(\.toGate)
+        let gone = (Array(active.values) + Array(unnamed.values)).filter(\.mayAsk)
         for call in gone { call.task?.cancel() }
         return gone.count
     }

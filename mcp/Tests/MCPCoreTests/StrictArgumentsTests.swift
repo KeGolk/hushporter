@@ -85,6 +85,30 @@ struct StrictArgumentsTests {
 
 /// Stand-in 1.0.3 (section 8, M9): a client that closed the server's input waits for nothing. A call to the gate that is
 /// still open may have a card on the screen, and a yes that comes after must send nothing.
+/// A key whose requests open no card: its call finishes and answers, as a script that pipes a request in needs. One
+/// that may ask, or a gate that does not say, is dropped.
+@Test(arguments: [false, true, nil] as [Bool?])
+func theEndOfInputLeavesACallThatOpensNoCard(asks: Bool?) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    var key: [String: Any] = ["name": "GH", "placeholder": ph, "hosts": ["api.github.com"]]
+    if let asks { key["asks"] = asks }
+    let url = dir.appendingPathComponent("manifest.json")
+    try JSONSerialization.data(withJSONObject: ["port": 8899, "keys": [key]]).write(to: url)
+    let running = Started()
+    let s = MCPServer(manifestURL: url, trustPort: { _ in true }, fetch: { _ in
+        await running.add(); try await Task.sleep(for: .milliseconds(300)); return .init(status: 200, headers: [:], body: Data("ok".utf8))
+    }, run: { _ in (0, "") })
+    let sent = StrictArgumentsTests.Sent()
+    let requests = StdioRequests(handle: s.handle, send: { _ in sent.add(URLRequest(url: URL(string: "x:answer")!)) })
+    let t = try #require(await requests.receive(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "http_request",
+        "arguments": ["key": "GH", "url": "https://api.github.com/x"]]]))
+    while await running.count < 1 { await Task.yield() }
+    #expect(await requests.inputEnded() == (asks == false ? 0 : 1))
+    await t.value
+    #expect(sent.count == (asks == false ? 1 : 0))
+}
+
 @Test func theEndOfInputStopsCallsToTheGateAndNoOthers() async throws {
     let running = Started()
     let stopped = StrictArgumentsTests.Sent()

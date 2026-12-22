@@ -58,4 +58,16 @@ import Testing
         guard case .refuse(_, _, let code, _) = g.decide(alone) else { Issue.record("a handle in STI-Reason alone was forwarded"); return }
         #expect(code == "handle-outside-site", "\(code)")
     }
+
+    /// The MCP server drops a call at the end of its input only when a card may be open for it; the manifest says which.
+    @Test func theManifestSaysWhichKeysAsk() throws {
+        func asks(_ edit: (inout Grant) -> Void) throws -> Bool? {
+            let j = try JSONSerialization.jsonObject(with: try gate(edit).manifest(port: 1)) as? [String: Any]
+            return (j?["keys"] as? [[String: Any]])?.first?["asks"] as? Bool
+        }
+        #expect(try asks { _ in } == false)
+        #expect(try asks { $0.approve = true } == true)
+        #expect(try asks { $0.approveWrites = true } == true)
+        #expect(try asks { $0.operations = [ApiOperation(method: "DELETE", path: "/x", policy: "ask")] } == true)
+    }
 }

@@ -91,9 +91,9 @@ func send(_ obj: [String: Any]) {
 }
 
 // P5: each request is handled as it arrives, so parallel tool calls run in parallel (they queued one behind another
-// before); replies carry their id, as JSON-RPC allows them in any order. At the end of input, calls to the gate that are
-// still open are dropped (Stand-in section 8: the client has gone, so a yes on an open card must send nothing); other
-// requests still running finish and reply before the process exits.
+// before); replies carry their id, as JSON-RPC allows them in any order. At the end of input, calls that may be
+// waiting for an approval are dropped (Stand-in section 8: the client has gone, so a yes on an open card must send
+// nothing); other requests still running finish and reply before the process exits.
 let requests = StdioRequests(handle: server.handle, send: send)
 Task {
     await withDiscardingTaskGroup { group in
@@ -113,7 +113,7 @@ Task {
         // see the call go and write its receipt.
         if dropped > 0, CommandLine.arguments.contains("--config") { try? await Task.sleep(for: .seconds(1)) }
         #endif
-        if dropped > 0 { FileHandle.standardError.write(Data("hushporter-mcp: the input was closed while \(dropped) call(s) to the gate were open; they were stopped\n".utf8)) }
+        if dropped > 0 { FileHandle.standardError.write(Data("hushporter-mcp: the input was closed while \(dropped) call(s) with a key that asks for approval were open; they were stopped\n".utf8)) }
     }
     exit(0)
 }

@@ -246,6 +246,10 @@ public final class Gate: @unchecked Sendable {
             guard g.format.contains("{value}") else { throw GateError.badFormat(g.name) }
             // 1.0.3: it ends in - or _, so the handle after it is still found (its pattern wants no letter or digit before).
             guard g.placeholderPrefix.range(of: "^([A-Za-z0-9_-]{0,15}[_-])?$", options: .regularExpression) != nil else { throw GateError.badIntake("\(g.name): its handle prefix must end in - or _. Set it again: hushporter rule \(g.name) placeholder-prefix PREFIX (or none)") }
+            // The same for the format around it, unless the gate builds the header itself (the agent then sends the handle alone).
+            if !Template.isBuilt(g.format), g.format.range(of: g.placeholderPrefix.isEmpty ? "[A-Za-z0-9]\\{value\\}|\\{value\\}[A-Za-z0-9]" : "\\{value\\}[A-Za-z0-9]", options: .regularExpression) != nil {
+                throw GateError.badIntake("\(g.name): its format has a letter or a digit right next to {value}, so the gate cannot find the handle. Set it again: hushporter rule \(g.name) format 'Bearer {value}' (or as the API wants it)")
+            }
             // S16: every template must render with what was handed over, and no extra header may carry a placeholder.
             for t in [g.format] + Array(g.headers.values) {
                 do { _ = try Template.render(t, value: g.value, extra: g.extra) } catch { throw GateError.badFormat(g.name) }
@@ -1178,6 +1182,8 @@ public final class Gate: @unchecked Sendable {
             if g.perMinute > 0 { k["perMinute"] = g.perMinute }
             if g.quota > 0 { k["quota"] = g.quota }
             if let h = g.hours { k["hours"] = h }
+            // Whether any request with this key can open a card: the MCP server lets the others finish when its client goes.
+            k["asks"] = g.asksForApproval
             return k
         }
         return (try? JSONSerialization.data(withJSONObject: ["port": port, "keys": keys], options: [.prettyPrinted, .sortedKeys])) ?? Data()

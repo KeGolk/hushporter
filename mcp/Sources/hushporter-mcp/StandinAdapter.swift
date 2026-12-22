@@ -77,6 +77,7 @@ enum StandinAdapter {
             if let a = k["actions"] as? [String], !a.isEmpty { g["methods"] = a }
             if let p = k["paths"] as? [String], !p.isEmpty { g["pathPrefixes"] = p }
             if let q = site["query"] as? String { g["query"] = q }
+            g["asks"] = k["approval"] as? String != "none"
             if let s = site["sigv4"] as? [String: Any], let r = s["region"] as? String, let v = s["service"] as? String { g["sigv4"] = ["region": r, "service": v] }
             return g
         }

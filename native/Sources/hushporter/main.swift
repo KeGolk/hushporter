@@ -384,6 +384,10 @@ func rule(_ args: [String]) -> Never {
         what = "the gate no longer adds \(args[2]) for \(name)"
     case "format" where args.count == 3:
         guard args[2].contains("{value}") else { fail("the format needs {value}", code: 64) }
+        // As the gate has it: with a letter or a digit right next to it, the handle is not found. {base64:...} it builds.
+        guard args[2].contains("{key:") || args[2].contains("{base64:") || args[2].range(of: "[A-Za-z0-9]\\{value\\}|\\{value\\}[A-Za-z0-9]", options: .regularExpression) == nil else {
+            fail("a letter or a digit right next to {value} hides the key's stand-in from the gate; put a space or a sign between them", code: 64)
+        }
         r.gate = r.gate ?? GateRule(); r.gate!.format = args[2]
         what = "the gate sends \(name) as \(args[2])"
     case "env" where args.count == 3 && KeyName.isValid(args[2]):

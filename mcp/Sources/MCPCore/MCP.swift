@@ -212,6 +212,8 @@ public final class MCPServer: @unchecked Sendable {
         var name, placeholder, header, format: String; var hosts: [String]; var notes: [String] = []; var query: String? = nil
         /// Stand-in 5.2: a SigV4 site's region and service; the request is signed with the handle.
         var sigv4: (region: String, service: String)? = nil
+        /// Whether a request with it can open an approval card. A gate that does not say (1.0.2 and older) may.
+        var asks = true
     }
 
     func manifest() throws -> (port: Int, keys: [Key]) {
@@ -236,7 +238,8 @@ public final class MCPServer: @unchecked Sendable {
             if let e = k["expiresAt"] as? String { notes.append("expires \(e)") }
             return Key(name: n, placeholder: ph, header: k["header"] as? String ?? "Authorization",
                        format: k["format"] as? String ?? "Bearer {value}", hosts: k["hosts"] as? [String] ?? [], notes: notes, query: k["query"] as? String,
-                       sigv4: (k["sigv4"] as? [String: Any]).flatMap { s in (s["region"] as? String).flatMap { r in (s["service"] as? String).map { (r, $0) } } })
+                       sigv4: (k["sigv4"] as? [String: Any]).flatMap { s in (s["region"] as? String).flatMap { r in (s["service"] as? String).map { (r, $0) } } },
+                       asks: k["asks"] as? Bool ?? true)
         }
         return (port, keys)
     }
@@ -384,6 +387,7 @@ public final class MCPServer: @unchecked Sendable {
             r.setValue(k.format.replacingOccurrences(of: "{value}", with: k.placeholder), forHTTPHeaderField: k.header)
         }
         if let why = a["reason"] as? String { r.setValue(String(why.prefix(200)), forHTTPHeaderField: "X-Hushporter-Reason") }
+        if !k.asks { await StdioRequests.noCardForThisCall() }
         return try await fetch(r)
     }
 

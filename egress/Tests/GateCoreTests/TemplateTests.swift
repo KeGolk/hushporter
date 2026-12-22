@@ -46,3 +46,19 @@ import Testing
     guard case .forward(let h, _) = g.decide(r) else { Issue.record("refused"); return }
     #expect(h["Authorization"] == "Bearer " + tricky)
 }
+
+/// Stand-in 1.0.3 (C59, 5.2): a letter or a digit right next to the handle hides it from the gate, which then sent the
+/// request on with the handle in it and no key. Such a format never worked; the gate now says so when it starts.
+@Test func aLetterNextToTheHandleStopsTheStart() throws {
+    for bad in ["token{value}", "Bearer x{value}", "9{value}", "{value}x", "key={value}0"] {
+        do { _ = try gate { $0.format = bad }; Issue.record("started with \(bad)") } catch {
+            let said = "\(error)"
+            #expect(said.contains("OPENAI") && said.contains("hushporter rule OPENAI format"), "\(said)")
+            #expect(!said.contains(secret))
+        }
+    }
+    for good in ["{value}", "Bearer {value}", "token={value}", "key_{value}", "{value}:x", "x-{value}-y"] { _ = try gate { $0.format = good } }
+    // After a prefix the handle is found, and a format the gate builds itself never has the handle in it.
+    _ = try gate { $0.format = "x{value}"; $0.placeholderPrefix = "sk-" }
+    _ = try gate { $0.format = "Basic {base64:u{value}}" }
+}
