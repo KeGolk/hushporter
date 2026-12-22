@@ -8,7 +8,7 @@ import Testing
     @Test func theProblemTypeCarriesTheMonth() async throws {
         let t = LocalAddressTests()
         let (s, port, _, _) = try await t.start()
-        let r = t.send(port, "GET http://evil.example/x HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n")
+        let r = t.send(port, "PUT /.well-known/stand-in HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nContent-Length: 0\r\n\r\n")
         #expect(r.lowercased().contains("sti-refusal: bad-request"))
         #expect(r.contains(#""type":"tag:ivanm.dev,2026-03:stand-in:refusal:bad-request""#) || r.contains(#""type" : "tag:ivanm.dev,2026-03:stand-in:refusal:bad-request""#), "\(r.suffix(200))")
         #expect(!r.contains("ivanm.dev,2026:"))
