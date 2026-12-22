@@ -79,7 +79,8 @@ public final class Server: @unchecked Sendable {
     func receipt(_ raw: HTTP.Raw, host: String, path: String, consumer: String, name: String?, code: String?, bodyHandles: Int = 0,
                  approved: String? = nil, approval: String? = nil, pass: String? = nil) -> Int? {
         guard let receipts else { return -1 }
-        var f: [(String, Any)] = [("method", raw.method), ("host", host), ("path", path), ("consumer", consumer)]
+        let to = gate.logTarget(host, path)
+        var f: [(String, Any)] = [("method", gate.logSafe(raw.method)), ("host", to.host), ("path", to.path), ("consumer", consumer)]
         if let name { f.append(("name", name)) }
         f.append(("decision", code == nil ? "forward" : "refuse"))
         if let code { f.append(("code", code)) }
@@ -125,6 +126,8 @@ public final class Server: @unchecked Sendable {
         self.gate = gate
         self.relay = relay
         self.audit = audit
+        // What the vault does not hold but reads like a credential goes too: another key's value, typed by hand.
+        audit.clean = { [gate] in String(decoding: Shapes.redact(Data(gate.logSafe($0).utf8), standIn: true), as: UTF8.self) }
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: .init(host), port: .init(integerLiteral: UInt16(port)))
         params.allowLocalEndpointReuse = true
@@ -190,6 +193,7 @@ public final class Server: @unchecked Sendable {
         }
         listener.newConnectionHandler = { [weak self] c in self?.accept(c) }
         listener.start(queue: queue)
+        DispatchQueue.global(qos: .utility).async { [audit] in audit.cleanEarlierLines() }
         for await p in ready.stream {
             guard p > 0 else { throw GateError.badIntake("cannot listen") }
             port = p
@@ -596,7 +600,8 @@ extension Server {
         guard let cmd = notifyCommand else { return ("approval-denied", "\(name) needs approval and no notification channel is set", nil, nil, nil) }
         // S19: the card shows what exactly would go: the body by size and hash, and the agent's reason.
         let write = Gate.isWrite(method: raw.method, headers: raw.headers, path: path, body: raw.body)
-        var summary = "\(raw.method) \(normal)\(Approvals.target(path)) with \(name)"
+        // The notification can leave this Mac: a value typed into the path stays behind.
+        var summary = "\(raw.method) \(normal)\(Approvals.target(gate.logTarget(normal, path).path)) with \(name)"
         if !raw.body.isEmpty { summary += ", body \(raw.body.count) bytes sha256 \(VaultCore.Audit.sha256(raw.body).prefix(16))" }
         if let reason { summary += "; agent says: \(reason)" }
         if write { summary += " (a write: approved once)" }
@@ -872,11 +877,21 @@ public final class Audit: @unchecked Sendable {
     private var held = (dev: dev_t(0), ino: ino_t(0))
     public init(url: URL?) { self.url = url }
     deinit { if fd >= 0 { close(fd) } }
+    /// Takes the values out of what a caller wrote, before a line is cut and written. Whoever holds the values sets it
+    /// (`Server`, `PGGate`), before the first line.
+    var clean: (String) -> String = { $0 }
     /// false when the line could not be written; the forward path refuses then, so no key is used unlogged.
     @discardableResult
     func write(_ method: String, _ host: String, _ path: String, _ grant: String?, _ status: Int, _ why: String) -> Bool {
         guard let url else { return true }
-        let line = Data(Audit.line(Date(), method, host, path, grant, status, why).utf8)
+        // Host and path as they stand in the line, side by side: a value can hold a `/`. Before the query is cut: it can
+        // hold a `?` too. The mark holds no space, which ends a field here.
+        let target = clean(host + path)
+        var why = clean(why)
+        // The reason can name the host, and here the host is the first part of a value.
+        if target != host + path, !host.isEmpty, clean(host) == host, clean(path) == path { why = why.replacingOccurrences(of: host, with: "[secret]") }
+        let line = Data(Audit.line(Date(), clean(method).replacingOccurrences(of: " ", with: ":"), "",
+                                   target.replacingOccurrences(of: "[secret ", with: "[secret:"), grant, status, why).utf8)
         lock.lock(); defer { lock.unlock() }
         var now = stat()
         if fd < 0 || lstat(url.path, &now) != 0 || now.st_dev != held.dev || now.st_ino != held.ino {
@@ -900,6 +915,38 @@ public final class Audit: @unchecked Sendable {
         }
         if !ok { close(fd); fd = -1 }
         return ok
+    }
+
+    /// Lines an earlier version wrote can hold a value a caller had typed. Each such field is overwritten with `*` where
+    /// it stands, so a line another gate appends meanwhile is not lost.
+    func cleanEarlierLines(reading size: Int = 1 << 20) {
+        guard let url else { return }
+        let file = Darwin.open(url.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        guard file >= 0 else { return }
+        defer { close(file) }
+        guard OwnFile.isOwnPlain(file) else { return }
+        let holds = { [clean] (b: ArraySlice<UInt8>) in let s = String(decoding: b, as: UTF8.self); return clean(s) != s }
+        var block = [UInt8](repeating: 0, count: size), at: off_t = 0
+        while true {
+            let n = pread(file, &block, block.count, at)
+            guard n > 0 else { return }
+            guard let last = block[..<n].lastIndex(of: 0x0A) else {
+                guard n == block.count, n < 1 << 26 else { return }
+                block += [UInt8](repeating: 0, count: n)   // a line longer than the block
+                continue
+            }
+            if holds(block[...last]) {
+                for line in block[..<last].split(separator: 0x0A) where holds(line) {
+                    // The time of a line stays. A value that spans two fields takes the rest of the line.
+                    let fields = line.split(separator: 0x20).dropFirst().filter { holds($0) }
+                    for f in fields.isEmpty ? [line.dropFirst(21)] : fields {
+                        let stars = [UInt8](repeating: 0x2A, count: f.count)
+                        guard pwrite(file, stars, stars.count, at + off_t(f.startIndex)) == stars.count else { return }
+                    }
+                }
+            }
+            at += off_t(last + 1)
+        }
     }
 
     /// One line per event: placeholders masked, control characters (a bare CR or LF in a request target would forge

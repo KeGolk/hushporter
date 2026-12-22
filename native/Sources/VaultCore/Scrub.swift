@@ -63,11 +63,57 @@ public final class ScrubNeedles: @unchecked Sendable {
             if seen.insert(low).inserted { f.append(low) }
         }
         folded = f
+        var fb: [UInt16: [Int]] = [:], fp = [Bool](repeating: false, count: 65536)
+        for (i, n) in f.enumerated() { let k = UInt16(n[0]) << 8 | UInt16(n[1]); fb[k, default: []].append(i); fp[Int(k)] = true }
+        foldedBuckets = fb; foldedPresent = fp
     }
 
     /// Every needle with its ASCII capitals folded, once, without duplicates: what `holdsSecretIgnoringCase` looks for.
     /// Folding them per call cost every response header the whole table again (F sweep, 2026-12-09).
     let folded: [[UInt8]]
+    /// For each two-byte start, the folded needles that begin with it.
+    let foldedBuckets: [UInt16: [Int]]
+    let foldedPresent: [Bool]
+
+    /// Whether a value stands in `text` in any of its forms, in any ASCII letter case.
+    func holdsFolded(_ text: [UInt8]) -> Bool {
+        guard text.count >= 2 else { return false }
+        let hay = text.map { $0 >= 0x41 && $0 <= 0x5A ? $0 | 0x20 : $0 }
+        return hay.withUnsafeBufferPointer { q in
+            for i in 0..<(q.count - 1) {
+                let k = UInt16(q[i]) << 8 | UInt16(q[i + 1])
+                guard foldedPresent[Int(k)] else { continue }
+                for n in foldedBuckets[k]! where folded[n].count <= q.count - i {
+                    if folded[n].withUnsafeBufferPointer({ memcmp(q.baseAddress! + i, $0.baseAddress!, $0.count) == 0 }) { return true }
+                }
+            }
+            return false
+        }
+    }
+
+    /// `s` as a log may hold it: every value in it replaced by `[secret NAME]`. For one short field a caller wrote (a
+    /// request's host, path or reason). Nobody is sent this text, so it looks further than the scrub of an answer: a
+    /// value in mixed letter case (a host is logged in lower case) or percent-encoded several times over has no exact
+    /// place to mark, and takes the whole field with it.
+    public func logSafe(_ s: String) -> String {
+        guard holdsAtAnyDepth([UInt8](s.utf8)) else { return s }
+        let sc = Scrubber(needles: self)
+        var out = sc.feed(Data(s.utf8))
+        out.append(sc.finish())
+        return sc.isCut || holdsAtAnyDepth([UInt8](out)) ? "[secret]" : String(decoding: out, as: UTF8.self)
+    }
+
+    /// Whether a value stands in `b` or in what it decodes to. Text that is still encoded after 16 rounds counts as one
+    /// that does: what cannot be read is not written.
+    private func holdsAtAnyDepth(_ b: [UInt8]) -> Bool {
+        var view = b
+        for _ in 0..<8 {
+            if holdsFolded(view) { return true }
+            guard let next = ScrubNeedles.decodedView(view, maps: false)?.bytes else { return false }
+            view = next
+        }
+        return true
+    }
 
     /// For the decoded view: the two-byte starts of the raw values, so one pass says whether any could be there.
     let plainPresent: [Bool]
@@ -445,16 +491,7 @@ public final class Scrubber: @unchecked Sendable {
     /// Whether `text` holds a secret in any of its forms, in any ASCII letter case. For short fields that are never
     /// passed through (a response header's name: HTTP libraries change its case, so an exact match can miss it).
     public func holdsSecretIgnoringCase(_ text: String) -> Bool {
-        let hay = Array(text.utf8.map { $0 >= 0x41 && $0 <= 0x5A ? $0 | 0x20 : $0 })
-        return table.folded.contains { low in
-            guard low.count <= hay.count, let first = low.first else { return false }
-            var i = 0
-            while i <= hay.count - low.count {
-                if hay[i] == first, hay[i..<(i + low.count)].elementsEqual(low) { return true }
-                i += 1
-            }
-            return false
-        }
+        table.holdsFolded(Array(text.utf8))
     }
 
     /// A fresh scrubber over needles built once.

@@ -10,6 +10,20 @@ public enum ScopeSuggest {
         /// Twice the busiest minute seen, at least 10.
         public var perMinute = 0
         public var hosts: [String] = []
+        /// Requests whose address held a key's value at its start: nothing of it is shown, so no rule covers them.
+        public var hidden = 0
+    }
+
+    /// A part of an address the gate masked, or one that reads like a credential (an earlier version wrote it as typed).
+    static func isHidden(_ part: Substring) -> Bool {
+        part.contains("[secret") || part.contains("[credential]") || (part.count >= 4 && part.allSatisfy { $0 == "*" })
+            || Shapes.holdsAny(Data(part.utf8))
+    }
+
+    /// `s` as one word of a shell command. The paths come from requests an agent made, and the user runs the line.
+    public static func shellWord(_ s: String) -> String {
+        let plain = s.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || "/._-,%:@+=".utf8.contains($0) }
+        return plain && !s.isEmpty ? s : "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     /// Gate lines read `TIME METHOD HOSTPATH key=NAME status=N why`; a status of 0 is the "sending" line before the
@@ -17,7 +31,7 @@ public enum ScopeSuggest {
     public static func from(gateLog: String, key: String) -> Suggestion {
         var s = Suggestion()
         var methods = Set<String>(), hosts = Set<String>()
-        var paths: [String] = []
+        var paths: [(parts: [String], cut: Bool)] = []
         var times: [Date] = []
         let iso = ISO8601DateFormatter()
         for line in gateLog.split(whereSeparator: \.isNewline) {
@@ -27,8 +41,12 @@ public enum ScopeSuggest {
             methods.insert(f[1].uppercased())
             let hp = f[2]
             let slash = hp.firstIndex(of: "/") ?? hp.endIndex
-            hosts.insert(String(hp[..<slash]))
-            paths.append(slash == hp.endIndex ? "/" : String(hp[slash...]))
+            // A path is kept up to its first hidden part, as a folder.
+            let parts = hp[slash...].split(separator: "/"), shown = parts.prefix { !isHidden($0) }
+            if isHidden(hp[..<slash]) || (shown.isEmpty && !parts.isEmpty) { s.hidden += 1 } else {
+                hosts.insert(String(hp[..<slash]))
+                paths.append((shown.map(String.init), shown.count < parts.count))
+            }
             if let t = iso.date(from: f[0]) { times.append(t) }
         }
         guard s.requests > 0 else { return s }
@@ -47,17 +65,15 @@ public enum ScopeSuggest {
 
     /// Paths grouped by their first segment, each group cut to the segments all its paths share: /repos/a/x and
     /// /repos/a/y give /repos/a/. A group whose paths share only the first segment keeps that one.
-    static func prefixes(_ paths: [String]) -> [String] {
-        let split = paths.map { $0.split(separator: "/").map(String.init) }
-        var groups: [String: [[String]]] = [:]
-        for p in split { groups[p.first ?? "", default: []].append(p) }
+    static func prefixes(_ paths: [(parts: [String], cut: Bool)]) -> [String] {
+        let groups = Dictionary(grouping: paths) { $0.parts.first ?? "" }
         return groups.keys.sorted().map { k in
-            let g = groups[k]!
+            let g = groups[k]!.map(\.parts), cut = groups[k]!.contains(where: \.cut)
             guard !k.isEmpty else { return "/" }
             var common = g[0]
             for p in g.dropFirst() { common = Array(zip(common, p).prefix { $0 == $1 }.map(\.0)) }
             // One path seen alone keeps all of it; several keep what they share, ending in / so it is a folder.
-            if g.count == 1 || Set(g).count == 1 { return "/" + common.joined(separator: "/") }
+            if !cut, Set(g).count == 1 { return "/" + common.joined(separator: "/") }
             return "/" + common.joined(separator: "/") + "/"
         }
     }

@@ -102,6 +102,7 @@ public final class PGGate: @unchecked Sendable {
         self.grant = grant; self.audit = audit
         placeholder = Gate.makePlaceholder(grant.name)
         needles = ScrubNeedles(secrets: [(grant.name, grant.value)])
+        audit.clean = { [needles] in needles.logSafe($0) }
     }
 
     /// Listens on 127.0.0.1:port (0 picks one) and returns the port.

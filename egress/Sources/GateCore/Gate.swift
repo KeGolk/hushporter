@@ -1126,6 +1126,15 @@ public final class Gate: @unchecked Sendable {
         return String(decoding: out, as: UTF8.self)
     }
 
+    /// One field a caller wrote, as a log may hold it (`ScrubNeedles.logSafe`).
+    func logSafe(_ s: String) -> String { needles?.logSafe(s) ?? s }
+
+    /// A request's host and path, as a log may hold them. A value can hold a `/`, and then stands half in each.
+    func logTarget(_ host: String, _ path: String) -> (host: String, path: String) {
+        let h = logSafe(host), p = logSafe(path)
+        return logSafe(h + p) == h + p ? (h, p) : ("[secret]", "/[secret]")
+    }
+
     public func scrubber(extra: [(name: String, value: String)] = []) -> Scrubber {
         // Minted tokens are new on every mint, so a grant that mints builds its own set for that response.
         if extra.isEmpty, let needles { return Scrubber(needles: needles, shapes: true, standIn: true) }
