@@ -199,11 +199,13 @@ public final class CardApprover: @unchecked Sendable {
         defer { _ = lock.withLock { waiting.remove(slot) } }
 
         let timedOut = Outcome.refused(code: "approval-timeout", reason: "the approver did not answer in time")
-        guard let r = await post(CardApprover.json(card)), r.status == 200,
+        // One JSON object and nothing else: no byte order mark before it, no text after it (SPEC 8).
+        guard let r = await post(CardApprover.json(card)), r.status == 200, !r.body.starts(with: [0xEF, 0xBB, 0xBF]),
               let answer = (try? JSONSerialization.jsonObject(with: r.body.prefix(1 << 20))) as? [String: Any] else { return timedOut }
 
         let t = now()
-        var allow: Bool, remember = 0, uses = 20, jws: String?, pass: String?
+        var allow: Bool, jws: String?, pass: String?
+        let said: [String: Any]
         let (had, keys) = devices.current
         if had {
             // 8.1: the signed claims decide; unsigned fields next to the token count for nothing.
@@ -226,25 +228,25 @@ public final class CardApprover: @unchecked Sendable {
             }
             guard fresh else { return .refused(code: "approval-denied", reason: "the signed approval was already used") }
             allow = c["decision"] as? String == "allow" && c["digest"] as? String == digest
-            remember = GrantJOSE.integer(c["remember"]) ?? 0
-            uses = GrantJOSE.integer(c["uses"]) ?? 20
+            said = c
             jws = tok
         } else {
-            guard let d = answer["decision"] as? String else { return timedOut }
+            // Only allow and deny are answers: anything else is no answer, and approves nothing.
+            guard let d = answer["decision"] as? String, d == "allow" || d == "deny" else { return timedOut }
             allow = d == "allow" && answer["digest"] as? String == digest
-            remember = GrantJOSE.integer(answer["remember"]) ?? 0
-            uses = GrantJOSE.integer(answer["uses"]) ?? 20
+            said = answer
             pass = (answer["pass"] as? String).flatMap { UsePass.validID($0) ? $0 : nil }
         }
+        // A `remember` or `uses` that is not a whole number remembers nothing.
+        let remember = GrantJOSE.integer(said["remember"]), uses = said["uses"] == nil ? 20 : GrantJOSE.integer(said["uses"])
         guard allow else { return .refused(code: "approval-denied", reason: "the user did not approve this request") }
         // SPEC 8.2: a pass is a standing approval held by the approver. It never approves an "always ask" key, and
         // the swap point never remembers its answer, so a pass revoked at the approver stops the next request.
         if pass != nil, alwaysAsk { return .refused(code: "approval-denied", reason: "a pass cannot approve a key marked always ask") }
         // A write is approved once. A read may be remembered for its digest: min(remember, 3600) s and min(uses, 20)
         // requests counting this one. Never a pass answer, and never any answer for an "always ask" key.
-        let left = min(uses, 20) - 1
-        if card.isRead, remember > 0, left > 0, pass == nil, !alwaysAsk {
-            lock.withLock { remembered[digest] = (t.addingTimeInterval(TimeInterval(min(remember, 3600))), left) }
+        if card.isRead, let remember, let uses, remember > 0, min(uses, 20) - 1 > 0, pass == nil, !alwaysAsk {
+            lock.withLock { remembered[digest] = (t.addingTimeInterval(TimeInterval(min(remember, 3600))), min(uses, 20) - 1) }
         }
         return .approved(digest: digest, jws: jws, pass: pass)
     }
