@@ -105,7 +105,8 @@ public enum AgentGuard {
     public enum Verdict: Equatable, Sendable { case allow, deny(String) }
 
     /// A shell command an agent is about to run.
-    public static func shell(_ command: String) -> Verdict {
+    public static func shell(_ given: String) -> Verdict {
+        let command = FlatText.of(given)   // a shell reads bytes
         if let why = leakOf(command) {
             return .deny("hushporter: refused, this command \(why), which would put a secret in the transcript. Give the key to the program with `\(bin) run NAME -- program`, or ask the user.")
         }
@@ -218,11 +219,10 @@ public enum AgentGuard {
             let latin = String(b.map { Character(Unicode.Scalar($0)) })
             return latin.range(of: #"export\.(?:data|attributes)"#, options: .regularExpression) != nil ? "is a 1Password export" : nil
         }
-        var t = Substring(text)
-        if t.hasPrefix("\u{FEFF}") { t = t.dropFirst() }
+        var t = Substring(FlatText.of(text.hasPrefix("\u{FEFF}") ? String(text.unicodeScalars.dropFirst()) : text))
         t = t.drop(while: \.isWhitespace)
         if t.hasPrefix("{") && t.contains("\"items\"") { return "is a password manager export (JSON with items)" }
-        let first = (t.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+        let first = (t.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" }).first ?? "")
             .split(separator: ",", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\"")).trimmingCharacters(in: .whitespaces).lowercased() }
             .joined(separator: ",")

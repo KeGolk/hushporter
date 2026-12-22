@@ -311,7 +311,7 @@ public final class PGGate: @unchecked Sendable {
                     audit.write("QUERY", grant.host, "/postgres", grant.name, 403, "fast-path function call refused")
                     stop(PG.error("42501", "hushporter: fast-path function calls are refused through the gate")); break
                 }
-                if t == UInt8(ascii: "Q") || t == UInt8(ascii: "P"), let why = PGGate.forbiddenSQL(PGGate.sqlText(t, [UInt8](body))) {
+                if t == UInt8(ascii: "Q") || t == UInt8(ascii: "P"), let why = PostgresSQL.forbidden(PGGate.sqlText(t, [UInt8](body))) {
                     audit.write("QUERY", grant.host, "/postgres", grant.name, 403, why)
                     stop(PG.error("42501", "hushporter: refused: \(why)")); break
                 }
@@ -340,84 +340,14 @@ public final class PGGate: @unchecked Sendable {
     }
 
     /// The SQL text of a Query ("Q": text) or Parse ("P": statement name, then text).
-    static func sqlText(_ t: UInt8, _ b: [UInt8]) -> String {
+    static func sqlText(_ t: UInt8, _ b: [UInt8]) -> [UInt8] {
         var parts = b.split(separator: 0, maxSplits: 2, omittingEmptySubsequences: false)
         if t == UInt8(ascii: "P"), !parts.isEmpty { parts.removeFirst() }
-        return parts.first.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        return parts.first.map(Array.init) ?? []
     }
 
-    /// RT-05: SQL that reaches past the database into the server machine: `COPY ... TO|FROM PROGRAM`, and the file
-    /// functions pg_read_file, pg_read_binary_file, lo_import and lo_export. Narrow on purpose: the agent has the
-    /// database by design. Comments are taken out under both string rules (standard_conforming_strings on and off),
-    /// quoted identifiers are read as plain names, and dollar-quoted bodies are read as SQL too; unicode-escaped
-    /// identifiers (U&"...") are refused, since they can spell any name.
-    public static func forbiddenSQL(_ sql: String) -> String? {
-        if sql.lowercased().range(of: #"u&""#, options: .literal) != nil { return "unicode-escaped identifiers (U&\"...\") are refused" }
-        for v in [sqlView(Array(sql.unicodeScalars), backslash: false), sqlView(Array(sql.unicodeScalars), backslash: true)] {
-            let t = v.lowercased()
-            if t.range(of: #"\bcopy\b[\s\S]*\b(to|from)\s+program\b"#, options: .regularExpression) != nil {
-                return "COPY ... PROGRAM runs a command on the database server"
-            }
-            for f in ["pg_read_file", "pg_read_binary_file", "lo_import", "lo_export"]
-            where t.range(of: "\\b\(f)\\s*\\(", options: .regularExpression) != nil {
-                return "\(f) reads or writes files on the database server"
-            }
-        }
-        return nil
-    }
-
-    /// The SQL with comments replaced by a space (nested block comments too) and identifier quotes dropped; string and
-    /// dollar-quoted contents kept (a dollar-quoted body also read as SQL). `backslash`: a backslash escapes inside
-    /// every single-quoted string (standard_conforming_strings off), not only E'...'.
-    static func sqlView(_ c: [Unicode.Scalar], backslash: Bool) -> String {
-        var out = String.UnicodeScalarView(), i = 0
-        let n = c.count
-        func at(_ k: Int) -> Unicode.Scalar? { k >= 0 && k < n ? c[k] : nil }
-        func ident(_ s: Unicode.Scalar?) -> Bool { s.map { CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "$" } ?? false }
-        while i < n {
-            let ch = c[i]
-            if ch == "-" && at(i + 1) == "-" {
-                while i < n && c[i] != "\n" { i += 1 }
-                out.append(" ")
-            } else if ch == "/" && at(i + 1) == "*" {
-                var depth = 1; i += 2
-                while i < n && depth > 0 {
-                    if c[i] == "/" && at(i + 1) == "*" { depth += 1; i += 2 } else if c[i] == "*" && at(i + 1) == "/" { depth -= 1; i += 2 } else { i += 1 }
-                }
-                out.append(" ")
-            } else if ch == "'" {
-                let escapes = backslash || ((at(i - 1) == "e" || at(i - 1) == "E") && !ident(i >= 2 ? c[i - 2] : nil))
-                i += 1
-                while i < n {
-                    if escapes && c[i] == "\\" { out.append(c[i]); if let x = at(i + 1) { out.append(x) }; i += 2; continue }
-                    if c[i] == "'" { if at(i + 1) == "'" { out.append("'"); i += 2; continue }; i += 1; break }
-                    out.append(c[i]); i += 1
-                }
-                out.append(" ")
-            } else if ch == "\"" {
-                i += 1
-                while i < n {
-                    if c[i] == "\"" { if at(i + 1) == "\"" { out.append("\""); i += 2; continue }; i += 1; break }
-                    out.append(c[i]); i += 1
-                }
-            } else if ch == "$", !ident(i > 0 ? c[i - 1] : nil), let tagEnd = (i + 1..<n).first(where: { c[$0] == "$" || !(CharacterSet.alphanumerics.contains(c[$0]) || c[$0] == "_") }),
-                      c[tagEnd] == "$", tagEnd == i + 1 || !CharacterSet.decimalDigits.contains(c[i + 1]) {
-                let tag = Array(c[i...tagEnd])
-                var j = tagEnd + 1, close = n
-                while j + tag.count <= n { if Array(c[j..<j + tag.count]) == tag { close = j; break }; j += 1 }
-                let body = Array(c[(tagEnd + 1)..<close])
-                out.append(" ")
-                out.append(contentsOf: String.UnicodeScalarView(body))
-                out.append(" ")
-                out.append(contentsOf: sqlView(body, backslash: backslash).unicodeScalars)
-                out.append(" ")
-                i = min(n, close + tag.count)
-            } else {
-                out.append(ch); i += 1
-            }
-        }
-        return String(out)
-    }
+    /// Why the gate refuses this SQL, or nil (`PostgresSQL`).
+    public static func forbiddenSQL(_ sql: String) -> String? { PostgresSQL.forbidden(Array(sql.utf8)) }
 
     func frame(_ t: UInt8, _ body: Data) -> Data { Data([t] + PG.u32(UInt32(body.count + 4))) + body }
 

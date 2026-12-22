@@ -1,0 +1,19 @@
+#!/bin/bash
+# The Postgres gate's SQL check against a real PostgreSQL: generated texts go to a throwaway server as a role with no
+# rights, whose own "permission denied" says which of them reached COPY ... PROGRAM or a server file function. The gate
+# must refuse every one of those. The server has a private unix socket only, and is stopped and removed at the end.
+# Usage: scripts/sqlfuzzcheck [COUNT [SEED]]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C
+bin=${PG_BIN:-/opt/homebrew/bin}
+[ -x "$bin/initdb" ] || { echo "SQLFUZZ CHECK SKIPPED: no PostgreSQL in $bin"; exit 0; }
+d=$(mktemp -d /tmp/hp-sqlfuzz.XXXXXX)
+trap '"$bin/pg_ctl" -D "$d/data" -m immediate stop > /dev/null 2>&1 || true; rm -rf "$d"' EXIT
+"$bin/initdb" -D "$d/data" -U owner --auth=trust -N -E UTF8 --locale=C > "$d/initdb.log" 2>&1 || { tail -5 "$d/initdb.log"; exit 1; }
+"$bin/pg_ctl" -D "$d/data" -w -l "$d/server.log" -o "-c listen_addresses='' -c unix_socket_directories='$d' -c log_min_messages=fatal -c log_min_error_statement=panic -c shared_buffers=32MB -c fsync=off" start > /dev/null || { tail -5 "$d/server.log"; exit 1; }
+"$bin/psql" -X -q -At -h "$d" -U owner -d postgres -c "create role agent login" -c "create table t(x text)" -c "grant all on t to agent"
+python3 -I scripts/sqlfuzz.py "$d/.s.PGSQL.5432" "$d/cases.jsonl" "${1:-60000}" "${2:-$RANDOM}"
+HUSHPORTER_SQL_CASES="$d/cases.jsonl" swift test --package-path egress --filter SQLAgainstServerTests | tee "$d/out" | grep -E '^SQLFUZZ|recorded an issue' || true
+grep -q '^SQLFUZZ .* missed 0 ' "$d/out" || { echo "SQLFUZZ CHECK FAILED"; exit 1; }
+echo "SQLFUZZ CHECK PASS"

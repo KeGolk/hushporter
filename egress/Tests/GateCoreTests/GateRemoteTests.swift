@@ -74,4 +74,40 @@ struct GateRemoteTests {
         #expect(code(call(g, chain: chain)) == "consumer-proof", "a revoked link")
         #expect(g.remote!.apply(statement: list(1, custodian, t), now: GK.now) != nil, "a seq already used")
     }
+
+    /// Stand-in 5.5: a revocation list adds to the set. A later list that names other links leaves the earlier ones revoked.
+    @Test func aSecondRevocationListAddsToTheFirst() throws {
+        let g = try gate(), t = GK.t0 + 20
+        let list = { (seq: Int, jtis: [String]) in
+            GK.jws(header: ["typ": "sti-revocation+jwt", "alg": "ES256"], claims: ["iss": GK.anchorID, "aud": GK.aud, "iat": t, "seq": seq, "revoked": jtis], key: custodian.key)
+        }
+        #expect(g.remote!.apply(statement: list(1, ["first"]), now: GK.now) == nil)
+        #expect(g.remote!.apply(statement: list(2, ["second"]), now: GK.now) == nil)
+        #expect(code(call(g, chain: GK.root(custodian: custodian, holder: holder, jti: "first"))) == "consumer-proof", "the first list's link")
+        #expect(code(call(g, chain: GK.root(custodian: custodian, holder: holder, jti: "second"))) == "consumer-proof", "the second list's link")
+        #expect(code(call(g, chain: GK.root(custodian: custodian, holder: holder, jti: "third"))) == nil, "a link no list names")
+    }
+
+    /// A grant revoked while its approval card is open: the later yes sends nothing, since an approved request is decided
+    /// again from the start.
+    @Test func aGrantRevokedWhileItsCardIsOpenSendsNothing() throws {
+        for revoke in [false, true] {
+            var k = Grant(name: "GITHUB_TOKEN", value: value, hosts: ["api.github.com"])
+            k.approve = true
+            let g = try Gate(grants: [k], now: GK.now)
+            g.remote = GateRemote(custodianID: GK.anchorID, custodianJWK: custodian.xy, audience: GK.aud, publicURL: GP.publicURL)
+            let chain = GK.root(custodian: custodian, holder: holder, jti: "open")
+            var q = GReq(); q.target = "/repos/kegolk/hushporter"; q.grant = chain
+            var r = Request(method: "GET", host: "api.github.com", path: q.target,
+                            headers: [("STI-Grant", chain), ("DPoP", GP.proof(holder, for: q)), ("Authorization", "Bearer \(g.placeholder(for: "GITHUB_TOKEN", now: GK.now)!)")], body: Data())
+            #expect(code(g.decide(r, now: GK.now)) == Gate.heldCode)
+            if revoke {
+                let list = GK.jws(header: ["typ": "sti-revocation+jwt", "alg": "ES256"],
+                                  claims: ["iss": GK.anchorID, "aud": GK.aud, "iat": GK.t0 + 20, "seq": 1, "revoked": ["open"]], key: custodian.key)
+                #expect(g.remote!.apply(statement: list, now: GK.now) == nil)
+            }
+            r.approved = true
+            #expect(code(g.decide(r, now: GK.now)) == (revoke ? "consumer-proof" : nil))
+        }
+    }
 }

@@ -414,7 +414,12 @@ public final class Gate: @unchecked Sendable {
         if r.host.contains(":") { return .refuse(status: 403, reason: "\(r.host) is another origin than the bound host", code: "host-not-bound") }
         guard let host = HostName.normalize(r.host) else { return .refuse(status: 400, reason: "bad host", code: "bad-host") }
         // Stand-in 7.4: only exact targets go out, scoped or not: no dot segment, fragment or empty query.
-        if r.path.contains("#") || r.path.hasSuffix("?") || Gate.hasControl(r.path)
+        // Plain ASCII only, as RFC 9112 has it: every rule below reads the target as text, and Swift takes `?` with a
+        // combining mark after it for one character that is no `?`, so a rule on the path or the method could miss it.
+        if !Gate.isASCIITarget(r.path) {
+            return .refuse(status: 403, reason: "the target holds a control character or one outside ASCII; percent-encode it", code: "path-not-plain")
+        }
+        if r.path.contains("#") || r.path.hasSuffix("?")
             || r.path.split(separator: "?", maxSplits: 1).first.map({ $0.split(separator: "/", omittingEmptySubsequences: false).contains {
                    // A dot segment, written plainly or percent-encoded (%2e, %2E, %2e%2e, .%2e).
                    let seg = $0.lowercased().replacingOccurrences(of: "%2e", with: ".")
@@ -749,6 +754,7 @@ public final class Gate: @unchecked Sendable {
         return d
     }
 
+    static func isASCIITarget(_ s: String) -> Bool { s.utf8.allSatisfy { $0 >= 0x20 && $0 < 0x7F } }
     static func hasControl(_ s: String) -> Bool { s.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F } }
 
     static func overridesMethod(_ r: Request) -> Bool { overridesMethod(headers: r.headers, path: r.path, body: r.body) }
@@ -776,8 +782,7 @@ public final class Gate: @unchecked Sendable {
     }
 
     static func phpFieldName(_ raw: String) -> String {
-        var n = raw
-        while let first = n.first, first.isWhitespace { n.removeFirst() }
+        var n = String(raw.drop(while: \.isWhitespace))
         if let open = n.firstIndex(of: "["), open > n.startIndex, n[open...].contains("]") {
             n = String(n[..<open])
         }
@@ -831,13 +836,8 @@ public final class Gate: @unchecked Sendable {
         let hasNul = body.contains(0)
         let cleanBody = hasNul ? body.filter { $0 != 0 } : body
         let bodyText = String(decoding: cleanBody, as: UTF8.self)
-        // Multipart field names a server may decode to _method: RFC 2231 forms (name*=, name*0=) are never read
-        // here, so they count as an override; a quoted name is checked like a form field.
-        if headers.contains(where: { $0.0.lowercased() == "content-type" && $0.1.lowercased().contains("multipart/") }) {
-            let b = bodyText.lowercased()
-            if b.range(of: #"content-disposition:[^\r\n]*\bname\*"#, options: .regularExpression) != nil { return true }
-            if b.range(of: #"\bname\s*=\s*"[\s.\[_+]*method""#, options: .regularExpression) != nil { return true }
-        }
+        if headers.contains(where: { $0.0.lowercased() == "content-type" && $0.1.lowercased().contains("multipart/") }),
+           partNamesMethod(bodyText.lowercased()) { return true }
         // Parse JSON bodies (strip optional UTF-8 BOM; only parse cleanBody separately when NUL bytes were present)
         // to catch JSON Unicode escapes (\u006d, etc.) without double-parsing clean multi-MB payloads.
         let candidates: [Data] = hasNul ? [body, cleanBody] : [body]
@@ -855,8 +855,72 @@ public final class Gate: @unchecked Sendable {
         if ["_method=", "%5fmethod=", "\"_method\"", "\\u005fmethod", "name=_method"].contains(where: { fields.contains($0) }) { return true }
         // PHP turns a leading space, dot or bracket in a field name into _ (".method", "+.method", "[method", "%2Emethod").
         // Tolerant percent-decoding ensures a lone `%` elsewhere never disables decoding of `%2emethod`.
-        let decoded = tolerantPercentDecode(fields.replacingOccurrences(of: "+", with: " "))
-        return decoded.range(of: #"(^|[&;?"{,\s])[\s.\[_]+method\s*("\s*:|=)"#, options: .regularExpression) != nil
+        return fieldNamesMethod(tolerantPercentDecode(fields.replacingOccurrences(of: "+", with: " ")))
+    }
+
+    // The two searches below read text an agent wrote, up to `Server.maxBody` of it, so each looks at a character a
+    // fixed number of times. The patterns they replace went back over a run of spaces from every space in it: 32 KB of
+    // them took 44 seconds (2026-12-22).
+
+    /// The text with one byte for each character: any space outside ASCII as a space, any other such character as 0xFF.
+    private static func searchBytes(_ s: String) -> [UInt8] {
+        s.unicodeScalars.map { $0.isASCII ? UInt8($0.value) : $0.properties.isWhitespace ? 0x20 : 0xFF }
+    }
+    private static func isSpace(_ c: UInt8) -> Bool { c == 0x20 || (c >= 0x09 && c <= 0x0D) }
+    private static func afterSpaces(_ b: [UInt8], _ from: Int) -> Int {
+        var i = from
+        while i < b.count, isSpace(b[i]) { i += 1 }
+        return i
+    }
+    private static func holds(_ b: [UInt8], _ word: StaticString, at i: Int) -> Bool {
+        i + word.utf8CodeUnitCount <= b.count && (0..<word.utf8CodeUnitCount).allSatisfy { b[i + $0] == word.utf8Start[$0] }
+    }
+
+    /// A multipart field name a server may decode to `_method`, in lowercased text: an RFC 2231 name (`name*=`, `name*0=`)
+    /// in a Content-Disposition line is never read here, so it counts; a quoted name is checked like a form field.
+    static func partNamesMethod(_ lowercased: String) -> Bool {
+        let b = searchBytes(lowercased)
+        var disposition = false, i = 0
+        while i < b.count {
+            if b[i] == 0x0D || b[i] == 0x0A { disposition = false }
+            if b[i] == 0x63, holds(b, "content-disposition:", at: i) { disposition = true }
+            guard b[i] == 0x6E, holds(b, "name", at: i), i == 0 || !(b[i - 1] == 0x5F || (0x30...0x39).contains(b[i - 1]) || (0x61...0x7A).contains(b[i - 1])) else { i += 1; continue }
+            i += 4
+            if disposition, i < b.count, b[i] == 0x2A { return true }
+            var j = afterSpaces(b, i)
+            guard j < b.count, b[j] == 0x3D else { continue }
+            j = afterSpaces(b, j + 1)
+            guard j < b.count, b[j] == 0x22 else { continue }
+            j += 1
+            while j < b.count, isSpace(b[j]) || b[j] == 0x2E || b[j] == 0x5B || b[j] == 0x5F || b[j] == 0x2B { j += 1 }
+            if holds(b, "method\"", at: j) { return true }
+        }
+        return false
+    }
+
+    /// `method` after at least one mark PHP reads as `_` (space, dot, `[`, `_`), at the start of a field (the text's start,
+    /// or after `&`, `;`, `?`, `"`, `{`, `,` or a space) and before `=` or `":`, in lowercased, percent-decoded text.
+    static func fieldNamesMethod(_ decoded: String) -> Bool {
+        let b = searchBytes(decoded)
+        var i = 0
+        while i < b.count {
+            guard b[i] == 0x6D, holds(b, "method", at: i) else { i += 1; continue }
+            // Back over the marks, no further than a space with a mark after it: that space starts a field.
+            var s = i, starts = false
+            while !starts, s > 0, isSpace(b[s - 1]) || b[s - 1] == 0x2E || b[s - 1] == 0x5B || b[s - 1] == 0x5F {
+                s -= 1
+                starts = s < i - 1 && isSpace(b[s])
+            }
+            let first = s == 0 || [0x26, 0x3B, 0x3F, 0x22, 0x7B, 0x2C].contains(b[s - 1])
+            i += 6
+            guard s < i - 6, starts || first else { continue }
+            var j = afterSpaces(b, i)
+            if j < b.count, b[j] == 0x3D { return true }
+            guard j < b.count, b[j] == 0x22 else { continue }
+            j = afterSpaces(b, j + 1)
+            if j < b.count, b[j] == 0x3A { return true }
+        }
+        return false
     }
 
     /// G1: what an approval treats as a write (approved once, never remembered): any method but GET and HEAD, and any

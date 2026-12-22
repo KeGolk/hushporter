@@ -23,13 +23,16 @@ public enum ListedProgram {
 
     /// Why this run is refused after its subcommand matched the list, or nil.
     public static func refusal(_ name: String, _ args: [String]) -> String? {
+        // The programs read bytes; psql's arguments stay as given, since one can name a file, and its texts are made
+        // flat where they are read.
+        let flat = args.map(FlatText.of)
         switch name {
-        case "git": return gitRefusal(args)
-        case "gh": return ghRefusal(args)
-        case "aws": return awsRefusal(args)
+        case "git": return gitRefusal(flat)
+        case "gh": return ghRefusal(flat)
+        case "aws": return awsRefusal(flat)
         case "psql": return psqlRefusal(args)
-        case "mysql", "mariadb": return mysqlRefusal(args)
-        case "sqlite3": return sqliteRefusal(args)
+        case "mysql", "mariadb": return mysqlRefusal(flat)
+        case "sqlite3": return sqliteRefusal(flat)
         case let n where mysqlFamily(n): return "\(n): of the MySQL and MariaDB tools only mysql and mariadb run with a key, and only with -e SQL"
         default: return nil
         }
@@ -204,7 +207,8 @@ public enum ListedProgram {
     /// A database argument that is a plain name, or a `key=value` connection string whose every host is a socket
     /// directory (an absolute path) and that names no `hostaddr` or `service` (a service file can name any host). A URI
     /// is never local enough to check, so it is refused.
-    static func psqlLocalConninfo(_ v: String) -> Bool {
+    static func psqlLocalConninfo(_ given: String) -> Bool {
+        let v = FlatText.of(given)
         if v.contains("://") { return false }
         guard v.contains("=") else { return true }
         let pair = try! NSRegularExpression(pattern: #"([A-Za-z_]+)\s*=\s*('(?:[^'\\]|\\.)*'|\S*)"#)
@@ -254,7 +258,8 @@ public enum ListedProgram {
 
     /// psql meta-commands that run a shell or an editor, pipe output to one, change or read the environment, or read
     /// another file. Backquotes in a meta-command's arguments run a shell, so any backquote next to a backslash does.
-    static func psqlMeta(_ sql: String) -> String? {
+    static func psqlMeta(_ given: String) -> String? {
+        let sql = FlatText.of(given)
         if sql.range(of: #"\\(!|setenv\b|getenv\b|i\b|ir\b|include|include_relative|e\b|ef\b|ev\b|edit\b)"#, options: .regularExpression) != nil {
             return "psql \\!, \\e, \\setenv, \\getenv and \\i run a shell or an editor, reach the environment or read another file"
         }
@@ -365,7 +370,7 @@ public enum ListedProgram {
         }
         guard positional.count >= 2 else { return "sqlite3 runs only with a database and SQL (never interactive)" }
         for text in positional.dropFirst() {
-            for line in text.split(whereSeparator: { $0 == "\n" || $0 == ";" }) {
+            for line in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == ";" }) {
                 let t = line.trimmingCharacters(in: .whitespaces)
                 guard t.hasPrefix(".") else { continue }
                 let word = String(t.dropFirst().prefix { !$0.isWhitespace }).lowercased()

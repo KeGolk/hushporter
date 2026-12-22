@@ -40,7 +40,8 @@ public final class GateRemote: @unchecked Sendable {
     }
 
     /// A revocation list (`sti-revocation+jwt`) from the custodian, for this swap point, fresh, with a seq above the
-    /// last one taken. It replaces the set. nil when taken, else why not.
+    /// last one taken. It adds to the set (Stand-in 5.5): a later list need not name what an earlier one revoked. nil
+    /// when taken, else why not.
     public func apply(statement jws: String, now: Date) -> String? {
         do {
             let p = try GrantJOSE.verify(jws, key: custodianJWK)
@@ -62,7 +63,7 @@ public final class GateRemote: @unchecked Sendable {
             return lock.withLock {
                 guard seq > revocationSeq else { return "a seq already used" }
                 revocationSeq = seq
-                revoked = Set(jtis)
+                revoked.formUnion(jtis)
                 return nil
             }
         } catch let e as GrantError { return e.reason } catch { return "unreadable statement" }
