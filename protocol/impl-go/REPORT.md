@@ -545,3 +545,35 @@ before `bytes.HasPrefix`. `TestShapeScanCost` (1 MB under 60 ms) failed first at
   approval was taken. A statement is the compact JWS and nothing else; it used to be taken inside a JSON object too, and with
   `exp` and `jti` claims.
 - A device list clears the remembered approvals.
+
+## Daily review, 2026-12-22, after 1.0.2 (SPEC 8)
+
+- `changed` first asks `Request.gone` whether the client still waits. Over HTTP that is `hungUp`: it peeks at the
+  connection for 20 ms, so an end of input or a reset shows, and a next request that came early stays in the buffer.
+  It looks past what is buffered: the first version stopped at the first byte there, so a client that sent its next
+  request and left counted as waiting (C50 and `TestHungUp` failed first). More than the buffer holds counts as gone.
+  Over MCP a request is marked by `notifications/cancelled` with its id, or by the end of the input. C50 and M9 failed
+  first: the approved write went out.
+- `feed` waits for half a window once the window is larger than twice what plain text leaves (`8*need`, 4 KB at least)
+  instead of 64 KB. 64 KB of `%00` or `&#0;` in 64-byte pieces was looked at once per piece, 1,024 times, each time with the
+  whole window: 122 to 980 ms, now 2 to 10. A look still comes before anything goes out.
+  `TestStreamLooksAtEmptyTextSeldom` failed first.
+
+## Review of the text, 2026-12-22, evening (SPEC 16.15)
+
+What changed here, each with a case or a unit test that failed first on the program before it, unless it says otherwise:
+
+- `forItself` in `httpserver.go` (7.1): `Host`, `Origin` and `Sec-Fetch-Site` of every request to a local swap point, before
+  any route. `Config.LocalNames` adds names. C57 and `TestLocalNames`.
+- The shapes with no greatest length: `feed` drops what goes on with one as it comes, by the bytes its last class takes, and `shapeMax` is
+  taken from the bounded ones, never under 259. C32.
+- Minted tokens and refresh tokens are kept in two lists of eight. C52.
+- Receipts: what an agent or a grant wrote goes through the scrubber (`receiptText`), a host no key is bound to and a method
+  in any letter case (C51, M10). The run binding cleans names and the program (X11).
+- A remembered read is tied to `headersHash` and the holder's thumbprint; `claim` gives a consumer's name to one holder
+  key; the card's place is counted by the root link. C53, C54, C58.
+- `agentSays` drops U+061C and the tag characters, and an empty reason is none.
+- A site with only `template` or `prefix` starts, with the defaults of 5.2 for the rest. Only this program refused it. C59.
+- `http_request` with a fragment is `bad-host`; it was `path-not-plain`. M10.
+- The S3 family in `sigv4.go`: `s3-outposts`, `s3-object-lambda` and `s3express` as `s3`. C37.
+- `isPublicIP`: 2000::/3 only, without 2001::/23, 2002::/16, 2001:db8::/32 and 3fff::/20, and not 192.88.99.0/24.

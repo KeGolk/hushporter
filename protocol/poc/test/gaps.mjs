@@ -7,7 +7,7 @@ import { connect } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { setup, truthy, plant } from './helpers.mjs'
 import { serve } from '../server.mjs'
-import { StreamScrub, WITHHELD, decodedView } from '../scrub.mjs'
+import { Scrubber, StreamScrub, WITHHELD, decodedView } from '../scrub.mjs'
 import { Gate } from '../gate.mjs'
 import { ProofChecker, prove } from '../dpop.mjs'
 import { issue, derive } from '../grant.mjs'
@@ -254,11 +254,11 @@ test('D4 the HTTP binding: "#" in the target is path-not-plain, and CONNECT gets
   const server = await serve(gate)
   try {
     const port = server.address().port
-    const frag = await rawTo(port, 'GET /api.openai.com/v1/models#x HTTP/1.1\r\nHost: g\r\nConnection: close\r\n\r\n')
+    const frag = await rawTo(port, `GET /api.openai.com/v1/models#x HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`)
     assert.deepEqual([frag.status, frag.refusal], [403, 'path-not-plain'])
-    const conn = await rawTo(port, 'CONNECT /api.openai.com/v1/models HTTP/1.1\r\nHost: g\r\nConnection: close\r\n\r\n')
+    const conn = await rawTo(port, `CONNECT /api.openai.com/v1/models HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`)
     assert.deepEqual([conn.status, conn.refusal], [400, 'bad-request'])
-    const empty = await rawTo(port, 'CONNECT //v1/models HTTP/1.1\r\nHost: g\r\nConnection: close\r\n\r\n')
+    const empty = await rawTo(port, `CONNECT //v1/models HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`)
     assert.deepEqual([empty.status, empty.refusal], [404, undefined], 'an empty host is outside the route')
   } finally { server.close() }
 })
@@ -306,6 +306,28 @@ test('D7 a value spread over runs of NUL, raw or escaped, does not stream out be
   }
 })
 
+test('D17 text that decodes to nothing is not read again at every piece, plain text still flows, and a value after it is caught', () => {
+  const { gate, values } = setup()
+  const v = values.OPENAI_API_KEY, s = gate.scrubber.forBytes()
+  // Every look at the text gives what it releases, so the pieces that give any count the looks. One per piece reads
+  // the whole window again each time: four times the text then costs sixteen times as much.
+  const looks = (st, text) => { let n = 0; for (let i = 0; i < text.length; i += 64) if (st.push(text.slice(i, i + 64))) n++; return n }
+  for (const nothing of ['%00', '%2500', '&#0;', '\\u0000', '\\x00']) {
+    const n = looks(new StreamScrub(s), nothing.repeat(65536 / nothing.length))
+    assert.ok(n < 100, `64 KB of ${nothing} in 64-byte pieces was looked at ${n} times`)
+    for (const size of [3000, 4090, 4200, 9000, 40000, 140000]) for (const enc of [c => c, (c, i) => (i % 2 ? `&#${c.codePointAt(0)};` : c), (c, i) => (i % 2 ? '%' + c.codePointAt(0).toString(16) : c)]) {
+      const text = nothing.repeat(size / nothing.length) + [...v].map(enc).join('') + nothing.repeat(300), stream = new StreamScrub(s)
+      let out = ''
+      try { for (let i = 0; i < text.length; i += 64) out += stream.push(text.slice(i, i + 64)); out += stream.end() } catch { /* cut */ }
+      assert.ok(longestRun(out, v) < 8 && longestRun(decodedView(out), v) < 8, `after ${size} characters of ${nothing}: ${longestRun(decodedView(out), v)} characters of the value went out`)
+    }
+  }
+  // A long value holds more back and keeps a longer window, and that alone is no reason to wait.
+  const long = new Scrubber([{ name: 'K', value: randomBytes(2400).toString('base64url') }]).forBytes(), st = new StreamScrub(long)
+  st.push('a plain line of text\n'.repeat(12000))
+  for (let i = 0; i < 1000; i++) { st.push('a plain line of text, 64 bytes of it, over and over in a stream\n'); assert.ok(st.pending.length <= st.keep * 9 / 8 + 64, `${st.pending.length} characters of plain text waited, ${st.keep} have to`) }
+})
+
 test('D6 a value readable before any of the body went out withholds the body with a notice, not a reset connection', async () => {
   const { gate, handle } = setup()
   const up = createServer((q, s) => { s.writeHead(200, { 'content-type': 'text/html' }); s.end([...String(q.headers.authorization)].map((c, i) => (i % 2 ? `&#${c.codePointAt(0)};` : c)).join('')) })
@@ -343,7 +365,7 @@ test('D8 a relay syncs every receipt to disk before the request leaves; a local 
 
   const { fromConfig } = await import('../config.mjs')
   for (const relay of [false, true]) {
-    writeFileSync(p, JSON.stringify({ standin_harness: 1, audience: 'https://r.example', relay, receipts: { path: join(d, `r-${relay}.jsonl`) }, keys: [] }))
+    writeFileSync(p, JSON.stringify({ standin_harness: 1, audience: 'https://r.example', relay, receipts: { path: join(d, `r-${relay}.jsonl`), key_hex: 'ab'.repeat(32) }, keys: [] }))
     assert.equal(fromConfig(p, {}, []).receipts.sync, relay)   // no upstream: no TLS setting in the environment or flags (7.7)
   }
 })
@@ -442,4 +464,31 @@ test('D16 no header or body holds the process: a long run of white space is read
     'a header value with spaces inside': () => assert.equal(fieldText('A' + sp + 'B'), 'a' + sp + 'b'),
     'a host with dots inside': () => assert.equal(normalizeHost('x' + '.'.repeat(200000) + 'x'), null),
   })) { const ms = took(f); assert.ok(ms < 1500, `${what}: ${ms.toFixed(0)} ms`) }
+})
+
+test('a local swap point answers only at its own address, and at the names local_names gives it (7.1, 2026-12-22)', async () => {
+  const { serve, localNames } = await import('../server.mjs'), { setup } = await import('./helpers.mjs'), { fromConfig } = await import('../config.mjs')
+  const { request } = await import('node:http'), { writeFileSync, mkdtempSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path')
+  const server = await serve(setup().gate, { names: localNames(['gate.test', 'other.test:9000']) })
+  const { port } = server.address()
+  try {
+    for (const [host, origin, want] of [
+      [`127.0.0.1:${port}`, null, 200], [`gate.test:${port}`, null, 200], [`GATE.test:${port}`, null, 200], ['other.test:9000', null, 200],
+      [`gate.test:${port}`, `http://gate.test:${port}`, 200], [`127.0.0.1:${port}`, 'http://other.test:9000', 200],
+      ['gate.test', null, 403], ['gate.test:9000', null, 403], [`other.test:${port}`, null, 403], [`a.gate.test:${port}`, null, 403], [`gate.test.:${port}`, null, 403],
+      [`gate.test:${port}`, `https://gate.test:${port}`, 403], [`gate.test:${port}`, 'http://page.example', 403],
+    ]) {
+      const got = await new Promise((r, no) => request({ host: '127.0.0.1', port, path: '/.well-known/stand-in', headers: { host, ...(origin ? { origin } : {}) } }, s => { s.resume(); r(s.statusCode) }).on('error', no).end())
+      assert.equal(got, want, `Host ${host}, Origin ${origin}`)
+    }
+  } finally { server.close(); server.closeAllConnections() }
+  const dir = mkdtempSync(join(tmpdir(), 'sti-'))
+  const config = (local_names, relay = false) => {
+    const path = join(dir, 'config.json')
+    writeFileSync(path, JSON.stringify({ standin_harness: 1, audience: 'https://a.gate.example', upstream: 'http://127.0.0.1:1', relay, local_names, receipts: { path: join(dir, 'r.jsonl'), key_hex: '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff' }, keys: [] }))
+    return fromConfig(path)
+  }
+  assert.deepEqual(config(['gate.test']).names, ['gate.test'])
+  for (const bad of ['gate.test', null, [7], [''], ['Gate.test'], ['gate.test/'], ['http://gate.test'], ['gate.test:443'], ['gate.test:0'], ['gate.test:99999'], ['*'], ['*.test'], ['gate .test'], Array(17).fill('gate.test')]) assert.throws(() => config(bad), /local_names/, JSON.stringify(bad))
+  assert.throws(() => config(['gate.test'], true), /local_names/)
 })
