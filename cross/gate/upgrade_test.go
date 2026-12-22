@@ -95,7 +95,7 @@ func TestAPolicyThatCannotBeConvertedSaysWhatToChange(t *testing.T) {
 func TestTheGateStartsOnAnOldVault(t *testing.T) {
 	d := t.TempDir()
 	open := func(key string) *vault.Vault {
-		policy := `{"stand_in_policy": 1, "audience": "http://127.0.0.1:8899", "receipts": {"path": "` + filepath.Join(d, "r.jsonl") + `"}, "keys": [` + key + `]}`
+		policy := `{"stand_in_policy": 1, "audience": "http://127.0.0.1:8899", "receipts": {"path": "` + filepath.ToSlash(filepath.Join(d, "r.jsonl")) + `"}, "keys": [` + key + `]}`
 		vp := filepath.Join(t.TempDir(), "vault")
 		pw := []byte("made-up-password-for-a-test-0123")
 		if err := vault.Create(vp, pw, &vault.Contents{Policy: []byte(policy), Values: map[string][]byte{"K": []byte("made-up-upgrade-value-0123")}, ReceiptKey: make([]byte, 32)}); err != nil {
@@ -109,9 +109,8 @@ func TestTheGateStartsOnAnOldVault(t *testing.T) {
 	}
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	done := make(chan error, 1)
-	go func() {
-		done <- ServeVault(open(`{"name": "K", "locations": ["https://api.invalid"], "approval": "none", "exp": null, "note": null, "approval": "each"}`), ln)
-	}()
+	old := open(`{"name": "K", "locations": ["https://api.invalid"], "approval": "none", "exp": null, "note": null, "approval": "each"}`)
+	go func() { done <- ServeVault(old, ln) }()
 	// A gate that refuses its policy says so at once; one that serves is still serving after two seconds.
 	select {
 	case err := <-done:
