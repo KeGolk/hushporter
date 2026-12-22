@@ -833,6 +833,9 @@ public final class Gate: @unchecked Sendable {
         if String(data: body, encoding: .utf8) == nil { return true }
         if headers.contains(where: { let n = $0.0.lowercased(); return n.contains("method") && n != "access-control-request-method" }) { return true }
         let query = path.split(separator: "?", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+        // Stand-in 1.0.2: the Go swap point's rules, so this gate refuses at least what that one does.
+        let contentType = headers.first(where: { $0.0.lowercased() == "content-type" })?.1 ?? ""
+        if MethodOverride.found(query: query, contentType: contentType, body: body) { return true }
         let hasNul = body.contains(0)
         let cleanBody = hasNul ? body.filter { $0 != 0 } : body
         let bodyText = String(decoding: cleanBody, as: UTF8.self)
@@ -852,7 +855,7 @@ public final class Gate: @unchecked Sendable {
         }
         // NULs dropped: UTF-16 ASCII is valid UTF-8 with a NUL after each letter, and _method hid between them.
         let fields = (query + "&" + bodyText).lowercased()
-        if ["_method=", "%5fmethod=", "\"_method\"", "\\u005fmethod", "name=_method"].contains(where: { fields.contains($0) }) { return true }
+        // No plain substring test: `payment_method=card` and `a_method=z` are not overrides (SPEC 7.4 step 7).
         // PHP turns a leading space, dot or bracket in a field name into _ (".method", "+.method", "[method", "%2Emethod").
         // Tolerant percent-decoding ensures a lone `%` elsewhere never disables decoding of `%2emethod`.
         return fieldNamesMethod(tolerantPercentDecode(fields.replacingOccurrences(of: "+", with: " ")))

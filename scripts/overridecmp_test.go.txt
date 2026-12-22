@@ -1,0 +1,42 @@
+package swappoint
+
+import (
+	"bufio"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestZZCompare(t *testing.T) {
+	in, out := os.Getenv("MO_CASES"), os.Getenv("MO_OUT")
+	if in == "" {
+		t.Skip()
+	}
+	f, _ := os.Open(in)
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<24)
+	var ans []string
+	for sc.Scan() {
+		var c struct{ Q, Ct, B string }
+		if err := json.Unmarshal(sc.Bytes(), &c); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := base64.StdEncoding.DecodeString(c.B)
+		req := &Request{Method: "POST", Body: b}
+		if c.Ct != "" {
+			req.Headers = []Header{{"Content-Type", c.Ct}}
+		}
+		switch {
+		case encodedBody(req):
+			ans = append(ans, "encoded")
+		case methodOverride(req, c.Q):
+			ans = append(ans, "override")
+		default:
+			ans = append(ans, "pass")
+		}
+	}
+	os.WriteFile(out, []byte(strings.Join(ans, "\n")+"\n"), 0o600)
+}

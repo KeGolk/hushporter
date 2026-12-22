@@ -1,0 +1,35 @@
+#!/bin/bash
+# The Swift gate's method-override check against the Go swap point in protocol/impl-go (Stand-in SPEC 7.4 step 7): the
+# same generated queries and bodies go through both. The Swift gate must refuse everything the Go one refuses; it may
+# refuse more (the 1.0.1 rules it keeps). Prints the counts and any input Go refuses and Swift lets by.
+# Usage: scripts/overridecmp [COUNT [SEED]]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+d=$(mktemp -d /tmp/hp-overridecmp.XXXXXX)
+trap 'rm -rf "$d"' EXIT
+python3 -I scripts/overridecmp-gen.py "${1:-30000}" "${2:-$RANDOM}" "$d/cases.jsonl"
+cp -R protocol/impl-go "$d/go"
+cp scripts/overridecmp_test.go.txt "$d/go/swappoint/zz_cmp_test.go"
+(cd "$d/go" && MO_CASES="$d/cases.jsonl" MO_OUT="$d/go.out" go test ./swappoint -run TestZZCompare -count=1 > "$d/go.log" 2>&1) \
+  || { tail -5 "$d/go.log"; exit 1; }
+HUSHPORTER_MO_CASES="$d/cases.jsonl" HUSHPORTER_MO_OUT="$d/swift.out" \
+  swift test --package-path "$root/egress" --filter MethodOverrideTests/answersForAComparison > "$d/swift.log" 2>&1 \
+  || { tail -5 "$d/swift.log"; exit 1; }
+python3 -I - "$d" <<'EOF'
+import sys, json, base64, collections
+d = sys.argv[1]
+cs = [json.loads(l) for l in open(d + '/cases.jsonl')]
+g = open(d + '/go.out').read().split('\n')[:-1]
+s = open(d + '/swift.out').read().split('\n')[:-1]
+assert len(g) == len(s) == len(cs), (len(g), len(s), len(cs))
+pairs = collections.Counter(zip(g, s))
+missed = [c for c, a, b in zip(cs, g, s) if a != 'pass' and b == 'pass']
+print('OVERRIDECMP inputs %d, same %d, Swift refuses more %d, Go refuses more %d' % (
+    len(cs), sum(n for (a, b), n in pairs.items() if a == b), sum(n for (a, b), n in pairs.items() if a == 'pass' and b != 'pass'), len(missed)))
+for c in missed[:20]:
+    print('  q=%r ct=%r body=%s' % (c['q'], c['ct'], repr(base64.b64decode(c['b']).decode('utf-8', 'replace'))[:160]))
+if missed:
+    print('OVERRIDECMP FAILED'); sys.exit(1)
+print('OVERRIDECMP PASS')
+EOF
