@@ -16,8 +16,10 @@ nobody can reproduce costs more trust than any missing feature. This file is the
    - Handover test: install the previous release, store a key, install the candidate, read the key.
    - Tamper test: a copy with one changed byte reads "missing".
 3. **Build and sign.** Release builds come from a tag, on a clean macOS runner or the maintainer's Mac with the release
-   identity. Notarized once a Developer ID exists; until then the local-identity install (`install.sh`) is the only
-   supported path and the README says so.
+   identity. The macOS programs are signed with the Developer ID and notarized (`macsign notarize`). Check each one
+   with `spctl -a -t install`, which fetches the ticket from Apple. `codesign --test-requirement="=notarized"` reads
+   only this Mac's ticket cache, so it says no until Gatekeeper has looked that program up once. The local-identity
+   install (`install.sh`) stays the recommended path for Keychain and Touch ID trust.
 4. **Publish.** GitHub release with SHA-256 of every artifact, a signed tag, and release notes that name every
    security-relevant change in plain words ("the broker now strips HTTPS_PROXY before starting a program").
 5. **Mod release.** Bump the plugin version, then `claude plugin update`; the desktop app runs the cached copy

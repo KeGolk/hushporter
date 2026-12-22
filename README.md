@@ -55,8 +55,9 @@ Release 1.0.1 · macOS (Touch ID), Linux & Windows (`x64`/`arm64`) · FSL-1.1-AL
 
 You need a Mac with Touch ID, Xcode 27.1 (the version CI and the maintainer's Mac build with; Xcode 16 does not build
 this code) and Claude Code for the mod. Supported macOS versions are the current major and the one before, today 27
-and 26 ([MAINTENANCE.md](MAINTENANCE.md)). Release tarballs on GitHub use ad-hoc signing without an Apple Developer ID,
-so building locally with `./install.sh` is recommended on macOS for local Keychain & Touch ID trust.
+and 26 ([MAINTENANCE.md](MAINTENANCE.md)). The macOS release tarballs on GitHub are signed with an Apple Developer ID
+and notarized. Building locally with `./install.sh` is still the recommended way on macOS, because it sets up the local
+signing identity that the Keychain and Touch ID trust.
 
 ```zsh
 git clone https://github.com/KeGolk/hushporter.git
@@ -91,7 +92,9 @@ claude plugin install hushporter@hushporter
 The program is not on your `PATH`. The examples below call it `hushporter`; to type it that way, add
 `path+=(/usr/local/libexec/hushporter)` to `~/.zprofile`.
 
-Hushporter release binaries without an Apple Developer ID are ad-hoc signed on macOS; `./install.sh` creates a local signing identity for your Mac.
+The macOS programs in the release archives are signed with an Apple Developer ID and notarized. A bare program cannot
+carry a stapled ticket, so Gatekeeper looks the ticket up online the first time each one runs. `./install.sh` builds
+from source instead and creates a local signing identity for your Mac.
 
 ## First steps
 
