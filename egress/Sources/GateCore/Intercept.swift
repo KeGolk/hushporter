@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import os
 import Security
 
 /// Interception mode (ROADMAP S4) for clients without a base-URL setting: `HTTPS_PROXY=http://127.0.0.1:PORT`
@@ -119,19 +120,28 @@ extension Server {
             let inner = NWConnection(host: "127.0.0.1", port: .init(integerLiteral: UInt16(port)), using: .tcp)
             inner.start(queue: queue)
             c.send(content: Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8), completion: .contentProcessed { _ in
-                Server.splice(c, inner); Server.splice(inner, c)
+                Server.splice(c, inner)
             })
         } catch {
             reply(c, 502, "cannot intercept \(host)")
         }
     }
 
-    static func splice(_ from: NWConnection, _ to: NWConnection) {
-        from.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, err in
-            if let data, !data.isEmpty { to.send(content: data, completion: .idempotent) }
-            if done || err != nil { to.send(content: nil, isComplete: true, completion: .idempotent); return }
-            splice(from, to)
+    /// Both directions of a tunnel. The end of one side is passed on (only `.finalMessage` sends a FIN on TCP), so the
+    /// gate inside sees an agent that left; when both sides have ended, or one broke, both connections are closed.
+    static func splice(_ a: NWConnection, _ b: NWConnection) {
+        let open = OSAllocatedUnfairLock(initialState: 2)
+        @Sendable func pass(_ from: NWConnection, _ to: NWConnection) {
+            from.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, err in
+                if let data, !data.isEmpty { to.send(content: data, completion: .idempotent) }
+                guard done || err != nil else { return pass(from, to) }
+                let left = open.withLock { $0 -= 1; return $0 }
+                to.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                    if left == 0 || err != nil { a.cancel(); b.cancel() }
+                })
+            }
         }
+        pass(a, b); pass(b, a)
     }
 
     func tlsListener(for host: String, authority: Authority) throws -> Int {

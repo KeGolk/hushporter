@@ -224,7 +224,22 @@ public final class Server: @unchecked Sendable {
 
     /// P6: the request so far, in one box: a Data passed down each receive was copied whole on every chunk, so a
     /// 16 MB upload cost about 16 MB times its chunk count in copies.
-    final class Received { var data = Data() }
+    final class Received: @unchecked Sendable {
+        var data = Data()
+        /// Stand-in 8: whether a card is open for this request, and whether the agent has closed its side since. The only
+        /// part two threads share.
+        let watch = OSAllocatedUnfairLock(initialState: (open: false, gone: false))
+    }
+
+    /// Stand-in 8: an agent that goes away while its card is open has nothing sent on a later yes, since it asks again and
+    /// the person would approve the same write twice. So the connection is read on, and an end, a half-close or a reset
+    /// is remembered. What else comes is dropped: a connection carries one request.
+    func watch(_ c: NWConnection, _ box: Received) {
+        guard box.watch.withLock({ $0.open && !$0.gone }) else { return }
+        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] _, _, done, err in
+            if done || err != nil { box.watch.withLock { $0.gone = true } } else { watch(c, box) }
+        }
+    }
 
     func read(_ c: NWConnection, _ buf: Data, fixedHost: String? = nil) {
         let box = Received()
@@ -257,7 +272,9 @@ public final class Server: @unchecked Sendable {
             switch HTTP.parse(box.data) {
             case .incomplete: break
             case .bad(let status, let why): return reply(c, status, why)
-            case .request(let r): return handle(c, r, fixedHost: fixedHost)
+            case .request(let r):
+                if done || err != nil { box.watch.withLock { $0.gone = true } }
+                return handle(c, r, box, fixedHost: fixedHost)
             }
             if done || err != nil { c.cancel(); return }
             read(c, box, fixedHost: fixedHost)
@@ -338,7 +355,7 @@ public final class Server: @unchecked Sendable {
         c.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in c.cancel() })
     }
 
-    func handle(_ c: NWConnection, _ raw: HTTP.Raw, fixedHost: String? = nil) {
+    func handle(_ c: NWConnection, _ raw: HTTP.Raw, _ box: Received, fixedHost: String? = nil) {
         var raw = raw
         if let h = fixedHost {
             // Inside an intercepted tunnel: origin-form target, host fixed by the CONNECT that opened it.
@@ -428,15 +445,36 @@ public final class Server: @unchecked Sendable {
         // again (every limit checked and charged then) and goes on as any other.
         if case .refuse(_, let name, Gate.heldCode, _) = initial {
             let held = who
-            Task {
+            box.watch.withLock { $0.open = true }
+            watch(c, box)
+            var ends: (client: UInt16, own: UInt16)?
+            if case .hostPort(_, let p) = c.endpoint, case .hostPort(_, let o)? = c.currentPath?.localEndpoint { ends = (p.rawValue, o.rawValue) }
+            Task { [ends] in
+                // The kernel knows of an end at once; Network says so a moment later, or much later on a busy Mac.
+                let there = { () -> Bool? in
+                    guard let ends else { return nil }
+                    return Peer.clientIsThere(clientPort: ends.client, gatePort: ends.own)
+                }
+                let known = there() != nil, opened = ContinuousClock.now
                 let r = await hold(raw: raw, host: host, path: path, name: name, consumer: held, says: says, reason: reason, now: now)
+                // Through a tunnel the end has two more connections to pass. No person is this fast; an approver that is a
+                // program waits for that here.
+                if r.code == nil, fixedHost != nil { try? await Task.sleep(until: opened + .milliseconds(100), clock: .continuous) }
+                let gone = box.watch.withLock { w in w.open = false; return w.gone } || (known && there() != true)
                 if let code = r.code {
                     audit.write(raw.method, host, path, name, 403, "not approved: \(r.why)")
                     return refuse(c, raw, host: host, path: path, consumer: held, name: name, 403, r.why, code: code)
                 }
                 if locked {
                     return refuse(c, raw, host: host, path: path, consumer: held, name: name, 423,
-                                  "the vault is locked on the Mac: unlock it there, then try again", code: "locked")
+                                  "the vault is locked on the Mac: unlock it there, then try again", code: "locked",
+                                  approved: r.digest, approval: r.jws, pass: r.pass)
+                }
+                if gone {
+                    let why = "approved, but the agent had closed its connection by then: nothing was sent"
+                    audit.write(raw.method, host, path, name, 403, why)
+                    return refuse(c, raw, host: host, path: path, consumer: held, name: name, 403, why, code: "approval-timeout",
+                                  approved: r.digest, approval: r.jws, pass: r.pass)
                 }
                 var again = req
                 again.approved = true

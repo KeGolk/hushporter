@@ -21,6 +21,18 @@ public enum Peer {
 
     /// Whether `pid` has a TCP socket from `clientPort` to `gatePort`.
     static func holds(_ pid: pid_t, clientPort: UInt16, gatePort: UInt16) -> Bool {
+        !states(pid, from: clientPort, to: gatePort, first: true).isEmpty
+    }
+
+    /// Stand-in 8: whether this process's own end of a connection is still open on the other side, as the kernel has
+    /// it now: false once the client has closed, half-closed or reset it, nil when there is no such socket here.
+    static func clientIsThere(clientPort: UInt16, gatePort: UInt16) -> Bool? {
+        let all = states(getpid(), from: gatePort, to: clientPort, first: false)
+        return all.isEmpty ? nil : all.contains(TSI_S_ESTABLISHED)
+    }
+
+    /// The TCP states of the sockets of `pid` that run between two ports.
+    private static func states(_ pid: pid_t, from: UInt16, to: UInt16, first: Bool) -> [Int32] {
         // Room for descriptors opened between the size query and the read (a busy gate, or parallel tests): with an
         // exact-size buffer the newest ones, often the connection asked about, fell off the end. A full buffer is read
         // again, larger.
@@ -29,12 +41,13 @@ public enum Peer {
         var used: Int32 = 0
         while true {
             let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-            guard size > 0 else { return false }
+            guard size > 0 else { return [] }
             fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / MemoryLayout<proc_fdinfo>.stride + room)
             used = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, Int32(fds.count * MemoryLayout<proc_fdinfo>.stride))
             if Int(used) / MemoryLayout<proc_fdinfo>.stride < fds.count || room > 1 << 16 { break }
             room *= 4
         }
+        var found: [Int32] = []
         for fd in fds.prefix(Int(used) / MemoryLayout<proc_fdinfo>.stride) where fd.proc_fdtype == PROX_FDTYPE_SOCKET {
             var si = socket_fdinfo()
             guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &si, Int32(MemoryLayout<socket_fdinfo>.size)) > 0,
@@ -42,9 +55,11 @@ public enum Peer {
             let ini = si.psi.soi_proto.pri_tcp.tcpsi_ini
             let l = UInt16(bigEndian: UInt16(truncatingIfNeeded: ini.insi_lport))
             let f = UInt16(bigEndian: UInt16(truncatingIfNeeded: ini.insi_fport))
-            if l == clientPort && f == gatePort { return true }
+            guard l == from, f == to else { continue }
+            found.append(si.psi.soi_proto.pri_tcp.tcpsi_state)
+            if first { break }
         }
-        return false
+        return found
     }
 
     /// Whether the process or one of its ancestors is an allowed program (a name like `claude`, or a full path).

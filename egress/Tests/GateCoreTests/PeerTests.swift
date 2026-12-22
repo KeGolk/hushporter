@@ -60,11 +60,15 @@ import Testing
         // with the inherited socket and exits, so sleep's parent is launchd, outside the allowed family.
         var pid: pid_t = 0
         let mark = "hp-peer-\(UUID().uuidString.prefix(8))"
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sh"), strdup("-c"), strdup("exec -a \(mark) /bin/sleep 5 & exit 0"), nil]
+        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sh"), strdup("-c"), strdup("exec -a \(mark) /bin/sleep 30 & exit 0"), nil]
         defer { argv.forEach { free($0) }; let k = Process(); k.executableURL = URL(fileURLWithPath: "/usr/bin/pkill"); k.arguments = ["-f", mark]; try? k.run(); k.waitUntilExit() }
         #expect(posix_spawn(&pid, "/bin/sh", nil, nil, argv, environ) == 0)
         var st: Int32 = 0; waitpid(pid, &st, 0)
-        try await Task.sleep(for: .milliseconds(300))
+        // The orphan is a copy of the shell until its exec: on a busy Mac that takes more than a moment.
+        for _ in 0..<100 {
+            if Peer.check(clientPort: clientPort, gatePort: port, programs: [me]).1 == "sleep" { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
         // Both holders are found, whichever the scan lists first (it lists newer processes first, so the old first-match
         // happened to name the orphan here; an older unlisted holder next to a newer allowed one was let through).
         #expect(Peer.pids(clientPort: clientPort, gatePort: port).count == 2)

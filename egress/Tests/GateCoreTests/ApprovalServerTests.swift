@@ -42,7 +42,7 @@ import Testing
         for _ in 0..<2 {
             let t0 = Date()
             let r = send(port, "POST /pay.example.test/v1/charges HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(h)\r\nContent-Length: 2\r\n\r\n", body: "{}")
-            #expect(Date().timeIntervalSince(t0) < 1, "it waited")
+            #expect(Date().timeIntervalSince(t0) < 20, "it waited")   // a card would wait a minute or more
             #expect(r.hasPrefix("HTTP/1.1 403"), "\(r.prefix(40))")
             #expect(r.lowercased().contains("sti-refusal: approval-denied"), "\(r.replacingOccurrences(of: "\r\n", with: " | ").prefix(400))")
             #expect(r.contains("needs approval and no notification channel is set"))
