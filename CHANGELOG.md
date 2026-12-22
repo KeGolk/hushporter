@@ -3,6 +3,43 @@
 Every security-relevant change, in plain words. Newest first. Versions are the helper's (`hushporter --version`);
 the mod's version in `.claude-plugin/plugin.json` moves with it.
 
+## 1.0.2 (2026-12-22)
+
+Security release. Vault format, stand-in handles and the Stand-in wire format are unchanged. Takes Stand-in 1.0.2.
+
+Security:
+- `run` with a listed `psql`, `mysql`, `mariadb`, `sqlite3`, `git`, `gh` or `aws` read its arguments as whole visible
+  characters. A sign with a combining mark after it (a backquote, `=`, `(`, `://`) or a carriage return with a line
+  feed was therefore missed, so a client command or an option that these rules refuse could run a program, or reach
+  another server, with the key. The rules now read what the program reads, byte by byte. `agents hook` reads shell
+  commands and export files the same way, so an export with Windows line ends is known as one.
+- The Postgres gate's SQL check now splits text as PostgreSQL's own lexer does. It missed a comment that ends at a
+  carriage return, a quoted name or a string with no space before it, dollar quotes after a number, code given to `DO`
+  as a string and escapes in it. Generated texts are compared with a real server (`scripts/sqlfuzzcheck`).
+- The same check could be made to run for minutes by a long text, or to end the gate by many open dollar quotes. Both
+  it and the gate's method override check now take time in step with the size of the text.
+- The gate refuses a request target with a character outside ASCII (`path-not-plain`): `?` or `/` with a combining
+  mark after it hid a query or a path from the key's rules. Percent-encode such a character, as clients already do.
+- The gate finds a method override as Stand-in 1.0.2 does: `_HttpMethod`, `$httpMethod`, `$httpHeaders`,
+  `x-tunneled-method` and the override headers' names as fields; a name with a NUL in it, encoded twice, after `;`,
+  or with a backslash in a multipart name; a body sent as JSON that does not parse or nests deeper than 64 levels.
+  `scripts/overridecmp` checks that the gate refuses everything the Go swap point refuses.
+- A custodian revocation list adds to the links already revoked; 1.0.1 replaced them, so a later list that did not
+  name an earlier link let it work again. A custodian statement with a claim or a device member it cannot have is
+  refused, and a new device list ends the reads a removed device had approved for later.
+- An approver's answer counts only as one JSON object that says `allow` or `deny`; anything else is no answer.
+  `remember` and `uses` count only as whole numbers. A request refused after its approval (the key expired, the hours
+  ended, the handle changed while the card was open) keeps that approval in its receipt.
+
+Changed behaviour:
+- The mod refuses a helper older than 1.0.2.
+- A form or query field that only contains `_method` (`payment_method`, `a_method`) is no longer refused as an
+  override.
+- The macOS release programs are signed with a Developer ID and notarized; README and MAINTENANCE say so.
+
+Known: the Stand-in test harness fails conformance case C49 (a restart forgets custodian statements and used approvals).
+It does not reach the installed gate; see docs/THREAT-MODEL.md.
+
 ## 1.0.1 (2026-12-18)
 
 Security release. Vault format, stand-in handles and the Stand-in wire format are unchanged.

@@ -49,6 +49,11 @@ Residuals after SPEC-1 (vault-health, 2026-10-24, 26/26 unit tests, lands after 
 - Bindings are by real path, not content hash: an in-place rewrite of `/opt/homebrew/bin/gh` keeps its binding.
   Fix path: record the code-signing identity or cdhash at bind time and refuse on change (ROADMAP, new MUST M7).
 
+Residuals after 1.0.2 (2026-12-22):
+- The Stand-in test harness forgets revoked links, the custodian's device list and used approvals and proofs when it
+  restarts (Stand-in conformance case C49). The installed Mac gate takes no custodian statements, so this does not
+  reach it; the harness exists only in debug builds.
+
 Residuals after 1.0.1 (2026-12-15):
 - A listed psql run can still write the server's answers to a file from inside its checked SQL (`\o FILE`,
   `\g FILE`, `\copy ... to FILE`), past the output scrub. The key is not in reach there: psql holds the password
@@ -70,8 +75,9 @@ Residuals after 1.0.1 (2026-12-15):
   cleared by the next move.
 - A use pass covers a program the covered one starts later, under the same process line, by design.
 - The Postgres gate's SQL guard is narrow: it refuses the named server-side programs and file functions, and the
-  fast-path call entirely, but not SQL built at run time (`EXECUTE`, `format()`), `COPY ... TO/FROM 'path'` or
-  other administrator functions. Give the bound role no superuser or file rights; that is the real control.
+  fast-path call entirely, but not SQL built at run time (`EXECUTE`, `format()`), a session switched to a client
+  encoding other than UTF-8, `COPY ... TO/FROM 'path'` or other administrator functions. Give the bound role no
+  superuser or file rights; that is the real control.
 - The relay's server-side scrub finds the forms the scrubber knows (the value, its encodings, stand-in and marked
   forms); a server that transforms the value some other way is not caught.
 - A name is resolved before approval and that address is used after it: a rebind during approval cannot move the
