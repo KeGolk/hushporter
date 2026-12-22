@@ -20,11 +20,16 @@ enum RequestID: Hashable {
 public actor StdioRequests {
     private final class Call {
         var task: Task<Void, Never>?
+        /// A tool call that goes to the gate, where an approval card can be open for minutes.
+        let toGate: Bool
+        init(toGate: Bool) { self.toGate = toGate }
     }
 
     private let handle: ([String: Any]) async -> [String: Any]?
     private let send: ([String: Any]) -> Void
     private var active: [RequestID: Call] = [:]
+    /// Calls whose id is none of JSON-RPC's: no message can name them, but the end of the input stops them too.
+    private var unnamed: [ObjectIdentifier: Call] = [:]
 
     public init(handle: @escaping ([String: Any]) async -> [String: Any]?,
                 send: @escaping ([String: Any]) -> Void) {
@@ -42,14 +47,22 @@ public actor StdioRequests {
         }
         guard let id = RequestID(rawID) else {
             // Let the protocol handler return the error appropriate to this request.
-            return Task { if let reply = await handle(message) { send(reply) } }
+            let call = Call(toGate: Self.goesToGate(message)), key = ObjectIdentifier(call)
+            unnamed[key] = call
+            let task = Task {
+                let reply = Task.isCancelled ? nil : await handle(message)
+                unnamed.removeValue(forKey: key)
+                if !Task.isCancelled, let reply { send(reply) }
+            }
+            call.task = task
+            return task
         }
         guard active[id] == nil else {
             send(["jsonrpc": "2.0", "id": rawID, "error": ["code": -32600, "message": "Request ID already in use"]])
             return nil
         }
 
-        let call = Call()
+        let call = Call(toGate: Self.goesToGate(message))
         active[id] = call
         let task = Task {
             let reply = Task.isCancelled ? nil : await handle(message)
@@ -60,5 +73,19 @@ public actor StdioRequests {
         }
         call.task = task
         return task
+    }
+
+    /// Every tool but the ones that never ask the gate for a request: http_request and the imported API tools.
+    private static func goesToGate(_ message: [String: Any]) -> Bool {
+        guard message["method"] as? String == "tools/call", let name = (message["params"] as? [String: Any])?["name"] as? String else { return false }
+        return !["list_keys", "request_key", "run_with_keys"].contains(name)
+    }
+
+    /// Stand-in section 8: a client that closed the input no longer waits. Its open calls to the gate are dropped, so
+    /// that a yes on a card that is still open sends nothing; everything else finishes. Gives how many were dropped.
+    public func inputEnded() -> Int {
+        let gone = (Array(active.values) + Array(unnamed.values)).filter(\.toGate)
+        for call in gone { call.task?.cancel() }
+        return gone.count
     }
 }

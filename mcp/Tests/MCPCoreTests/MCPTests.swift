@@ -135,13 +135,13 @@ func httpRequestRefusesNonHttps(url: String) async throws {
     #expect(e3)
 }
 
-/// L3: a port other than 443 is refused with a message that says why; 443 written out still works.
+/// L3: a port is refused with a message that says why, 443 too: a port written out is another origin (Stand-in 7.4).
 @Test func httpRequestRefusesOtherPorts() async throws {
     let (text, err) = await call(try server(), "http_request", ["key": "GH", "url": "https://api.github.com:8443/user"])
     #expect(err && text.contains("port 443 only"))
     var got: URLRequest?
     let (_, err443) = await call(try server { got = $0 }, "http_request", ["key": "GH", "url": "https://api.github.com:443/user"])
-    #expect(!err443 && got?.url?.absoluteString == "http://127.0.0.1:8899/api.github.com/user")
+    #expect(err443 && got == nil)
 }
 
 /// Stand-in handles are hidden from the model like the legacy placeholders, a vendor prefix before them or not.

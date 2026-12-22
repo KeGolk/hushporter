@@ -74,10 +74,10 @@ struct StructuredTests {
         #expect(unknown.isError && unknown.structured?["type"] as? String == "tag:ivanm.dev,2026-03:stand-in:refusal:unknown-key")
     }
 
-    /// The default port is the same origin, as a URL parser reads it: it goes to the gate without a port (L3).
-    @Test func theDefaultPortIsTheSameOrigin() async throws {
+    /// The default port written out is another origin too, as the gate has it over HTTP (Stand-in 7.4).
+    @Test func theDefaultPortWrittenOutIsRefused() async throws {
         let r = await tool(try server(), "http_request", ["key": "GH", "url": "https://api.github.com:443/user"])
-        #expect(!r.isError && r.structured?["status"] as? Int == 200)
+        #expect(r.isError && r.structured?["type"] as? String == "tag:ivanm.dev,2026-03:stand-in:refusal:host-not-bound")
     }
 
     /// The placeholder the gate reflects is in neither form: not in the text, not in structuredContent's body or

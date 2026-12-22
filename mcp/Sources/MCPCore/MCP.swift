@@ -290,28 +290,88 @@ public final class MCPServer: @unchecked Sendable {
         return "\(notice)HTTP \(res.status) (\(ct))\n\(MCPServer.hidePlaceholders(body))\(cut)"
     }
 
+    /// Stand-in 7.3: the arguments the schema names, in the types it names. Anything else is refused, not left out: a
+    /// body of another type would otherwise go out as a request the agent did not mean. A null is a member left out.
+    static func strictArguments(_ raw: [String: Any]) throws -> [String: Any] {
+        let a = raw.filter { !($0.value is NSNull) }
+        for (n, v) in a {
+            guard ["key", "url", "method", "headers", "body", "reason"].contains(n) else {
+                throw ToolError("http_request takes key, url, method, headers, body and reason", code: "bad-request")
+            }
+            guard n == "headers" else {
+                guard v is String else { throw ToolError("\(n) must be a string", code: "bad-request") }
+                continue
+            }
+            guard let h = v as? [String: String], h.allSatisfy({ k, x in
+                k.range(of: "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$", options: .regularExpression) != nil && !k.hasSuffix("\n")
+                    && !x.unicodeScalars.contains { ["\r", "\n", "\0"].contains($0) }
+            }) else { throw ToolError("headers must be an object of strings", code: "bad-request") }
+        }
+        return a
+    }
+
+    /// The host and the target as the agent wrote them, not as a URL parser would tidy them: the gate decides on what is
+    /// written. A character a URL may not hold (`|`, `[`) is encoded; what is encoded already stays as it is.
+    static func written(_ url: String) throws -> (host: String, target: String) {
+        let bad = ToolError("url must be a full https URL without user info or a fragment", code: "bad-host")
+        guard url.lowercased().hasPrefix("https://") else { throw bad }
+        let rest = url.unicodeScalars.dropFirst("https://".count)
+        let end = rest.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? rest.endIndex
+        let host = String(rest[..<end]), tail = rest[end...]
+        guard !host.isEmpty, !tail.contains("#") else { throw bad }
+        // L3: the gate sends to the bound host on 443 only, and a port written out is another origin, 443 too (7.4).
+        if host.contains(":"), !host.contains("@"), !host.hasPrefix("[") {
+            throw ToolError("the gate reaches the bound host on port 443 only; leave the port out of the url", code: "host-not-bound")
+        }
+        guard host.unicodeScalars.allSatisfy({ $0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0) || $0 == "." || $0 == "-") }) else { throw bad }
+        var target = tail.first == "/" ? "" : "/"
+        for c in tail {
+            guard c.value > 0x20, c.value < 0x7f else { throw ToolError("the url holds a space, a control character or one outside ASCII; percent-encode it", code: "path-not-plain") }
+            target += "\"<>\\^`{|}[]".unicodeScalars.contains(c) ? String(format: "%%%02X", c.value) : String(c)
+        }
+        let path = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0]
+        guard !path.split(separator: "/", omittingEmptySubsequences: false).contains(where: {
+            [".", ".."].contains($0.lowercased().replacingOccurrences(of: "%2e", with: "."))
+        }) else { throw ToolError("the url has a dot segment", code: "path-not-plain") }
+        return (host, target)
+    }
+
+    /// Whether a query names this parameter, as a form reads it: `+` is a space and an encoded name is the same name.
+    static func query(_ q: Substring, has name: String) -> Bool {
+        q.split(separator: "&").contains {
+            let n = $0.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)[0].replacingOccurrences(of: "+", with: " ")
+            return (n.removingPercentEncoding ?? n) == name
+        }
+    }
+
     /// Sends an http_request through the gate with the key's placeholder in its site.
-    func httpRequest(_ a: [String: Any]) async throws -> HTTPResult {
+    func httpRequest(_ raw: [String: Any]) async throws -> HTTPResult {
+        let a = try MCPServer.strictArguments(raw)
         let m = try manifest()
         guard let keyName = a["key"] as? String, let k = m.keys.first(where: { $0.name == keyName }) else { throw ToolError("unknown key; call list_keys", code: "unknown-key") }
-        guard let s = a["url"] as? String, let u = URLComponents(string: s), u.scheme == "https", let host = u.host, u.user == nil, u.password == nil, u.fragment == nil else {
-            throw ToolError("url must be a full https URL without user info or a fragment", code: "bad-host")
+        let typed = a["method"] as? String ?? "", method = typed.isEmpty ? "GET" : typed.uppercased()
+        guard method.unicodeScalars.allSatisfy({ ("A"..."Z").contains($0) }) else { throw ToolError("not an HTTP method", code: "bad-request") }
+        let (host, target) = try MCPServer.written(a["url"] as? String ?? "")
+        var path = target
+        let headers = a["headers"] as? [String: String] ?? [:]
+        guard !headers.keys.contains(where: { $0.lowercased().hasPrefix("sti-") }) else {
+            throw ToolError("STI-* headers are set by Hushporter, not the tool", code: "site-shape")
         }
-        var path = u.percentEncodedPath.isEmpty ? "/" : u.percentEncodedPath
-        if let q = u.percentEncodedQuery { path += "?" + q }
-        // L3: the gate sends to the bound host on 443 only; say so rather than quietly drop or pass on a port.
-        if let p = u.port, p != 443 { throw ToolError("the gate reaches \(host) on port 443 only, not \(p); use https://\(host)/...", code: "host-not-bound") }
         // Stand-in 7.3: for a query site the server puts the handle in the key's parameter itself; a URL that already
         // holds that parameter is refused.
         if let q = k.query {
-            if (u.queryItems ?? []).contains(where: { $0.name == q }) { throw ToolError("leave out \(q)=; Hushporter adds it", code: "site-shape") }
-            path += (u.percentEncodedQuery == nil ? "?" : "&") + "\(q)=\(k.placeholder)"
+            let query = path.firstIndex(of: "?").map { path[path.index(after: $0)...] }
+            if let query, MCPServer.query(query, has: q) { throw ToolError("leave out \(q)=; Hushporter adds it", code: "site-shape") }
+            path += (query == nil ? "?" : query == "" ? "" : "&") + "\(q)=\(k.placeholder)"
         }
-        guard let gateURL = URL(string: "http://127.0.0.1:\(m.port)/\(host)\(path)") else { throw ToolError("bad url", code: "bad-host") }
+        // Not Foundation's own encoding: with one stray character it encodes every % again.
+        guard let gateURL = URL(string: "http://127.0.0.1:\(m.port)/\(host)\(path)", encodingInvalidCharacters: false) else {
+            throw ToolError("the url holds a % that encodes nothing; write it as %25", code: "path-not-plain")
+        }
         var r = URLRequest(url: gateURL)
-        r.httpMethod = (a["method"] as? String ?? "GET").uppercased()
+        r.httpMethod = method
         let signed: Set<String> = ["authorization", "x-amz-date", "x-amz-content-sha256"]
-        for (hk, hv) in a["headers"] as? [String: String] ?? [:] where hk.caseInsensitiveCompare(k.header) != .orderedSame
+        for (hk, hv) in headers where hk.caseInsensitiveCompare(k.header) != .orderedSame
             && !(k.sigv4 != nil && signed.contains(hk.lowercased())) {
             r.setValue(hv, forHTTPHeaderField: hk)
         }
