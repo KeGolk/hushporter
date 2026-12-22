@@ -1,39 +1,61 @@
-# protocol/
+# Stand-in
 
-Stand-in 1.0 (candidate), an open protocol for agents that use secrets they never hold. Hushporter is its product
-implementation.
+An open protocol for AI agents that use API keys, tokens and passwords they never hold.
 
-Stand-in lives in its own repository, [KeGolk/stand-in](https://github.com/KeGolk/stand-in) (private, Apache-2.0),
-where every change starts. This folder is a copy for Hushporter's gate tests, refreshed by that repository's
-`tools/sync-to-hushporter.sh`. Do not edit it here.
+The agent gets a **handle**, a string such as `sti1_...` that stands where the secret would stand in a request. A
+**swap point** that the user controls puts the real value in only at the one place the key's policy names, only for
+the hosts it names, after any approval the policy asks for, and writes a receipt before the request leaves.
+Responses come back with the value scrubbed out. The agent, its transcript, its logs and its cloud session only ever
+see the handle.
 
-- `SPEC.md`: the protocol: threat model, objects, discovery, the HTTP, MCP and run bindings, decision order,
-  refusals, approval, receipts, exposure classes, conformance, benchmarks and the review log. Section 0 says what is
-  left before 1.0 freezes.
-- `poc/`: the reference swap point in plain Node 22, no dependencies, no keychain: HTTP binding
-  (`standin-gate.mjs`), MCP binding (`mcp.mjs`), run binding (`standin-run.mjs`), unit, review and property tests,
-  the leak check and benchmarks.
-- `impl-go/`: a second swap point written clean-room in Go from the spec alone (`REPORT.md` has each round), no
-  dependencies outside the standard library. It runs every suite the reference runs.
-- `conformance/`: the black-box suites. They run any implementation that follows the harness interface (SPEC 11.1)
-  and play the agent, upstream, custodian and approver around it.
-- `check.sh`: every check the status table rests on, in one run, with a log.
+Stand-in is a profile, not a new security system. It builds on RFC 9396 (authorization details), RFC 9449 (DPoP),
+RFC 7515 and 7638, RFC 9457 and RFC 7523, and adds the part none of them define: how an unmodified client uses a
+legacy static secret at a swap point, and what every swap point must refuse, scrub and record.
+
+Status: Version 1.0.2 (security release 2026-12-22; wire format frozen at 1.0.0 on 2026-12-11). Open source under Apache-2.0.
+
+## What is here
+
+| Path | What it is |
+| --- | --- |
+| `SPEC.md` | The protocol: threat model, objects, discovery, the HTTP, MCP and run bindings, decision order, refusals, approval, receipts, minted credentials, conformance, benchmarks, and the review log (section 16). Section 0 says what holds before 1.0 freezes. |
+| `poc/` | The reference swap point in plain Node 22 with no dependencies, plus unit, review and property tests, the leak check and benchmarks. |
+| `impl-go/` | A second swap point, written clean-room in Go from the spec alone, standard library only. Builds for Linux, macOS and Windows. The swap point is the package `impl-go/swappoint`; `impl-go/main.go` only starts it. |
+| `conformance/` | Black-box suites that run any swap point following the harness interface (SPEC 11.1): HTTP (73 cases), MCP (10), run binding (11), the differential fuzzer and the mutant selftest. |
+| `IMPLEMENTING.md` | Worked HTTP request, harness adapter rules and one-command binding checks. |
+| `check.sh` | Every check the status table rests on, in one run, with a log. |
+
+Both swap points here are test implementations: they read the harness config and talk to the harness's plain-HTTP
+upstream. A product swap point (Hushporter's gate, for macOS) passes the same suites.
+
+SPEC.md was written inside the Hushporter repository and some of its paths still start with `protocol/`; here those
+files are at the root.
+
+## Run it
+
+Node 22 and Go 1.26 or newer (`go.mod` asks for Go 1.27.5, which the go command fetches when yours is older; on macOS: `brew install node@22 go`). With Node 26, use 26.15.1 or newer: older ones have a critical fault in `JSON.parse` (CVE-2026-143945), and the reference refuses to reach real hosts on them.
 
 ```
-./check.sh               # everything, about an hour; --quick skips the mutant selftest (about 6 minutes)
+./check.sh                 # everything, about an hour
+./check.sh --quick         # without the mutant selftest, a few minutes
 
-cd poc
-npm test                 # 114 tests: unit cases, review cases, property tests
-node bench.mjs           # decision, chain, proof, scrub and end-to-end costs (about a minute)
-./leakcheck.sh           # planted value: 0 hits agent side and in transcripts, positive control at the upstream
-
-cd ../conformance
-node run.mjs             # the HTTP suite (60 cases) against the reference; or: node run.mjs -- ./yours --config {config}
-node mcp.mjs             # the MCP suite (8 cases)
-node cli.mjs             # the run binding suite (10 cases)
-node diff.mjs --n 3000   # the reference and the Go swap point on the same random requests
-./selftest.sh            # 126 broken copies of the reference must each fail the suite
+cd conformance
+node run.mjs -- ./your-swap-point --config {config}   # test your own implementation
 ```
 
-The reference is for the protocol, not for production: it treats bodies as UTF-8 and talks plain HTTP to its
-loopback test upstream. The production swap point is Hushporter's gate (`egress/`, Swift).
+For a worked API request, the test adapter contract and one-command checks for each binding, see the
+[implementer guide](IMPLEMENTING.md).
+
+## Proof, not promises
+
+- Two independent implementations, each judged `CONFORMS` by every suite.
+- 6,000 random requests per run through both, compared byte for byte (decision, upstream bytes, signatures,
+  responses and receipts).
+- 248 deliberately broken copies of the reference, each caught by the suite.
+- A planted random value never shows up on the agent side or in transcripts, with a positive control proving the
+  check can see it.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately as [SECURITY.md](SECURITY.md) says, never in
+a public issue.
