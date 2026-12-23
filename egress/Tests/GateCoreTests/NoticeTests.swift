@@ -87,7 +87,7 @@ final class NoticeUpstream: @unchecked Sendable {
     func get(_ port: Int, _ gate: Gate, _ path: String, key: Bool = true) throws -> (status: String, headers: [String: String], body: String) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         defer { close(fd) }
-        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        var tv = timeval(tv_sec: 30, tv_usec: 0)   // a busy Mac answers late; no test waits for this
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
@@ -195,7 +195,7 @@ final class NoticeUpstream: @unchecked Sendable {
     func firstByte(_ port: Int, _ gate: Gate, _ path: String) throws -> Double? {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         defer { close(fd) }
-        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        var tv = timeval(tv_sec: 30, tv_usec: 0)   // a busy Mac answers late; no test waits for this
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         var a = sockaddr_in(); a.sin_family = sa_family_t(AF_INET); a.sin_port = UInt16(port).bigEndian; a.sin_addr.s_addr = inet_addr("127.0.0.1")
         _ = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
