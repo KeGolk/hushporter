@@ -607,7 +607,7 @@ public final class Server: @unchecked Sendable {
                             }
                             let h = g.header.lowercased()
                             u.headers.removeAll { $0.0.lowercased() == h }
-                            u.headers.append((g.header, g.format.replacingOccurrences(of: "{value}", with: t)))
+                            u.headers.append((g.header, HTTP.asRead(g.format.replacingOccurrences(of: "{value}", with: t))))
                             extra = m.minted.map { (name: grant, value: $0) }
                         } catch is Minter.AuditFailed {
                             return reply(c, 503, "the receipt for the mint could not be written; nothing was sent", code: "audit-failed")
@@ -780,7 +780,7 @@ final class Forward: PinnedSink, @unchecked Sendable {
         let ce = headers.filter { Gate.fieldText($0.0) == "content-encoding" }.map { Gate.fieldText($0.1) }
         if !ce.isEmpty, ce.count > 1 || !["", "identity", "gzip", "x-gzip", "deflate"].contains(ce[0]),
            !(noBody || status == 204 || status == 304 || status < 200) { codingWithheld = true }
-        var head = "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\n"
+        var head = "HTTP/1.1 \(status) \(HTTP.asRead(HTTPURLResponse.localizedString(forStatusCode: status)))\r\n"   // one character a byte, as `headers`
         for (k, v) in headers {
             let key = k
             if drop.contains(key.lowercased()) || key.lowercased().hasPrefix("sti-") { continue }
@@ -790,11 +790,11 @@ final class Forward: PinnedSink, @unchecked Sendable {
             // Only the notice is decided here, on the text with the values in it marked. The marks themselves are made when
             // the head goes out (`headerScrub`): values first, then token shapes. A shape marked first took the start of a
             // value that stood right behind text the caller chose, and the rest of the value went out readable.
-            let value = headerScrub.valuesMarked(Data("\(v)".utf8))
+            let value = headerScrub.valuesMarked(HTTP.raw(v))
             if Shapes.redact(value, standIn: true) != value { credentialHeader = true }
             head += "\(key): \(v)\r\n"
         }
-        if let n = notice?(status) { head += "X-Hushporter-Notice: \(n)\r\n" }
+        if let n = notice?(status) { head += "X-Hushporter-Notice: \(HTTP.asRead(n))\r\n" }
         self.head = head
         responded = true
         if codingWithheld { sendHead(withheld: true); return }   // C46: nothing of the body is waited for
@@ -816,7 +816,7 @@ final class Forward: PinnedSink, @unchecked Sendable {
         if withheld { notices.append("body-withheld") }
         if !notices.isEmpty { h += "STI-Notice: \(notices.joined(separator: ", "))\r\n" }
         h += "Connection: close\r\n\r\n"
-        var safe = headerScrub.feed(Data(h.utf8))
+        var safe = headerScrub.feed(HTTP.raw(h))
         safe.append(headerScrub.finish())
         if headerScrub.isCut {
             headerWithheld = true
@@ -891,6 +891,14 @@ public enum HTTP {
     static func wire(_ v: String) -> String {
         guard v.unicodeScalars.contains(where: { $0.value > 0x7F }), v.unicodeScalars.allSatisfy({ $0.value <= 0xFF }) else { return v }
         return String(validatingUTF8: v.unicodeScalars.map { CChar(truncatingIfNeeded: $0.value) } + [0]) ?? v
+    }
+
+    /// Header text as `parse` reads it, one character a byte, and back. A value goes into a header as its UTF-8 in that shape:
+    /// put in as text, `\u{E9}` was sent as the one byte 0xE9 (SPEC 7.5 has UTF-8, 1.0.3).
+    static func text(_ d: Data) -> String { String(String.UnicodeScalarView(d.map { Unicode.Scalar($0) })) }
+    static func asRead(_ v: String) -> String { v.utf8.allSatisfy { $0 < 0x80 } ? v : text(Data(v.utf8)) }
+    static func raw(_ v: String) -> Data {
+        v.unicodeScalars.allSatisfy { $0.value <= 0xFF } ? Data(v.unicodeScalars.map { UInt8($0.value) }) : Data(v.utf8)
     }
 
     public static func parse(_ buf: Data) -> Parsed {

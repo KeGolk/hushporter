@@ -146,7 +146,7 @@ public struct PinnedRequest: Sendable {
         let q = u.query(percentEncoded: true).map { "?" + $0 } ?? ""
         let path = u.path(percentEncoded: true)
         self.init(method: r.httpMethod ?? "GET", tls: scheme == "https", host: host, port: UInt16(u.port ?? (scheme == "https" ? 443 : 80)),
-                  target: (path.isEmpty ? "/" : path) + q, headers: (r.allHTTPHeaderFields ?? [:]).map { ($0.key, $0.value) }, body: r.httpBody ?? Data())
+                  target: (path.isEmpty ? "/" : path) + q, headers: (r.allHTTPHeaderFields ?? [:]).map { ($0.key, HTTP.asRead($0.value)) }, body: r.httpBody ?? Data())
     }
 
     /// Bytes a header value goes out as: a value read byte for byte (one character per byte, HTTP.parse) goes as those
@@ -279,7 +279,7 @@ enum PinnedHTTP {
         }
         var headers: [(String, String)] = []
         for l in lines where !l.isEmpty {
-            let s = String(data: l, encoding: .utf8) ?? String(data: l, encoding: .isoLatin1) ?? ""
+            let s = HTTP.text(l)   // each byte one character, as in a request: what goes on to the caller is these bytes again
             guard let i = s.firstIndex(of: ":"), i != s.startIndex, !s[..<i].contains(where: { $0 == " " || $0 == "\t" }) else {
                 throw PinnedError.badResponse("header line")
             }

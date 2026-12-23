@@ -141,6 +141,10 @@ Residuals after 1.0.1 (2026-12-15):
   time counts as random.
 - Two encodings are not read: quoted-printable (`=2D`) and octal (`\055`). A value that a program or an API writes that way
   goes out.
+- A value with a letter past ASCII is found in UTF-8, UTF-16, Latin-1 and Windows-1252, and where its UTF-8 was read as one of
+  the last two. It is not found in another character set (Windows-1250, Windows-1251), after two wrong readings in a row, with the
+  letter as a name that only HTML 5 has (`&ccaron;`, `&dstrok;`), or with `?` or U+FFFD where the letter was.
+  The rest of the value is readable then. A value made of ASCII characters has none of these spellings.
 - Linux and Windows verify HPLIC2 licences and the revocation list, but keep no watermark yet: an older token, or a
   clock turned back, is not refused there.
 

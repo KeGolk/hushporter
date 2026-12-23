@@ -199,6 +199,19 @@ private func run(_ s: Scrubber, _ d: Data, _ chunk: Int, idle: Bool = false) -> 
         }
     }
 
+    /// C62: with a long run of NULs inside it, a value stops the stream. Beside it, the run changes nothing.
+    @Test func aValueSpreadOverALongRunOfNULsStopsTheStream() {
+        let v = text(35), needles = ScrubNeedles(secrets: [("K", v)])
+        for chunk in [1400, 65536, 2_000_000] {
+            let s = Scrubber(needles: needles, shapes: true, standIn: true)
+            let o = run(s, Data("some text \(v.dropLast())".utf8) + Data(count: 1_500_000) + Data("\(v.last!) and more\n".utf8), chunk)
+            #expect(s.isCut && left(of: v, in: o) < 8, "pieces of \(chunk)")
+            let t = Scrubber(needles: needles, shapes: true, standIn: true)
+            let p = run(t, Data("some text \(v)".utf8) + Data(count: 1_500_000) + Data("and more\n".utf8), chunk)
+            #expect(!t.isCut && p == Data("some text [secret K]".utf8) + Data(count: 1_500_000) + Data("and more\n".utf8), "beside it, pieces of \(chunk)")
+        }
+    }
+
     @Test func aRandomKeyIsNotTakenForWords() {
         let some = (0..<200).filter { _ in ScrubNeedles.guessable(Array(text(40).utf8)) }.count
         #expect(some < 10)
@@ -215,5 +228,144 @@ private func run(_ s: Scrubber, _ d: Data, _ chunk: Int, idle: Bool = false) -> 
                 #expect(left(of: t, in: o) < 8, "\(t.prefix(4)) as \(f.prefix(3)), \(zeros) zeros, pieces of \(chunk)")
             }
         } } }
+    }
+}
+
+/// A value with a letter past ASCII, in the spellings that programs with an older character set give it: its UTF-8 read as
+/// Latin-1 or Windows-1252 (`é` as `Ã©`, what many servers make of a header), and the value written in one of those.
+@Suite struct OldCharacterSetTests {
+    static let high: [UInt32] = [0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F,
+        0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178]
+    static func misread(_ v: String, _ windows: Bool) -> String {
+        var out = String.UnicodeScalarView()
+        for b in v.utf8 { out.append(Unicode.Scalar(windows && b >= 0x80 && b < 0xA0 ? high[Int(b) - 0x80] : UInt32(b))!) }
+        return String(out)
+    }
+    static func own(_ v: String, _ windows: Bool) -> [UInt8]? {
+        var out: [UInt8] = []
+        for u in v.unicodeScalars {
+            if u.value < 0x80 || u.value < 0x100 && (!windows || u.value >= 0xA0) { out.append(UInt8(u.value)) }
+            else if windows, let k = high.firstIndex(of: u.value) { out.append(UInt8(k + 0x80)) } else { return nil }
+        }
+        return out
+    }
+
+    @Test func everySpellingOfALetterPastASCIIIsMasked() {
+        for letter in ["é", "É", "š", "€", "ć", "🔑"] {
+            let a = "pa" + text(6), b = text(20), v = a + letter + b, needles = ScrubNeedles(secrets: [("OTHER", text(30)), ("K", v)])
+            var spelled: [(String, [UInt8])] = []
+            for windows in [false, true] {
+                for (how, w) in [("as it is", v), ("capitals", v.uppercased()), ("small letters", v.lowercased())] {
+                    let m = OldCharacterSetTests.misread(w, windows)
+                    spelled.append(("misread \(windows), \(how)", Array(m.utf8)))
+                    spelled.append(("misread \(windows), \(how), \\u", Array(m.utf16.map { $0 > 126 ? String(format: "\\u%04x", $0) : String(UnicodeScalar(UInt8($0))) }.joined().utf8)))
+                    spelled.append(("misread \(windows), \(how), all \\u", Array(m.utf16.map { String(format: "\\u%04X", $0) }.joined().utf8)))
+                    if let o = OldCharacterSetTests.own(w, windows) {
+                        spelled.append(("own \(windows), \(how)", o))
+                        spelled.append(("own \(windows), \(how), %xx", Array(o.map { $0 > 126 ? String(format: "%%%02X", $0) : String(UnicodeScalar($0)) }.joined().utf8)))
+                    }
+                }
+                let m = OldCharacterSetTests.misread(v, windows)
+                for d in [Data(m.utf8), OldCharacterSetTests.own(v, windows).map { Data($0) }].compactMap({ $0 }) {
+                    spelled.append(("base64 \(windows)", Array((Data("me:".utf8) + d).base64EncodedString().utf8)))
+                    spelled.append(("hex \(windows)", Array(d.map { String(format: "%02x", $0) }.joined().utf8)))
+                    spelled.append(("every %xx \(windows)", Array(d.map { String(format: "%%%02x", $0) }.joined().utf8)))
+                }
+            }
+            for (name, form) in spelled { for (shapes, standIn) in [(false, false), (true, true)] { for chunk in [3, 100_000] {
+                let o = run(Scrubber(needles: needles, shapes: shapes, standIn: standIn), Data("{\"h\":\"".utf8) + Data(form) + Data("\"}\n".utf8), chunk)
+                let most = [a, a.uppercased(), a.lowercased(), b, b.uppercased(), b.lowercased(), "me:" + v].map { left(of: $0, in: o) }.max()!
+                #expect(most < 8, "\(letter), \(name), \(standIn ? "gate" : "run"), pieces of \(chunk): \(most) characters readable")
+            } } }
+        }
+    }
+
+    /// A value whose letters are one byte each, as JSON, HTML and URL writers leave it.
+    @Test func theSingleBytesInsideJSONAndHTML() {
+        for windows in [false, true] {
+            let a = "pa" + text(6), b = text(20), v = a + "é\"/&'<" + b, needles = ScrubNeedles(secrets: [("K", v)])
+            let o = OldCharacterSetTests.own(v, windows)!
+            func write(_ to: [UInt8: String]) -> [UInt8] { o.flatMap { c in to[c].map { Array($0.utf8) } ?? [c] } }
+            let json: [UInt8: String] = [0x22: "\\\"", 0x2F: "\\/"], html: [UInt8: String] = [0x22: "&quot;", 0x26: "&amp;", 0x27: "&#39;", 0x3C: "&lt;"]
+            let js = o.flatMap { c in c < 0x80 && "!'()*-._~".utf8.contains(c) || c < 0x80 && Unicode.Scalar(c).properties.isAlphabetic || (0x30...0x39).contains(c) ? [c] : Array(String(format: "%%%02X", c).utf8) }
+            for form in [write(json), write(html), js] { for (shapes, standIn) in [(false, false), (true, true)] { for chunk in [3, 100_000] {
+                let out = run(Scrubber(needles: needles, shapes: shapes, standIn: standIn), Data("x ".utf8) + Data(form) + Data(" y\n".utf8), chunk)
+                #expect(max(left(of: a, in: out), left(of: b, in: out)) < 8)
+            } } }
+        }
+    }
+
+    /// The value as UTF-16, either way round, and what an older character set makes of it as UTF-16 too.
+    @Test func realUTF16BytesAreMasked() {
+        for letter in ["é", "š", "€", "ć", "č", "🔑"] {
+            let a = "pa" + text(6), b = text(20), v = a + letter + b, needles = ScrubNeedles(secrets: [("K", v)])
+            for w in [v, OldCharacterSetTests.misread(v, false), OldCharacterSetTests.misread(v, true)] { for big in [false, true] {
+                let form = Data(w.utf16.flatMap { big ? [UInt8($0 >> 8), UInt8($0 & 0xFF)] : [UInt8($0 & 0xFF), UInt8($0 >> 8)] })
+                for (shapes, standIn) in [(false, false), (true, true)] { for chunk in [3, 100_000] {
+                    let out = run(Scrubber(needles: needles, shapes: shapes, standIn: standIn), Data("x ".utf8) + form + Data(" y\n".utf8), chunk)
+                    #expect(max(left(of: a, in: out), left(of: b, in: out)) < 8, "\(letter) \(big ? "big" : "little") end first, \(standIn ? "gate" : "run")")
+                } }
+            } }
+        }
+    }
+
+    /// Two `\u` escapes that stand for one character past the first 65,536, whatever stands around them.
+    @Test func aPairOfEscapesIsOneCharacter() {
+        for round in 0..<40 {
+            let a = "pa" + text(6), b = text(20), v = a + "🔑" + b, needles = ScrubNeedles(secrets: [("K", v)])
+            let units = { (s: String, f: String) in s.utf16.map { String(format: f, $0) }.joined() }
+            let mixed = v.unicodeScalars.map { u in
+                if u.value > 126 { return units(String(u), round % 2 == 0 ? "\\u%04x" : "\\u%04X") }
+                return [String(u), String(format: "%%%02x", u.value), String(format: "\\u%04x", u.value), String(format: "&#%d;", u.value)].randomElement()!
+            }.joined()
+            let forms = [mixed, "%4" + mixed, "\\u00" + mixed, mixed.replacingOccurrences(of: "\\", with: "\\\\"), "%4" + mixed.replacingOccurrences(of: "\\", with: "\\\\"),
+                         "%4" + mixed.replacingOccurrences(of: "\\", with: "\\u005c")]
+            for (k, form) in forms.enumerated() { for chunk in [1, 5, 100_000] {
+                let s = Scrubber(needles: needles, shapes: true, standIn: true)
+                let out = run(s, Data("{\"h\":\"".utf8) + Data(form.utf8) + Data("\"}\n".utf8), chunk)
+                #expect(max(left(of: a, in: out), left(of: b, in: out)) < 8 && (s.isCut || s.markedValue), "form \(k), pieces of \(chunk)")
+            } }
+        }
+    }
+
+    /// A letter as its HTML name, as PHP's `htmlentities` writes it. The names of characters past ASCII keep their letter case.
+    @Test func aLetterAsItsHTMLNameIsMasked() {
+        let names = ["é": "eacute", "É": "Eacute", "ü": "uuml", "ß": "szlig", "€": "euro", "š": "scaron", "Š": "Scaron", "½": "frac12", "²": "sup2", "∴": "there4", "ϑ": "thetasym", "Θ": "Theta"]
+        for (letter, name) in names {
+            let a = "pa" + text(6), b = text(20), v = a + letter + b, needles = ScrubNeedles(secrets: [("K", v)])
+            func look(_ t: String, _ shapes: Bool, _ standIn: Bool, _ chunk: Int) -> (Data, Bool) {
+                let s = Scrubber(needles: needles, shapes: shapes, standIn: standIn)
+                return (run(s, Data("<p>\(t)</p>\n".utf8), chunk), s.markedValue || s.isCut)
+            }
+            for (shapes, standIn) in [(false, false), (true, true)] { for chunk in [1, 5, 100_000] {
+                for t in ["\(a)&\(name);\(b)", "\(a)&amp;\(name);\(b)", "%4\(a)&\(name);\(b)", "&#\(a.utf8.first!);\(a.dropFirst())&\(name);\(b)"] {
+                    let (o, met) = look(t, shapes, standIn, chunk)
+                    #expect(max(left(of: a, in: o), left(of: b, in: o)) < 8 && met, "\(name) in \(t.prefix(5))..., \(standIn ? "gate" : "run"), pieces of \(chunk)")
+                }
+                // Another name, or this one in other letters, is another character: no value stands there.
+                for other in [name == "eacute" ? "egrave" : "eacute", name.uppercased()] {
+                    let t = "\(a)&\(other);\(b)", (o, met) = look(t, shapes, standIn, chunk)
+                    #expect(o == Data("<p>\(t)</p>\n".utf8) && !met, "\(name): \(other) was taken for it")
+                }
+            } }
+        }
+    }
+
+    @Test func aGuessAtAPartIsNoAnswer() {
+        let v = "pa" + text(6) + "é" + text(20), needles = ScrubNeedles(secrets: [("K", v)])
+        for windows in [false, true] { for w in [String(v.dropLast()), String(v.dropFirst()), String(v.prefix(12))] {
+            for form in [Data(OldCharacterSetTests.misread(w, windows).utf8), Data(OldCharacterSetTests.own(w, windows)!)] {
+                let d = Data("some ".utf8) + form + Data(" text\n".utf8), s = Scrubber(needles: needles, shapes: true, standIn: true)
+                #expect(run(s, d, 5) == d && !s.isCut && !s.markedValue)
+            }
+        } }
+    }
+
+    @Test func aKeyInsideAKeyInAnOldCharacterSet() {
+        let id = "id" + text(5) + "é" + text(8), v = id + ":" + text(20), needles = ScrubNeedles(secrets: [("ID", id), ("PAIR", v)])
+        for windows in [false, true] { for form in [Data(OldCharacterSetTests.misread(v, windows).utf8), Data(OldCharacterSetTests.own(v, windows)!)] {
+            let o = run(Scrubber(needles: needles, shapes: true, standIn: true), Data("x ".utf8) + form + Data(" y\n".utf8), 7)
+            #expect(left(of: String(v.suffix(20)), in: o) < 8)
+        } }
     }
 }

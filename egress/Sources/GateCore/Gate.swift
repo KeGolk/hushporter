@@ -547,8 +547,8 @@ public final class Gate: @unchecked Sendable {
                 do {
                     // S8: a signer turns the secret into what this one request needs; the secret itself never goes.
                     let used = try Signing.material(g, body: r.body, now: now)
-                    out[k] = try Template.render(g.format, value: used, extra: g.extra, now: now)
-                    for (h, t) in g.headers { out[h] = try Template.render(t, value: g.value, extra: g.extra, now: now) }
+                    out[k] = HTTP.asRead(try Template.render(g.format, value: used, extra: g.extra, now: now))
+                    for (h, t) in g.headers { out[h] = HTTP.asRead(try Template.render(t, value: g.value, extra: g.extra, now: now)) }
                 } catch { return .refuse(status: 502, reason: "\(name): \(error)", code: "upstream") }
             }
             used = g

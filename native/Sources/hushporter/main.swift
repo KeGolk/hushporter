@@ -664,7 +664,7 @@ MainActor.assumeIsolated {
             FileManager.default.createFile(atPath: w + ".ready", contents: nil)
             for _ in 0..<150 where !FileManager.default.fileExists(atPath: w) { usleep(100_000) }
         }
-        exit(Spawn.run(program: prog, args: Array(rest.dropFirst(2)), argv0: prog, secrets: [("PLANT", "fixture-spawn-value-1234")],
+        exit(Spawn.run(program: prog, args: Array(rest.dropFirst(2)), argv0: prog, secrets: [("PLANT", ProcessInfo.processInfo.environment["HUSHPORTER_SPAWN_TEST_VALUE"] ?? "fixture-spawn-value-1234")],
                        stdin: ProcessInfo.processInfo.environment["HUSHPORTER_SPAWN_TEST_STDIN"], expect: slices))
     // The listed-program escape check: the last two steps of `run` for a program whose subcommand matched its list,
     // the listed-program refusal and then the spawn, with a made-up key named PLANT. Exit 77 when refused.

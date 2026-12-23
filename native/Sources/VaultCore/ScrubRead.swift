@@ -94,7 +94,19 @@ struct EscapeReader {
         case 0x5C:
             chars(at, depth) { d, next in
                 if d | 0x20 == 0x78 { number(next, depth, 2, 0) { emit(Reading(bytes: $0, count: 1, end: $1)) } }
-                if d | 0x20 == 0x75 { number(next, depth, 4, 0) { scalar($0, $1, emit) } }
+                if d | 0x20 == 0x75 { number(next, depth, 4, 0) { v, end in
+                    guard v >> 10 == 0x36 else { scalar(v, end, emit); return }
+                    // The first half of a character: the second one is the next escape (`\ud83d\ude00`).
+                    chars(end, depth) { c, at in
+                        guard c == 0x5C else { return }
+                        chars(at, depth) { u, at in
+                            guard u | 0x20 == 0x75 else { return }
+                            number(at, depth, 4, 0) { low, end in
+                                if low >> 10 == 0x37 { scalar(0x10000 + ((v & 0x3FF) << 10) + (low & 0x3FF), end, emit) }
+                            }
+                        }
+                    }
+                } }
                 // A backslash before any other character, or before a letter that makes no whole escape.
                 emit(Reading(bytes: UInt32(d), count: 1, end: next))
             }
@@ -103,7 +115,7 @@ struct EscapeReader {
                 if d == 0x23 {
                     chars(next, depth) { x, then in if x | 0x20 == 0x78 { digits(then, depth, 16, 0, 0, emit) } }
                     digits(next, depth, 10, 0, 0, emit)
-                } else if (d | 0x20) >= 0x61, (d | 0x20) <= 0x7A { name(next, depth, [d | 0x20], emit) }
+                } else if (d | 0x20) >= 0x61, (d | 0x20) <= 0x7A { name(next, depth, [d], emit) }
             }
         default: break
         }
@@ -138,8 +150,8 @@ struct EscapeReader {
     private func name(_ i: Int, _ depth: Int, _ so: [UInt8], _ emit: (Reading) -> Void) {
         chars(i, depth) { c, at in
             if c == 0x3B {
-                if let b = ScrubNeedles.namedEntities[so] { emit(Reading(bytes: UInt32(b), count: 1, end: at)) }
-            } else if so.count < 8, (c | 0x20) >= 0x61, (c | 0x20) <= 0x7A { name(at, depth, so + [c | 0x20], emit) }
+                if let v = ScrubNeedles.named(so) { scalar(v, at, emit) }
+            } else if so.count < 8, (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A || (0x30...0x39).contains(c) { name(at, depth, so + [c], emit) }
         }
     }
 

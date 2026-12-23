@@ -158,6 +158,32 @@ extension ScrubNeedles {
         return out
     }
 
+    /// What Windows-1252 has at 0x80 to 0x9F; the five places it leaves open stand for themselves.
+    private static let windows1252: [UInt32] = [0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F,
+        0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178]
+
+    /// The other spellings of a value with a character past ASCII, none for any other value. `text`: its UTF-8 read as Latin-1 or
+    /// as Windows-1252 (`\u{C3}\u{A9}` for `\u{E9}`), as many servers read a header. `bytes`: the value written in one of
+    /// those, where every character has a place there. Each also with its letters folded either way; none twice.
+    static func spellings(of v: String) -> (text: [String], bytes: [[UInt8]]) {
+        guard v.utf8.contains(where: { $0 >= 0x80 }) else { return ([], []) }
+        var text: [String] = [], bytes: [[UInt8]] = []
+        let folded = [v, v.lowercased(), v.uppercased()]
+        for w in folded { for windows in [false, true] {
+            var read = String.UnicodeScalarView(), own: [UInt8]? = []
+            for b in w.utf8 { read.append(Unicode.Scalar(windows && b >= 0x80 && b < 0xA0 ? windows1252[Int(b) - 0x80] : UInt32(b))!) }
+            for u in w.unicodeScalars {
+                if u.value < 0x80 || u.value < 0x100 && (!windows || u.value >= 0xA0) { own?.append(UInt8(u.value)) }
+                else if windows, let k = windows1252.firstIndex(of: u.value) { own?.append(UInt8(k + 0x80)) } else { own = nil; break }
+            }
+            if !folded.contains(String(read)), !text.contains(String(read)) { text.append(String(read)) }
+            // Bytes that are UTF-8 too are text like any other.
+            if let own, let s = String(validating: own, as: UTF8.self) { if !folded.contains(s), !text.contains(s) { text.append(s) } }
+            else if let own, !bytes.contains(own) { bytes.append(own) }
+        } }
+        return (text, bytes)
+    }
+
     /// For each value with another key's value inside: which those are, and what is left of its hex and base64 once they are
     /// marked (`[secret ID]3a7365`). Spread over lines, that is what stands in the text: the inner one is whole in its line.
     static func leftovers(_ secrets: [(name: String, value: String)]) -> (inner: Set<String>, encoded: [[UInt8]]) {

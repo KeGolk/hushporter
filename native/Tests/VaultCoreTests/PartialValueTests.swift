@@ -75,7 +75,8 @@ private func pass(_ s: Scrubber, _ body: Data, chunk: Int) -> Data {
         #expect(!s.isCut && out == body, "\(out.count) of \(body.count) bytes")
     }
 
-    @Test(arguments: [100, 5_000, 1_200_000]) func aValueSpreadByRawNULsIsMarkedAtAnyWidth(gap: Int) {
+    /// The gate stops on one, as the reference does (C62); a program's output and the others go on with the mark.
+    @Test(arguments: [100, 5_000, 1_200_000]) func aValueSpreadByRawNULsIsFoundAtAnyWidth(gap: Int) {
         let v = String(value.prefix(12))
         for m in modes {
             var body = Data("you sent ".utf8)
@@ -83,6 +84,10 @@ private func pass(_ s: Scrubber, _ body: Data, chunk: Int) -> Data {
             body.append(Data("ok".utf8))
             let s = Scrubber(secrets: [("K", v)], shapes: m.shapes, standIn: m.standIn)
             let out = pass(s, body, chunk: 1 << 16)
+            if m.standIn {
+                #expect(s.isCut && s.markedValue && !out.contains(value.utf8.first!) && out.count <= 9, "\(m) \(gap): \(out.count) bytes")
+                continue
+            }
             #expect(!s.isCut)
             #expect(out == Data("you sent [secret K]".utf8) + Data(count: gap) + Data("ok".utf8), "\(m) \(gap): \(out.count) bytes")
         }

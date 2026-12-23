@@ -43,7 +43,22 @@ public final class ScrubNeedles: @unchecked Sendable {
             owners[value] = owner
             for v in Set([value, value.lowercased(), value.uppercased()]) { raw.append((Array(v.utf8), mark, owner)) }
             for form in Scrubber.byteForms(of: value) where form.count >= 2 { list.append(([UInt8](form), mark, owner)) }
-            for ef in Scrubber.encodedForms(of: value) where ef.count >= 6 {
+            var encodings = Scrubber.encodedForms(of: value)
+            // SPEC 7.5: the spellings a letter past ASCII gets from an older character set, looked for as the value is.
+            let old = ScrubNeedles.spellings(of: value)
+            for t in old.text {
+                owners[t] = owners[t] ?? owner
+                raw.append((Array(t.utf8), mark, owner))
+                for form in Scrubber.byteForms(of: t) { list.append(([UInt8](form), mark, owner)) }
+                encodings.formUnion(Scrubber.encodedForms(of: t))
+            }
+            for b in old.bytes {
+                raw.append((b, mark, owner))
+                let enc = Scrubber.encodedForms(ofBytes: Data(b))
+                for form in Scrubber.forms(ofBytes: b).union(enc.map { Array($0.utf8) }) { list.append((form, mark, owner)) }
+                encodings.formUnion(enc)
+            }
+            for ef in encodings where ef.count >= 6 {
                 let b = Array(ef.utf8)
                 if encSeen.insert(b).inserted { encList.append((b, owner)) }
             }
@@ -58,7 +73,7 @@ public final class ScrubNeedles: @unchecked Sendable {
         let sorted = list.enumerated().sorted { $0.element.bytes.count != $1.element.bytes.count ? $0.element.bytes.count > $1.element.bytes.count : $0.offset < $1.offset }.map(\.element)
         needles = sorted.map { ($0.bytes, $0.mark) }
         needleOwner = sorted.map(\.owner)
-        let left = nested ? ScrubNeedles.leftovers(secrets.filter { $0.value.count >= 4 }) : ([], [])
+        let left = nested ? ScrubNeedles.leftovers(secrets.filter { $0.value.count >= 4 }.flatMap { s in [s] + ScrubNeedles.spellings(of: s.value).text.map { (s.name, $0) } }) : ([], [])
         let inner = Set(left.0.compactMap { owners[$0] })
         needleInner = sorted.map { inner.contains($0.owner) && encSeen.contains($0.bytes) }
         let longestLeft = left.1.map(\.count).max() ?? 0
@@ -306,7 +321,7 @@ extension ScrubNeedles {
                         let sig = digits.drop { $0 == 0x30 }
                         if sig.count <= 8 { cp = sig.isEmpty ? 0 : UInt32(String(decoding: sig, as: UTF8.self), radix: hex ? 16 : 10) }
                     }
-                } else if body.count <= 8, let n = ScrubNeedles.namedEntities[body.map { $0 >= 0x41 && $0 <= 0x5A ? $0 + 32 : $0 }] { cp = UInt32(n) }
+                } else if body.count <= 8, let n = ScrubNeedles.named(Array(body)) { cp = n }
                 if cp == 0 { i = semi + 1; any = true; continue }   // SPEC 7.5: a reader drops NULs
                 if let cp, let u = Unicode.Scalar(cp) {
                     for byte in String(Character(u)).utf8 { out.append(byte); if maps { from.append(i); to.append(semi + 1) } }
@@ -321,9 +336,16 @@ extension ScrubNeedles {
             if b[i] == 0x5C, i + 5 < b.count, b[i + 1] == 0x75 || b[i + 1] == 0x55 {
                 let h = b[(i + 2)..<(i + 6)].compactMap(hexValue)
                 if h.count == 4, h.allSatisfy({ $0 == 0 }) { i += 6; any = true; continue }   // \\u0000: a NUL, dropped
-                if h.count == 4, let u = Unicode.Scalar(h.reduce(0) { $0 << 4 | $1 }) {
-                    for byte in String(Character(u)).utf8 { out.append(byte); if maps { from.append(i); to.append(i + 6) } }
-                    i += 6; any = true; continue
+                var v: UInt32 = h.count == 4 ? h.reduce(0) { $0 << 4 | UInt32($1) } : 0xD800, end = i + 6
+                // Two halves of one character (`\ud83d\ude00`).
+                if h.count == 4, v >> 10 == 0x36, i + 11 < b.count, b[i + 6] == 0x5C, b[i + 7] | 0x20 == 0x75 {
+                    let l = b[(i + 8)..<(i + 12)].compactMap(hexValue)
+                    let low: UInt32 = l.count == 4 ? l.reduce(0) { $0 << 4 | UInt32($1) } : 0
+                    if low >> 10 == 0x37 { v = 0x10000 + (v & 0x3FF) << 10 + low & 0x3FF; end = i + 12 }
+                }
+                if let u = Unicode.Scalar(v) {
+                    for byte in String(Character(u)).utf8 { out.append(byte); if maps { from.append(i); to.append(end) } }
+                    i = end; any = true; continue
                 }
             }
             // A plain backslash escape (\\/, \\_, \\\\) reads as the character after it.
@@ -353,6 +375,40 @@ extension ScrubNeedles {
             "lt": "<", "equals": "=", "gt": ">", "quest": "?", "commat": "@", "lsqb": "[", "lbrack": "[", "bsol": "\\", "rsqb": "]", "rbrack": "]",
             "hat": "^", "lowbar": "_", "underbar": "_", "grave": "`", "lcub": "{", "lbrace": "{", "verbar": "|", "vert": "|", "rcub": "}", "rbrace": "}"]
         return Dictionary(uniqueKeysWithValues: t.map { (Array($0.key.utf8), $0.value.asciiValue!) })
+    }()
+
+    /// The character an HTML name of at most 8 letters and digits stands for. HTML 4's names past ASCII keep their letter case
+    /// (`&Eacute;` is not `&eacute;`), as `htmlentities` writes them; the others are read in any.
+    static func named(_ name: [UInt8]) -> UInt32? {
+        html4Names[name] ?? namedEntities[name.map { $0 >= 0x41 && $0 <= 0x5A ? $0 + 32 : $0 }].map { UInt32($0) }
+    }
+
+    /// Stand-in's table: HTML 4's 247 names for characters past ASCII without nbsp, each with its code point.
+    private static let html4Names: [[UInt8]: UInt32] = {
+        let t = """
+        iexcl A1 cent A2 pound A3 curren A4 yen A5 brvbar A6 sect A7 uml A8 copy A9 ordf AA laquo AB not AC shy AD reg AE macr \
+        AF deg B0 plusmn B1 sup2 B2 sup3 B3 acute B4 micro B5 para B6 middot B7 cedil B8 sup1 B9 ordm BA raquo BB frac14 BC \
+        frac12 BD frac34 BE iquest BF Agrave C0 Aacute C1 Acirc C2 Atilde C3 Auml C4 Aring C5 AElig C6 Ccedil C7 Egrave C8 \
+        Eacute C9 Ecirc CA Euml CB Igrave CC Iacute CD Icirc CE Iuml CF ETH D0 Ntilde D1 Ograve D2 Oacute D3 Ocirc D4 Otilde \
+        D5 Ouml D6 times D7 Oslash D8 Ugrave D9 Uacute DA Ucirc DB Uuml DC Yacute DD THORN DE szlig DF agrave E0 aacute E1 \
+        acirc E2 atilde E3 auml E4 aring E5 aelig E6 ccedil E7 egrave E8 eacute E9 ecirc EA euml EB igrave EC iacute ED icirc \
+        EE iuml EF eth F0 ntilde F1 ograve F2 oacute F3 ocirc F4 otilde F5 ouml F6 divide F7 oslash F8 ugrave F9 uacute FA \
+        ucirc FB uuml FC yacute FD thorn FE yuml FF OElig 152 oelig 153 Scaron 160 scaron 161 Yuml 178 fnof 192 circ 2C6 tilde \
+        2DC Alpha 391 Beta 392 Gamma 393 Delta 394 Epsilon 395 Zeta 396 Eta 397 Theta 398 Iota 399 Kappa 39A Lambda 39B Mu 39C \
+        Nu 39D Xi 39E Omicron 39F Pi 3A0 Rho 3A1 Sigma 3A3 Tau 3A4 Upsilon 3A5 Phi 3A6 Chi 3A7 Psi 3A8 Omega 3A9 alpha 3B1 \
+        beta 3B2 gamma 3B3 delta 3B4 epsilon 3B5 zeta 3B6 eta 3B7 theta 3B8 iota 3B9 kappa 3BA lambda 3BB mu 3BC nu 3BD xi 3BE \
+        omicron 3BF pi 3C0 rho 3C1 sigmaf 3C2 sigma 3C3 tau 3C4 upsilon 3C5 phi 3C6 chi 3C7 psi 3C8 omega 3C9 thetasym 3D1 \
+        upsih 3D2 piv 3D6 ensp 2002 emsp 2003 thinsp 2009 zwnj 200C zwj 200D lrm 200E rlm 200F ndash 2013 mdash 2014 lsquo \
+        2018 rsquo 2019 sbquo 201A ldquo 201C rdquo 201D bdquo 201E dagger 2020 Dagger 2021 bull 2022 hellip 2026 permil 2030 \
+        prime 2032 Prime 2033 lsaquo 2039 rsaquo 203A oline 203E frasl 2044 euro 20AC image 2111 weierp 2118 real 211C trade \
+        2122 alefsym 2135 larr 2190 uarr 2191 rarr 2192 darr 2193 harr 2194 crarr 21B5 lArr 21D0 uArr 21D1 rArr 21D2 dArr 21D3 \
+        hArr 21D4 forall 2200 part 2202 exist 2203 empty 2205 nabla 2207 isin 2208 notin 2209 ni 220B prod 220F sum 2211 minus \
+        2212 lowast 2217 radic 221A prop 221D infin 221E ang 2220 and 2227 or 2228 cap 2229 cup 222A int 222B there4 2234 sim \
+        223C cong 2245 asymp 2248 ne 2260 equiv 2261 le 2264 ge 2265 sub 2282 sup 2283 nsub 2284 sube 2286 supe 2287 oplus \
+        2295 otimes 2297 perp 22A5 sdot 22C5 lceil 2308 rceil 2309 lfloor 230A rfloor 230B lang 2329 rang 232A loz 25CA spades \
+        2660 clubs 2663 hearts 2665 diams 2666
+        """.split(separator: " ")
+        return Dictionary(uniqueKeysWithValues: stride(from: 0, to: t.count, by: 2).map { (Array(t[$0].utf8), UInt32(t[$0 + 1], radix: 16)!) })
     }()
 
     /// SPEC 7.5: the decoded view, two rounds (`&amp;#97;` and `&#38;#x61;` read as `a`), each byte mapped back to the
@@ -522,8 +578,9 @@ public final class Scrubber: @unchecked Sendable {
     }
 
     /// Non-plain encoded forms (base64 whole/unpadded/3-alignment cores and hex) used to detect composed encodings.
-    static func encodedForms(of v: String) -> Set<String> {
-        let raw = Data(v.utf8)
+    static func encodedForms(of v: String) -> Set<String> { encodedForms(ofBytes: Data(v.utf8)) }
+
+    static func encodedForms(ofBytes raw: Data) -> Set<String> {
         var out: Set<String> = []
         let b64 = raw.base64EncodedString()
         for f in [b64, b64.trimmingCharacters(in: ["="])] where f.count >= 6 {
@@ -593,6 +650,19 @@ public final class Scrubber: @unchecked Sendable {
         }
         out.insert(raw.map { String(format: "%02x", $0) }.joined())
         out.insert(raw.map { String(format: "%02X", $0) }.joined())
+        return out
+    }
+
+    /// The forms of a value written one byte a character, in a set that is not UTF-8: as it is, inside JSON and HTML with those
+    /// bytes left alone, and percent-encoded. What writes the character itself (`\\u00e9`, `&#233;`) is a form of the value.
+    static func forms(ofBytes b: [UInt8]) -> Set<[UInt8]> {
+        let read = String(String.UnicodeScalarView(b.map { Unicode.Scalar($0) }))
+        var out = Set(forms(of: read).filter { f in f.utf8.contains { $0 >= 0x80 } && f.unicodeScalars.allSatisfy { $0.value < 0x100 } }
+            .map { $0.unicodeScalars.map { UInt8($0.value) } })
+        for left in ["-._~", "-._~!'()*", ""] { for format in ["%%%02X", "%%%02x"] {
+            let p = b.map { c in c < 0x80 && (Unicode.Scalar(c).properties.isAlphabetic || (0x30...0x39).contains(c) || left.utf8.contains(c)) ? String(Unicode.Scalar(c)) : String(format: format, c) }
+            out.insert(Array(p.joined().utf8)); out.insert(Array(p.map { $0 == "%20" ? "+" : $0 }.joined().utf8))
+        } }
         return out
     }
 
@@ -713,6 +783,8 @@ public final class Scrubber: @unchecked Sendable {
         table.find(pending, from: from, into: &hits)
         guard let m = table.mark(pending, hits, whole: whole, view: view) else { markedValue = true; return nil }
         if !m.edits.isEmpty { markedValue = true; heldRun = 0 }
+        // C62: a value spread over a long run of NULs is no text to mark: the stream stops there (SPEC 7.5).
+        if standIn, zeros.contains(where: { z in m.edits.contains { $0.start < z.at && $0.end > z.at } }) { return nil }
         return m.read && withholdDecoded ? nil : m
     }
 

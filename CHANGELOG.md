@@ -40,6 +40,13 @@ Security:
   difference is now close to the noise. For a random key it can still tell that eight characters are right at once
   (docs/THREAT-MODEL.md).
 - macOS: a value in JSON that was written into JSON again, with only the inner one escaping `/`, is masked too.
+- A value with a letter outside plain English (`é`, `š`, `€`, an emoji) was not found when a program or an API had read it in an
+  older character set (`Ã©` for `é`) or written it in one (Latin-1, Windows-1252), in any form: plain, `\u00c3`, percent, base64
+  or hex. An HTML page that wrote the letter by its name (`&eacute;`) showed the rest of the value too, and so did an emoji written
+  as two escapes (`\ud83d\ude00`) in a longer mix. All of these are masked now. Keys made of plain letters, digits and signs were
+  not affected.
+- macOS: a value spread over a long run of zero bytes stops the answer now, as on Linux and Windows. Before, it was masked and the
+  rest went on.
 - A private key at the very end of a text is now masked while the vault is locked, too. One cut off before its END line
   is marked as well.
 - A value the agent typed itself into a request's method, host or path stood in the gate's log, in the text of a
@@ -64,6 +71,8 @@ Security:
 
 Fixed:
 - A token that could not be minted no longer uses up the key's quota.
+- macOS: a value with `é` or another Western European letter, and no letter beyond those, went into a request header in Latin-1.
+  It goes as UTF-8 now, as every other value did. A header in an API's answer that is not UTF-8 comes back unchanged.
 - S3's other services (`s3-outposts`, `s3-object-lambda`, `s3express`) are signed as S3 is.
 - Linux and Windows: the gate starts with a policy that an older version sealed, although Stand-in 1.0.3 reads policies
   more strictly. Where a rule can't be read in the new way it names the key and what to change.
