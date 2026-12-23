@@ -103,10 +103,10 @@ What can stop working:
   (before: `tag:ivanm.dev,2026:stand-in:refusal:`), as in Stand-in 1.0.3. The code at its end is the same.
 - The mod refuses a helper older than 1.0.3.
 
-Slower: with passwords made of words in the vault, masking an answer in JSON takes longer than in 1.0.2, about twice as long
-with 20 keys and 5 such passwords and about four times with 30 (4 MiB a second in a test on a busy Mac). Plain text, and a
-vault with random keys only, are about as fast as before. Reading line ends at any depth adds about 15 to 20 ms for each MB of
-JSON on an M5 Max (1 MB: 53 ms, before 39), and about 40 ms on Linux and Windows (Stand-in's measurement). A file as GitHub sends it, 1 MB that arrives in pieces, takes 0.4 s; it took 4.
+Slower: masking an answer in JSON takes longer than in 1.0.2. On macOS about 1.7 times as long with random keys (1 MB with one key:
+55 ms, before 37), about 2.3 times with 20 keys and 5 passwords made of words, and about four times with 30 such passwords (5 MiB
+a second in a test on a busy Mac). Plain text takes about 5 ms more for each MB. On Linux and Windows JSON takes about four times as long,
+40 ms more for each MB (Stand-in's measurement). Faster on macOS: a file as GitHub sends it, 1 MB in pieces, takes 0.4 s; it took 4.
 
 Known: the Stand-in test harness passes 71 of the 80 conformance cases. C49, C53, C54, C55, C56 and R10 need remote grants
 or Stand-in's own relay, and one row each in C57 and C60 asks a route that only the harness has; the installed gate has
