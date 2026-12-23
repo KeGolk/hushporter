@@ -56,7 +56,7 @@ bounty budget today.
 
 ## Supported versions
 
-Only the latest version on `main` gets fixes; there are no tagged releases yet. Update with `./install.sh`.
+Only the latest release gets fixes. Update with `./install.sh` on a Mac, or with the newest archive on Linux and Windows.
 
 ## How Hushporter is kept safe
 

@@ -3,7 +3,7 @@
 Every security-relevant change, in plain words. Newest first. Versions are the helper's (`hushporter --version`);
 the mod's version in `.claude-plugin/plugin.json` moves with it.
 
-## 1.0.3 (2026-12-22)
+## 1.0.3 (2026-12-23)
 
 Security release. Vault format, stand-in handles and the Stand-in wire format are unchanged. Takes Stand-in 1.0.3.
 
@@ -95,7 +95,11 @@ What can stop working:
   (before: `tag:ivanm.dev,2026:stand-in:refusal:`), as in Stand-in 1.0.3. The code at its end is the same.
 - The mod refuses a helper older than 1.0.3.
 
-Known: the Stand-in test harness passes 64 of the 73 conformance cases. C49, C53, C54, C55, C56 and R10 need remote grants
+Slower: with passwords made of words in the vault, masking an answer in JSON takes longer than in 1.0.2, about twice as long
+with 20 keys and 5 such passwords and about four times with 30 (4 MiB a second in a test on a busy Mac). Plain text, and a
+vault with random keys only, are about as fast as before.
+
+Known: the Stand-in test harness passes 70 of the 79 conformance cases. C49, C53, C54, C55, C56 and R10 need remote grants
 or Stand-in's own relay, and one row each in C57 and C60 asks a route that only the harness has; the installed gate has
 none of these. C59 is about how strictly a program reads Stand-in's config file, which the installed gate does not read.
 See docs/THREAT-MODEL.md.

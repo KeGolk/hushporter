@@ -49,7 +49,7 @@ Residuals after SPEC-1 (vault-health, 2026-10-24, 26/26 unit tests, lands after 
 - Bindings are by real path, not content hash: an in-place rewrite of `/opt/homebrew/bin/gh` keeps its binding.
   Fix path: record the code-signing identity or cdhash at bind time and refuse on change (ROADMAP, new MUST M7).
 
-Residuals after 1.0.3 (2026-12-22):
+Residuals after 1.0.3 (2026-12-23):
 - The gate can tell a web page from a program only by what the browser sends (`Host`, `Origin`, `Sec-Fetch-Site`). A
   program on this Mac that runs as the user can send what it likes and use the keys the gate serves, within their rules.
 - The cleaning of the gate's log and of refusals covers the values of keys the gate serves and known token shapes. A
@@ -132,7 +132,7 @@ Residuals after 1.0.1 (2026-12-15):
   fewer than 16 of its characters. The output stops when the encoding is whole.
 - A mark says that a guess was right. Anyone who can have text masked (`hushporter scrub --stdin` while the vault is
   unlocked, a tool result, a gate answer) can test whole guesses, 100000 in under a second. A random key can't be guessed
-  that way; a short password made of words, kept in the vault, can.
+  that way. A short password made of words, kept in the vault, can be found that way while the vault is unlocked.
 - On macOS, the time that masking takes can tell that the first eight characters of a guess are right, for a key that looks random:
   10 to 15 ms more for 1 MiB full of such guesses in escapes, and nothing about the characters after them. Eight characters of
   a random key are too many to try. A password made of words could be found in two parts that way, so a value under 20

@@ -67,18 +67,20 @@ cd hushporter
 
 ### Linux & Windows
 
-Download the `1.0.3` release archive for `linux/amd64`, `linux/arm64`, `windows/amd64`, or `windows/arm64`, or build from `cross/` with Go 1.26+:
+Download the `1.0.3` release archive for `linux/amd64`, `linux/arm64`, `windows/amd64`, or `windows/arm64`, unpack it, and run its script in the unpacked folder:
 
 ```bash
 # Linux
-bash cross/install-linux.sh
+bash install-linux.sh
 
-# Windows (PowerShell)
-pwsh -File cross/install.ps1
+# Windows (PowerShell, as administrator)
+pwsh -File install.ps1
 ```
 
-`install.sh` is the only way to install or update. It builds every program, creates a local code-signing identity on
-the first run, moves your vault to the new build (the keychain ties items to a build's code hash), and installs
+Each script installs the programs that lie beside it. To build them yourself, use `cross/` with Go 1.26 or newer.
+
+On a Mac, install and update with `./install.sh` from a clone of this repository. The Mac archives hold the signed
+programs only. The script builds every program, creates a local code-signing identity on the first run, moves your vault to the new build (the keychain ties items to a build's code hash), and installs
 root-owned in `/usr/local/libexec/hushporter/` after one administrator prompt. It also starts the menu bar app at login.
 
 Then add the mod to Claude Code from the installed copy, not from the working tree, and connect your agents:
