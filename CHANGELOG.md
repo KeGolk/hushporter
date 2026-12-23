@@ -29,6 +29,8 @@ Security:
   word, or a line that ends in a word of 16 characters or more, can appear only with the output after it.
 - macOS: in a response header, text shaped like the start of a token right before a value took the value's first
   characters into its mark and left the rest readable. Values are now masked before token shapes there too, as in bodies.
+- macOS: a long token from an API that held, by chance, the start of another kind of token was masked in pieces, and part of it
+  could stay readable. It is one token now, masked whole.
 - A private key at the very end of a text is now masked while the vault is locked, too. One cut off before its END line
   is marked as well.
 - A value the agent typed itself into a request's method, host or path stood in the gate's log, in the text of a

@@ -116,19 +116,29 @@ public enum Shapes {
         var wanted = Shapes.wanted(d)
         if standIn { wanted[0] = false }
         guard wanted.contains(true), var s = String(data: d, encoding: .isoLatin1) else { return d }
-        var hit = false
-        for (i, (mark, re)) in compiled.enumerated() where wanted[i] {
-            let ns = s as NSString
-            let found = re.matches(in: s, range: NSRange(location: 0, length: ns.length)).filter { !isHandle(ns, $0.range) }
-            guard !found.isEmpty else { continue }
-            let m = String(decoding: standIn ? credential : mark, as: UTF8.self)
-            let out = NSMutableString(string: ns)
-            for f in found.reversed() { out.replaceCharacters(in: f.range, with: m) }
-            ZeroRun.move(&zeros, found.map { ($0.range.location, $0.range.location + $0.range.length, m.utf8.count) })
-            s = out as String
-            hit = true
+        // The leftmost match over the whole list, the earlier kind's on a tie, then on from its end, as Stand-in's own programs do.
+        // Marking one kind after the other cut a `r8_` run out of the middle of a longer token and let the rest of that token
+        // go (C32, 2026-12-23).
+        let ns = s as NSString
+        let kinds = wanted.indices.filter { wanted[$0] }
+        var next = kinds.map { compiled[$0].1.firstMatch(in: s, range: NSRange(location: 0, length: ns.length))?.range }
+        var spans: [(range: NSRange, mark: Data)] = [], at = 0
+        while true {
+            var best: Int?
+            for k in kinds.indices {
+                if let r = next[k], r.location < at { next[k] = compiled[kinds[k]].1.firstMatch(in: s, range: NSRange(location: at, length: ns.length - at))?.range }
+                if let r = next[k], best == nil || r.location < next[best!]!.location { best = k }
+            }
+            guard let best, let r = next[best] else { break }
+            if !isHandle(ns, r) { spans.append((r, standIn ? credential : compiled[kinds[best]].0)) }
+            at = r.location + max(1, r.length)
         }
-        return hit ? (s.data(using: .isoLatin1) ?? d) : d
+        guard !spans.isEmpty else { return d }
+        let out = NSMutableString(string: ns)
+        for x in spans.reversed() { out.replaceCharacters(in: x.range, with: String(decoding: x.mark, as: UTF8.self)) }
+        ZeroRun.move(&zeros, spans.map { ($0.range.location, $0.range.location + $0.range.length, $0.mark.count) })
+        s = out as String
+        return s.data(using: .isoLatin1) ?? d
     }
 
     /// 1.0.3: a handle the gate gave out, with or without the prefix that makes it look like the vendor's token, is not
