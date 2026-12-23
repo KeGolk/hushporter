@@ -3,7 +3,7 @@
 Every security-relevant change, in plain words. Newest first. Versions are the helper's (`hushporter --version`);
 the mod's version in `.claude-plugin/plugin.json` moves with it.
 
-## 1.0.3 (2026-12-23)
+## 1.0.3 (2026-12-24)
 
 Security release. Vault format, stand-in handles and the Stand-in wire format are unchanged. Takes Stand-in 1.0.3.
 
@@ -40,6 +40,14 @@ Security:
   difference is now close to the noise. For a random key it can still tell that eight characters are right at once
   (docs/THREAT-MODEL.md).
 - macOS: a value in JSON that was written into JSON again, with only the inner one escaping `/`, is masked too.
+- A new private key in a file could come through whole when an API sent the file as base64 in lines, as GitHub's file API does:
+  on macOS in about one of nine test files. It depended on where the line ends fell. This was about keys that are not in your vault yet.
+- The base64 or hex of a value in lines came through when its line ends were escaped more than once (JSON inside JSON, also
+  percent-encoded). A value of several lines came through that way too, and in the output of `hushporter run` also when it was printed
+  with Windows line ends (CR LF). Line ends are now read at any depth, and a value counts with both kinds.
+- A value with a quote, a backslash or a slash in it, such as a Google service account file, came through when an answer held it in
+  JSON three or more deep. That is read at any depth now too, and so is a value that a program breaks into lines of its own.
+- macOS: a value shown with `\0` between its characters, as some programs show UTF-16, was not found. Such an answer is cut now.
 - A value with a letter outside plain English (`é`, `š`, `€`, an emoji) was not found when a program or an API had read it in an
   older character set (`Ã©` for `é`) or written it in one (Latin-1, Windows-1252), in any form: plain, `\u00c3`, percent, base64
   or hex. An HTML page that wrote the letter by its name (`&eacute;`) showed the rest of the value too, and so did an emoji written
@@ -97,9 +105,10 @@ What can stop working:
 
 Slower: with passwords made of words in the vault, masking an answer in JSON takes longer than in 1.0.2, about twice as long
 with 20 keys and 5 such passwords and about four times with 30 (4 MiB a second in a test on a busy Mac). Plain text, and a
-vault with random keys only, are about as fast as before.
+vault with random keys only, are about as fast as before. Reading line ends at any depth adds about 15 to 20 ms for each MB of
+JSON on an M5 Max (1 MB: 53 ms, before 39), and about 40 ms on Linux and Windows (Stand-in's measurement). A file as GitHub sends it, 1 MB that arrives in pieces, takes 0.4 s; it took 4.
 
-Known: the Stand-in test harness passes 70 of the 79 conformance cases. C49, C53, C54, C55, C56 and R10 need remote grants
+Known: the Stand-in test harness passes 71 of the 80 conformance cases. C49, C53, C54, C55, C56 and R10 need remote grants
 or Stand-in's own relay, and one row each in C57 and C60 asks a route that only the harness has; the installed gate has
 none of these. C59 is about how strictly a program reads Stand-in's config file, which the installed gate does not read.
 See docs/THREAT-MODEL.md.

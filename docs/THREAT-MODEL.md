@@ -49,7 +49,7 @@ Residuals after SPEC-1 (vault-health, 2026-10-24, 26/26 unit tests, lands after 
 - Bindings are by real path, not content hash: an in-place rewrite of `/opt/homebrew/bin/gh` keeps its binding.
   Fix path: record the code-signing identity or cdhash at bind time and refuse on change (ROADMAP, new MUST M7).
 
-Residuals after 1.0.3 (2026-12-23):
+Residuals after 1.0.3 (2026-12-24):
 - The gate can tell a web page from a program only by what the browser sends (`Host`, `Origin`, `Sec-Fetch-Site`). A
   program on this Mac that runs as the user can send what it likes and use the keys the gate serves, within their rules.
 - The cleaning of the gate's log and of refusals covers the values of keys the gate serves and known token shapes. A
@@ -130,6 +130,17 @@ Residuals after 1.0.1 (2026-12-15):
 - Two cases can still show part of a value when the program pauses in the middle of it for 2 seconds or more: a value with
   line breaks of its own shows the lines finished so far, and an encoding wrapped at under 16 characters a line shows
   fewer than 16 of its characters. The output stops when the encoding is whole.
+- Line ends written as escapes are read at any depth of JSON in JSON (SPEC 7.5). What is not read: percent-encoding or HTML
+  escaping three times or more around such text, other control characters than line ends and tabs in more than two rounds of
+  escapes, and thousands of empty lines in a row between the lines of a value's base64 in an answer that comes in pieces.
+  Nor is a character of the value written as `\u` and a number, in JSON three deep: Go writes `&`, `<` and `>` that way, .NET quotes
+  and `+` too, Python letters past ASCII. The same goes for a value that ends in the start of an escape (`%4`), with a character after it
+  that completes the escape, where the backslashes are written as entities.
+- For a value that holds backslashes, a guess that has everything but those (and a letter `n`, `r`, `t` or a `0` right after one)
+  is answered like the whole value.
+- A key with a line end in it can't be used in a header: each request with it fails, and nothing is sent. A tab in a key is sent
+  as it is. SPEC 5.2 asks the gate to refuse to start in both cases. On macOS it starts, because one such key would otherwise
+  stop all the others.
 - A mark says that a guess was right. Anyone who can have text masked (`hushporter scrub --stdin` while the vault is
   unlocked, a tool result, a gate answer) can test whole guesses, 100000 in under a second. A random key can't be guessed
   that way. A short password made of words, kept in the vault, can be found that way while the vault is unlocked.
