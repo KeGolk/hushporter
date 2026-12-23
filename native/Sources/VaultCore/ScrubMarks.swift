@@ -1,0 +1,175 @@
+import Foundation
+
+/// SPEC 7.5: every value found in one text, and where its mark goes. The text itself is never changed while more of it may
+/// come: `Scrubber` keeps it as it came and marks a copy on each look. A value marked at once, before the text after it was
+/// there, took the start of a longer value it stands in, or of another one that begins inside it, and the rest went out.
+extension ScrubNeedles {
+    /// A stretch of the text and what stands there instead. `inner`: hex or base64 of a value that stands inside another
+    /// key's value, so this may be a piece of the other one's.
+    struct Edit { var start: Int; var end: Int; var mark: [UInt8]; var owner: Int32; var inner = false }
+    /// `needles[which]` stands at `start`.
+    struct Hit { var which: Int; var start: Int }
+
+    /// Every form that stands in `d` from `from` on.
+    func find(_ d: Data, from: Int = 0, into hits: inout [Hit]) {
+        d.withUnsafeBytes { p in needleFinder.each(p, from: from) { hits.append(Hit(which: $0, start: $1)); return true } }
+    }
+
+    /// The forms that get a mark: the longest first, then from left to right, one that lies in one already taken left out.
+    /// `clash`: a form of another key goes on past the one taken. The mark takes what they share, so what is left of the
+    /// other would go out: there is no way to mark both.
+    func settle(_ hits: [Hit], in d: Data) -> (edits: [Edit], clash: Bool) {
+        guard !hits.isEmpty else { return ([], false) }
+        let order = hits.sorted { $0.which != $1.which ? $0.which < $1.which : $0.start < $1.start }
+        var owner = [Int32](repeating: -1, count: d.count), taken: [Edit] = [], clash = false
+        d.withUnsafeBytes { p in
+            for h in order {
+                let end = h.start + needles[h.which].0.count, mine = needleOwner[h.which]
+                var free = 0, left = false, other = false
+                for j in h.start..<end {
+                    if owner[j] < 0 { free += 1; if p[j] != 0 { left = true } } else if owner[j] != mine { other = true }
+                }
+                if free == end - h.start {
+                    for j in h.start..<end { owner[j] = mine }
+                    taken.append(Edit(start: h.start, end: end, mark: needles[h.which].1, owner: mine, inner: needleInner[h.which]))
+                } else if left, other { clash = true }   // NULs alone are no part of a value: UTF-16 read one byte off
+            }
+        }
+        taken.sort { $0.start < $1.start }
+        return (taken, clash)
+    }
+
+    static func apply(_ edits: [Edit], to d: Data) -> Data {
+        guard !edits.isEmpty else { return d }
+        var out = Data(capacity: d.count), at = 0
+        d.withUnsafeBytes { p in
+            for e in edits { out.append(contentsOf: p[at..<e.start]); out.append(contentsOf: e.mark); at = e.end }
+            out.append(contentsOf: p[at...])
+        }
+        return out
+    }
+
+    /// A place in the text as it came, in the marked copy. One inside a value is where its mark starts.
+    static func marked(_ at: Int, _ edits: [Edit]) -> Int {
+        var shift = 0
+        for e in edits where e.start < at {
+            if e.end > at { return e.start + shift }
+            shift += e.mark.count - (e.end - e.start)
+        }
+        return at + shift
+    }
+
+    /// A place in the marked copy, in the text as it came. One inside a mark is where the value starts.
+    static func raw(_ at: Int, _ edits: [Edit]) -> Int {
+        var shift = 0
+        for e in edits where e.start + shift < at {
+            if e.start + shift + e.mark.count > at { return e.start }
+            shift += e.mark.count - (e.end - e.start)
+        }
+        return at - shift
+    }
+
+    /// A text with every value in it marked. `edits`: where, in the text as it came. `read`: some were found only by reading
+    /// escapes or leaving out NULs.
+    struct Marked { var text: Data; var edits: [Edit]; var read = false }
+
+    /// `d` with the forms in `hits` marked, and every value that only a reader of escapes sees. nil when it holds one that has
+    /// no place to mark: an encoding written with escapes or over several lines, or two values that share characters.
+    /// `whole`: nothing follows. If something may, an escape at the very end that is not finished is not read yet: what it
+    /// stands for is not known (`&#x4d`, `\`).
+    func mark(_ d: Data, _ hits: [Hit], whole: Bool) -> Marked? {
+        let (edits, clash) = settle(hits, in: d)
+        guard !clash else { return nil }
+        var m = Marked(text: ScrubNeedles.apply(edits, to: d), edits: edits)
+        guard ScrubNeedles.mayEscape(d) else { return holdsComposedEncoded(m.text, decodedView: nil) ? nil : m }
+        var b = [UInt8](d)
+        if !whole { b.removeSubrange(ScrubNeedles.openEnd(b)...) }
+        // Read as it came, not as it is marked: a value that another key's value is a part of is still whole there.
+        let view = ScrubNeedles.decodedView(b, maps: false)?.bytes
+        let found = readWritten(b) + (view.map(holdsPlain) ?? false ? decodedValues(b) : [])
+        if !found.isEmpty {
+            guard let all = ScrubNeedles.merge(edits, found, b) else { return nil }
+            if all.changed { m = Marked(text: ScrubNeedles.apply(all.edits, to: d), edits: all.edits, read: true) }
+        }
+        let t = m.text.prefix(ScrubNeedles.marked(b.count, m.edits))
+        let v = m.edits.isEmpty ? view : ScrubNeedles.decodedView([UInt8](t), maps: false)?.bytes
+        return holdsComposedEncoded(t, decodedView: v) ? nil : m
+    }
+
+    /// The marks for the forms in `edits` and for what reading found. nil: an encoding that no form covers, or two values that
+    /// share characters.
+    private static func merge(_ edits: [Edit], _ found: [Found], _ b: [UInt8]) -> (edits: [Edit], changed: Bool)? {
+        var all = edits, changed = false
+        for f in found {
+            // A form of the same value stands there: that is the one to mark. What else can be read may take in a `\` before it.
+            var lo = 0, hi = edits.count
+            while lo < hi { let k = (lo + hi) / 2; if edits[k].end <= f.start { lo = k + 1 } else { hi = k } }
+            var known = false
+            while lo < edits.count, edits[lo].start < f.end {
+                if edits[lo].owner == f.owner || edits[lo].start <= f.start && edits[lo].end >= f.end { known = true; break }
+                lo += 1
+            }
+            if known { continue }
+            if f.encoded { return nil }
+            all.append(Edit(start: f.start, end: f.end, mark: f.mark, owner: f.owner)); changed = true
+        }
+        guard changed else { return (edits, false) }
+        all.sort { $0.start != $1.start ? $0.start < $1.start : $0.end > $1.end }
+        let text = { (r: Range<Int>) in b[r.clamped(to: 0..<b.count)].contains { $0 != 0 } }
+        var out: [Edit] = []
+        for f in all {
+            guard let l = out.last, f.start < l.end else { out.append(f); continue }
+            if f.end <= l.end { continue }
+            if f.owner == l.owner { out[out.count - 1].end = f.end; continue }
+            if !text(f.start..<l.end) { var g = f; g.start = l.end; out.append(g); continue }
+            if text(l.end..<f.end) { return nil }
+        }
+        return (out, true)
+    }
+
+    /// Where an escape starts that the end of `b` may have cut off: the first one of the last 44 bytes (the longest escape)
+    /// with nothing after it but what can go on with it. The end of `b` when there is none.
+    static func openEnd(_ b: [UInt8]) -> Int {
+        var i = b.count, open = b.count
+        while i > 0, b.count - i < longestEscape {
+            let c = b[i - 1]
+            if EscapeReader.opens[Int(c)] { open = i - 1 } else if c != 0x23, !(c >= 0x30 && c <= 0x39), !((c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A) { break }
+            i -= 1
+        }
+        return open
+    }
+
+    /// `&#x`, 31 zeros, 8 digits and `;`, and one to spare. An entity with more zeros cuts the stream (`collapseZeros`).
+    static let longestEscape = 44
+
+    /// The values in the decoded view of `b`, where they stand in `b`.
+    private func decodedValues(_ b: [UInt8]) -> [Found] {
+        guard let (dec, from, to) = ScrubNeedles.decodedView(b) else { return [] }
+        var out: [Found] = []
+        dec.withUnsafeBytes { p in
+            plainFinder.each(p) { which, at in
+                out.append(Found(start: from[at], end: to[at + plain[which].0.count - 1], owner: plainOwner[which], mark: plain[which].1)); return true
+            }
+        }
+        return out
+    }
+
+    /// For each value with another key's value inside: which those are, and what is left of its hex and base64 once they are
+    /// marked (`[secret ID]3a7365`). Spread over lines, that is what stands in the text: the inner one is whole in its line.
+    static func leftovers(_ secrets: [(name: String, value: String)]) -> (inner: Set<String>, encoded: [[UInt8]]) {
+        let low = secrets.map { [UInt8]($0.value.lowercased().utf8) }, finder = FormFinder(low)
+        var all = Set<String>(), encoded = Set<[UInt8]>()
+        for (i, s) in secrets.enumerated() {
+            var inside = Set<Int>()
+            low[i].withUnsafeBytes { p in finder.each(p) { k, _ in if low[k].count < low[i].count { inside.insert(k) }; return true } }
+            guard !inside.isEmpty else { continue }
+            all.formUnion(inside.map { secrets[$0].value })
+            // Without this step of their own, or a chain of values one in the other costs twice as much for each.
+            let small = ScrubNeedles(secrets: inside.sorted().map { secrets[$0] }, nested: false)
+            for f in Scrubber.encodedForms(of: s.value) {
+                if let r = small.replace(Data(f.utf8)) { encoded.insert([UInt8](r)) }
+            }
+        }
+        return (all, Array(encoded))
+    }
+}

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Every form of every secret, built once and shared by any number of scrubbers (P4: the gate builds this once, not
-/// twice per request). Needles are bucketed by their first two bytes, so one pass over a buffer finds every match (P3).
+/// twice per request). One pass over a buffer finds every match (P3, `FormFinder`).
 public final class ScrubNeedles: @unchecked Sendable {
     /// (bytes to find, replacement), longest first: an encoding that contains the raw value is replaced whole.
     let needles: [([UInt8], [UInt8])]
@@ -10,8 +10,10 @@ public final class ScrubNeedles: @unchecked Sendable {
     /// Non-plain encoded forms (base64 standard/URL-safe whole, unpadded, 3-alignment cores, and hex >= 8 bytes)
     /// checked on decoded / CRLF-unwrapped views to close composed-encoding bypasses (RT-08).
     let encodedPlain: [[UInt8]]
-    let encodedPresent: [Bool]
     let longestPlain: Int
+    /// SPEC 7.5: the longest text the decoded view is read for: a value, its base64 or hex, or what is left of those
+    /// when another key's value inside is marked (`leftovers`).
+    let longestRead: Int
     let hold: Int
     /// No needle spans a newline, so whole lines can go out at once: a long-running program's last line is not stuck.
     let lineSafe: Bool
@@ -19,81 +21,76 @@ public final class ScrubNeedles: @unchecked Sendable {
     /// so an encoding split across lines is seen whole by the composed check before any of it goes out.
     let wrapHold: Int
     let kind: Kind
-    /// For each two-byte start, the needles that begin with it, in priority order; `present` answers "any?" quickly.
-    let buckets: [UInt16: [Int]]
-    let present: [Bool]
+    /// Which value each needle, and each of `plain`, belongs to. One value under two names counts as one.
+    let needleOwner: [Int32], plainOwner: [Int32], encodedOwner: [Int32]
+    /// Whether a needle is hex or base64 of a value that stands inside another key's value.
+    let needleInner: [Bool]
+    let needleFinder: FormFinder, plainFinder: FormFinder, encodedFinder: FormFinder, foldedFinder: FormFinder
+    /// The values and their encodings, looked for in text with escapes (`readWritten`).
+    let written: WrittenFinder
 
-    public init(secrets: [(name: String, value: String)]) {
-        var list: [([UInt8], [UInt8])] = []
-        var raw: [([UInt8], [UInt8])] = []
+    public convenience init(secrets: [(name: String, value: String)]) { self.init(secrets: secrets, nested: true) }
+
+    /// `nested`: whether to look for what is left of a value that holds another key's value (`leftovers`).
+    init(secrets: [(name: String, value: String)], nested: Bool) {
+        var list: [(bytes: [UInt8], mark: [UInt8], owner: Int32)] = []
+        var raw: [(bytes: [UInt8], mark: [UInt8], owner: Int32)] = []
+        var owners: [String: Int32] = [:]
         var encSeen = Set<[UInt8]>()
-        var encList: [[UInt8]] = []
+        var encList: [(bytes: [UInt8], owner: Int32)] = []
         for (name, value) in secrets where value.count >= 4 {
-            let mark = Array("[secret \(name)]".utf8)
-            for v in Set([value, value.lowercased(), value.uppercased()]) { raw.append((Array(v.utf8), mark)) }
-            for form in Scrubber.byteForms(of: value) where form.count >= 2 { list.append(([UInt8](form), mark)) }
+            let mark = Array("[secret \(name)]".utf8), owner = owners[value] ?? Int32(owners.count)
+            owners[value] = owner
+            for v in Set([value, value.lowercased(), value.uppercased()]) { raw.append((Array(v.utf8), mark, owner)) }
+            for form in Scrubber.byteForms(of: value) where form.count >= 2 { list.append(([UInt8](form), mark, owner)) }
             for ef in Scrubber.encodedForms(of: value) where ef.count >= 6 {
                 let b = Array(ef.utf8)
-                if encSeen.insert(b).inserted { encList.append(b) }
+                if encSeen.insert(b).inserted { encList.append((b, owner)) }
             }
         }
-        plain = raw.sorted { $0.0.count > $1.0.count }
-        encodedPlain = encList.sorted { $0.count > $1.count }
-        var ep = [Bool](repeating: false, count: 65536)
-        for e in encodedPlain where e.count >= 2 { ep[Int(UInt16(e[0]) << 8 | UInt16(e[1]))] = true }
-        encodedPresent = ep
+        raw.sort { $0.bytes.count > $1.bytes.count }
+        plain = raw.map { ($0.bytes, $0.mark) }
+        plainOwner = raw.map(\.owner)
+        encList.sort { $0.bytes.count > $1.bytes.count }
+        encodedPlain = encList.map(\.bytes)
+        encodedOwner = encList.map(\.owner)
         longestPlain = plain.first?.0.count ?? 0
-        needles = list.enumerated().sorted { $0.element.0.count != $1.element.0.count ? $0.element.0.count > $1.element.0.count : $0.offset < $1.offset }.map(\.element)
-        hold = max(0, (needles.map(\.0.count).max() ?? 1) - 1)
+        let sorted = list.enumerated().sorted { $0.element.bytes.count != $1.element.bytes.count ? $0.element.bytes.count > $1.element.bytes.count : $0.offset < $1.offset }.map(\.element)
+        needles = sorted.map { ($0.bytes, $0.mark) }
+        needleOwner = sorted.map(\.owner)
+        let left = nested ? ScrubNeedles.leftovers(secrets.filter { $0.value.count >= 4 }) : ([], [])
+        let inner = Set(left.0.compactMap { owners[$0] })
+        needleInner = sorted.map { inner.contains($0.owner) && encSeen.contains($0.bytes) }
+        let longestLeft = left.1.map(\.count).max() ?? 0
+        longestRead = max(longestPlain, encodedPlain.first?.count ?? 0, longestLeft)
+        hold = max(0, max(needles.first?.0.count ?? 1, longestLeft) - 1)
         lineSafe = !needles.contains { $0.0.contains(0x0A) }
-        let longestForm = max(needles.first?.0.count ?? 0, encodedPlain.first?.count ?? 0, longestPlain)
+        let longestForm = max(needles.first?.0.count ?? 0, longestRead)
         wrapHold = longestForm == 0 ? 0 : 3 * longestForm + 4
+        needleFinder = FormFinder(needles.map(\.0))
+        plainFinder = FormFinder(plain.map(\.0))
+        encodedFinder = FormFinder(encodedPlain + left.1)
+        written = WrittenFinder(plain: plain.map(\.0), encoded: encodedPlain)
         let values = secrets.filter { $0.value.count >= 4 }.map { Array($0.value.utf8) }
         kind = values.allSatisfy { $0.allSatisfy { Shapes.isToken($0) } } ? .key
             : values.allSatisfy { $0.allSatisfy { ScrubNeedles.wordByte[Int($0)] && $0 != 0x0A && $0 != 0x0D } } ? .word : .any
-        var b: [UInt16: [Int]] = [:]
-        var p = [Bool](repeating: false, count: 65536)
-        for (i, n) in needles.enumerated() {
-            let k = UInt16(n.0[0]) << 8 | UInt16(n.0[1])
-            b[k, default: []].append(i); p[Int(k)] = true
-        }
-        buckets = b; present = p
-        var pp = [Bool](repeating: false, count: 65536)
-        for n in plain where n.0.count >= 2 { pp[Int(UInt16(n.0[0]) << 8 | UInt16(n.0[1]))] = true }
-        plainPresent = pp
         var seen = Set<[UInt8]>(), f: [[UInt8]] = []
         for n in needles {
             let low = n.0.map { $0 >= 0x41 && $0 <= 0x5A ? $0 | 0x20 : $0 }
             if seen.insert(low).inserted { f.append(low) }
         }
         folded = f
-        var fb: [UInt16: [Int]] = [:], fp = [Bool](repeating: false, count: 65536)
-        for (i, n) in f.enumerated() { let k = UInt16(n[0]) << 8 | UInt16(n[1]); fb[k, default: []].append(i); fp[Int(k)] = true }
-        foldedBuckets = fb; foldedPresent = fp
+        foldedFinder = FormFinder(f)
     }
 
     /// Every needle with its ASCII capitals folded, once, without duplicates: what `holdsSecretIgnoringCase` looks for.
     /// Folding them per call cost every response header the whole table again (F sweep, 2026-12-09).
     let folded: [[UInt8]]
-    /// For each two-byte start, the folded needles that begin with it.
-    let foldedBuckets: [UInt16: [Int]]
-    let foldedPresent: [Bool]
 
     /// Whether a value stands in `text` in any of its forms, in any ASCII letter case.
-    func holdsFolded(_ text: [UInt8]) -> Bool {
-        guard text.count >= 2 else { return false }
-        let hay = text.map { $0 >= 0x41 && $0 <= 0x5A ? $0 | 0x20 : $0 }
-        return hay.withUnsafeBufferPointer { q in
-            for i in 0..<(q.count - 1) {
-                let k = UInt16(q[i]) << 8 | UInt16(q[i + 1])
-                guard foldedPresent[Int(k)] else { continue }
-                for n in foldedBuckets[k]! where folded[n].count <= q.count - i {
-                    if folded[n].withUnsafeBufferPointer({ memcmp(q.baseAddress! + i, $0.baseAddress!, $0.count) == 0 }) { return true }
-                }
-            }
-            return false
-        }
-    }
+    func holdsFolded(_ text: [UInt8]) -> Bool { foldedFinder.any(in: ScrubNeedles.lower(text)) }
+
+    private static func lower(_ b: [UInt8]) -> [UInt8] { b.map { $0 >= 0x41 && $0 <= 0x5A ? $0 | 0x20 : $0 } }
 
     /// `s` as a log may hold it: every value in it replaced by `[secret NAME]`. For one short field a caller wrote (a
     /// request's host, path or reason). Nobody is sent this text, so it looks further than the scrub of an answer: a
@@ -111,50 +108,19 @@ public final class ScrubNeedles: @unchecked Sendable {
     /// that does: what cannot be read is not written.
     private func holdsAtAnyDepth(_ b: [UInt8]) -> Bool {
         var view = b
-        for _ in 0..<8 {
-            if holdsFolded(view) { return true }
-            guard let next = ScrubNeedles.decodedView(view, maps: false)?.bytes else { return false }
+        for _ in 0..<16 {
+            if holdsFolded(view) || !readWritten(view).isEmpty || !readWritten(ScrubNeedles.lower(view)).isEmpty { return true }
+            guard let next = ScrubNeedles.decodeEntities(view, maps: false)?.bytes else { return false }
             view = next
         }
         return true
     }
 
-    /// For the decoded view: the two-byte starts of the raw values, so one pass says whether any could be there.
-    let plainPresent: [Bool]
+    /// Whether any raw value occurs in `v`.
+    func holdsPlain(_ v: [UInt8]) -> Bool { plainFinder.any(in: v) }
 
-    /// Whether any raw value occurs in `v`: one pass over two-byte starts, a compare only where one matches.
-    func holdsPlain(_ v: [UInt8]) -> Bool {
-        guard v.count >= 2 else { return false }
-        return v.withUnsafeBufferPointer { q in
-            var k = UInt16(q[0])
-            for i in 1..<q.count {
-                k = k << 8 | UInt16(q[i])
-                guard plainPresent[Int(k)] else { continue }
-                let at = i - 1
-                for n in plain where n.0.count <= q.count - at && n.0[0] == q[at] && n.0[1] == q[i] {
-                    if n.0.withUnsafeBufferPointer({ memcmp(q.baseAddress! + at, $0.baseAddress!, n.0.count) == 0 }) { return true }
-                }
-            }
-            return false
-        }
-    }
-
-    /// Whether any base64/hex encoded form occurs in `v` (used on decoded or CRLF-unwrapped views).
-    func holdsEncoded(_ v: [UInt8]) -> Bool {
-        guard !encodedPlain.isEmpty, v.count >= 6 else { return false }
-        return v.withUnsafeBufferPointer { q in
-            var k = UInt16(q[0])
-            for i in 1..<q.count {
-                k = k << 8 | UInt16(q[i])
-                guard encodedPresent[Int(k)] else { continue }
-                let at = i - 1
-                for n in encodedPlain where n.count <= q.count - at && n[0] == q[at] && n[1] == q[i] {
-                    if n.withUnsafeBufferPointer({ memcmp(q.baseAddress! + at, $0.baseAddress!, n.count) == 0 }) { return true }
-                }
-            }
-            return false
-        }
-    }
+    /// Whether any base64/hex encoded form occurs in `v` (used on decoded or CRLF-unwrapped views), or what is left of one.
+    func holdsEncoded(_ v: [UInt8]) -> Bool { encodedFinder.any(in: v) }
 
     static func stripMIMEBreaks(_ b: [UInt8]) -> [UInt8]? {
         var changed = false
@@ -235,17 +201,9 @@ public final class ScrubNeedles: @unchecked Sendable {
         return p[..<s].lastIndex(of: 0x0A).map { $0 + 1 } ?? 0
     }
 
-    /// Whether a value stands in `b` in any form this table knows, written plainly, escaped or wrapped.
-    func holdsAnyForm(_ b: Data) -> Bool {
-        if replace(b) != nil { return true }
-        let v = ScrubNeedles.mayEscape(b) ? ScrubNeedles.decodedView([UInt8](b), maps: false)?.bytes : nil
-        if let v, holdsPlain(v) { return true }
-        return holdsComposedEncoded(b, decodedView: v)
-    }
-
     /// Checks for composed encodings (JSON-escaped `\/`, URL-encoded `%2B`/`%2F`/`%3D`, or MIME `\r\n`-wrapped base64/hex).
     func holdsComposedEncoded(_ d: Data, decodedView dv: [UInt8]?) -> Bool {
-        guard !encodedPlain.isEmpty else { return false }
+        guard !encodedFinder.list.isEmpty else { return false }
         if let dv {
             if holdsEncoded(dv) { return true }
             if let flat = ScrubNeedles.stripMIMEBreaks(dv), holdsEncoded(flat) { return true }
@@ -256,53 +214,12 @@ public final class ScrubNeedles: @unchecked Sendable {
         return false
     }
 
-    /// Every needle replaced, with the result the old one-needle-at-a-time loop gave: needles in priority order, each
-    /// left to right, an occurrence skipped when it overlaps one already taken.
-    /// `from`: where a new match can start. A needle is at most hold + 1 bytes, so one that starts more than `hold`
-    /// bytes before the newest chunk lies wholly in text an earlier call already scanned.
-    /// `zeros`: the NULs counted and left out of `d`, moved with the text around them.
-    func replace(_ d: Data, from: Int = 0, zeros: inout [ZeroRun]) -> Data? {
-        let n = d.count
-        guard n >= 2, !needles.isEmpty, from < n - 1 else { return nil }
-        var hits: [(prio: Int, start: Int)] = []
-        d.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            let p = raw.bindMemory(to: UInt8.self)
-            for i in from..<(n - 1) {
-                let k = Int(p[i]) << 8 | Int(p[i + 1])
-                guard present[k], let list = buckets[UInt16(k)] else { continue }
-                for idx in list {
-                    let nb = needles[idx].0
-                    guard i + nb.count <= n else { continue }
-                    if nb.withUnsafeBufferPointer({ memcmp(p.baseAddress! + i, $0.baseAddress!, nb.count) }) == 0 { hits.append((idx, i)) }
-                }
-            }
-        }
-        guard !hits.isEmpty else { return nil }
-        hits.sort { $0.prio != $1.prio ? $0.prio < $1.prio : $0.start < $1.start }
-        var covered = [Bool](repeating: false, count: n)
-        var taken: [(start: Int, prio: Int)] = []
-        for h in hits {
-            let len = needles[h.prio].0.count
-            if covered[h.start..<(h.start + len)].contains(true) { continue }
-            for j in h.start..<(h.start + len) { covered[j] = true }
-            taken.append((h.start, h.prio))
-        }
-        taken.sort { $0.start < $1.start }
-        var out = Data(capacity: n)
-        var at = 0
-        d.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            for t in taken {
-                out.append(contentsOf: raw[at..<t.start])
-                out.append(contentsOf: needles[t.prio].1)
-                at = t.start + needles[t.prio].0.count
-            }
-            out.append(contentsOf: raw[at..<n])
-        }
-        ZeroRun.move(&zeros, taken.map { ($0.start, $0.start + needles[$0.prio].0.count, needles[$0.prio].1.count) })
-        return out
+    /// Every form in `d` marked, nil when it holds none.
+    func replace(_ d: Data) -> Data? {
+        var hits: [Hit] = []
+        find(d, into: &hits)
+        return hits.isEmpty ? nil : ScrubNeedles.apply(settle(hits, in: d).edits, to: d)
     }
-
-    func replace(_ d: Data) -> Data? { var none: [ZeroRun] = []; return replace(d, zeros: &none) }
 }
 
 /// SPEC 7.5: a long run of raw NULs, held as its first `keep` bytes and a count of the rest. A reader drops NULs, so what
@@ -445,39 +362,6 @@ extension ScrubNeedles {
         return maps ? (two.bytes, two.from.map { one.from[$0] }, two.to.map { one.to[$0 - 1] }) : (two.bytes, [], [])
     }
 
-    /// Review finding (3): a value written with HTML entities, padded or only partly encoded, matched in the decoded
-    /// text and replaced in the original. The fixed forms cannot cover every mix of encoded characters.
-    func replaceDecoded(_ d: Data, zeros: inout [ZeroRun]) -> Data? {
-        let b = [UInt8](d)
-        // Bytes only first: the maps back to the original are built only when a value is there to replace.
-        guard !plain.isEmpty, let quick = ScrubNeedles.decodedView(b, maps: false)?.bytes,
-              holdsPlain(quick),
-              let (dec, from, to) = ScrubNeedles.decodedView(b) else { return nil }
-        var taken: [(start: Int, end: Int, mark: [UInt8])] = []
-        var covered = [Bool](repeating: false, count: dec.count)
-        for (needle, mark) in plain {
-            var i = 0
-            while i + needle.count <= dec.count {
-                if dec[i] == needle[0], !covered[i], dec[i..<(i + needle.count)].elementsEqual(needle),
-                   !covered[i..<(i + needle.count)].contains(true) {
-                    for j in i..<(i + needle.count) { covered[j] = true }
-                    taken.append((from[i], to[i + needle.count - 1], mark))
-                    i += needle.count
-                } else { i += 1 }
-            }
-        }
-        guard !taken.isEmpty else { return nil }
-        taken.sort { $0.start < $1.start }
-        var out = Data(capacity: b.count), at = 0, edits: [(start: Int, end: Int, len: Int)] = []
-        for t in taken where t.start >= at {
-            out.append(contentsOf: b[at..<t.start]); out.append(contentsOf: t.mark); at = t.end
-            edits.append((t.start, t.end, t.mark.count))
-        }
-        out.append(contentsOf: b[at...])
-        ZeroRun.move(&zeros, edits)
-        return out
-    }
-
     /// Conformance gap 2: the bytes with every numeric entity padded with 32 or more leading zeros cut to one zero, or nil when
     /// there is none. The scrubber stops the stream on one (a value padded past the hold, 60000 zeros a character).
     static func collapseZeros(_ d: Data) -> Data? {
@@ -500,21 +384,22 @@ extension ScrubNeedles {
         return changed ? Data(out) : nil
     }
 
-    /// Review finding (5): where a cut may fall so the held tail still holds twice the longest value in decoded
-    /// characters (an entity counts as one). Without entities in the tail this is the plain hold. `padded`: that tail is
+    /// Review finding (5): where a cut may fall so the held tail still holds, in decoded characters (an entity counts as
+    /// one), twice the longest value, and the longest text that is looked for there with the longest escape before it:
+    /// what such an escape takes is no longer than itself. Without entities in the tail this is the plain hold. `padded`: that tail is
     /// over 1 MiB (or 64 bytes a character, for a value so long that ordinary escaped text needs more). Nothing but escaped
     /// NULs makes it so long, and the stream is cut then, whatever the text is: letting some of it go, or looking for a
     /// part of a value first, would tell a caller which characters of a value it had guessed.
     func decodedCut(_ d: Data, at cut: Int, lineEnd: Int) -> (cut: Int, padded: Bool) {
         // No escape or NUL behind the cut: the raw hold reads as itself, so it already holds enough.
-        guard longestPlain > 0, ScrubNeedles.mayEscape(d), cut >= d.count || ScrubNeedles.mayEscape(d[(d.startIndex + max(0, cut))...]) else { return (max(cut, lineEnd), false) }
+        guard longestPlain > 0, ScrubNeedles.mayEscape(d), cut >= d.count || ScrubNeedles.mayEscape(d[(d.startIndex + max(0, cut - ScrubNeedles.longestEscape))...]) else { return (max(cut, lineEnd), false) }
         let b = [UInt8](d)
         let entityChar = { (c: UInt8) in c == 0x23 || (c >= 0x30 && c <= 0x39) || ((c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A) }
         // An entity not finished yet at the end counts as one character, and the cut never falls inside it. The longest
         // there is has 31 zeros and 8 digits: more letters than that after an `&` are only letters.
         var end = b.count, tail = 0
         if let amp = b[max(0, b.count - 48)...].lastIndex(of: 0x26), b[(amp + 1)...].allSatisfy(entityChar) { end = amp; tail = 1 }
-        let need = 2 * longestPlain - tail
+        let need = max(2 * longestPlain, longestRead + ScrubNeedles.longestEscape) - tail
         // Only the last stretch matters: decode a window that holds the needed characters with room to spare (an
         // escape is at most 32 bytes over two rounds), and the whole text only when NULs spread them wider.
         func charStarts(from lo: Int) -> [Int] {
@@ -560,6 +445,11 @@ public final class Scrubber: @unchecked Sendable {
     /// RT-08 (CLI): the last bytes that went out, as they were held. Text can go out before what follows it is there, so
     /// a value finished across that point is looked for in both together.
     private var behind = Data()
+    /// The same bytes as they came, before anything in them was marked.
+    private var came = Data()
+    /// The forms found in `pending` so far. `pending` stays as it came, so a longer value, or another one that begins
+    /// inside, is still whole when its end arrives (`ScrubNeedles.mark`).
+    private var hits: [ScrubNeedles.Hit] = []
     /// How many times in a row `flushIdle` found nothing new, and after how many the program counts as settled (2 s).
     private var quiet = 0
     static let quietTicks = 8
@@ -675,10 +565,11 @@ public final class Scrubber: @unchecked Sendable {
             for f in [p, Scrubber.lowerHex(p)] { out.insert(f); out.insert(f.replacingOccurrences(of: "%20", with: "+")) }
         }
         // Inside JSON, once and twice (a JSON string holding JSON), with or without `\/`.
-        var j = v
-        for _ in 0..<2 {
-            j = Scrubber.jsonEscaped(j)
-            out.insert(j); out.insert(j.replacingOccurrences(of: "\\/", with: "/"))
+        // Each writer may write `/` as `\/` or leave it, whatever the other one does.
+        for inner in [true, false] {
+            let j = Scrubber.jsonEscaped(v, slash: inner)
+            out.insert(j)
+            for outer in [true, false] { out.insert(Scrubber.jsonEscaped(j, slash: outer)) }
         }
         // G6: JSON with every character, or every one but letters and digits, as \uXXXX (in either case of hex).
         for all in [true, false] {
@@ -720,13 +611,13 @@ public final class Scrubber: @unchecked Sendable {
         return out + rest
     }
 
-    static func jsonEscaped(_ s: String) -> String {
+    static func jsonEscaped(_ s: String, slash: Bool = true) -> String {
         var out = ""
         for u in s.unicodeScalars {
             switch u {
             case "\"": out += "\\\""
             case "\\": out += "\\\\"
-            case "/": out += "\\/"
+            case "/" where slash: out += "\\/"
             case "\n": out += "\\n"
             case "\r": out += "\\r"
             case "\t": out += "\\t"
@@ -739,9 +630,9 @@ public final class Scrubber: @unchecked Sendable {
 
     /// `d` with every value in it marked, and nothing else changed: for a check that must see the text as it goes out.
     public func valuesMarked(_ d: Data) -> Data {
-        var none: [ZeroRun] = []
-        let r = table.replace(d) ?? d
-        return table.replaceDecoded(r, zeros: &none) ?? r
+        var hits: [ScrubNeedles.Hit] = []
+        table.find(d, into: &hits)
+        return table.mark(d, hits, whole: true)?.text ?? table.replace(d) ?? d
     }
 
     /// Feed a chunk; returns what is safe to emit now.
@@ -796,19 +687,32 @@ public final class Scrubber: @unchecked Sendable {
         }
     }
 
-    /// The first `cut` bytes of `pending`, taken out of it with the NULs that belong there.
-    private func take(_ cut: Int) -> (Data, [ZeroRun]) {
-        let out = Data(pending.prefix(cut))
+    /// The first `cut` bytes of `pending`, marked as in `m`, taken out of it with the NULs that belong there.
+    private func take(_ cut: Int, _ m: ScrubNeedles.Marked) -> (Data, [ZeroRun]) {
+        let out = Data(m.text.prefix(ScrubNeedles.marked(cut, m.edits)))
+        if !standIn { behind = Data((behind + out).suffix(table.wrapHold)); came = Data((came + pending.prefix(cut)).suffix(table.wrapHold)) }
         pending = Data(pending.suffix(from: pending.startIndex + cut))
-        let runs = Array(zeros.prefix { $0.at <= cut })
+        var runs = Array(zeros.prefix { $0.at <= cut })
         zeros = zeros.dropFirst(runs.count).map { ZeroRun(at: $0.at - cut, more: $0.more) }
-        if !standIn { behind = Data((behind + out).suffix(table.wrapHold)) }
+        ZeroRun.move(&runs, m.edits.prefix { $0.end <= cut }.map { ($0.start, $0.end, $0.mark.count) })
+        hits = hits.filter { $0.start >= cut }.map { ScrubNeedles.Hit(which: $0.which, start: $0.start - cut) }
         return (out, runs)
     }
 
     private func stop() -> (Data, [ZeroRun]) {
-        stopped = true; pending = Data(); zeros = []; behind = Data()
+        stopped = true; pending = Data(); zeros = []; behind = Data(); came = Data(); hits = []
         return (Data(), [])
+    }
+
+    /// `pending` with every value in it marked; nil when the stream has to stop. What stood in it at the last look is not
+    /// looked through again, but for a form that was not all there yet.
+    private func look(whole: Bool) -> ScrubNeedles.Marked? {
+        let from = max(0, min(checked, pending.count) - hold)
+        hits.removeAll { $0.start >= from }
+        table.find(pending, from: from, into: &hits)
+        guard let m = table.mark(pending, hits, whole: whole) else { markedValue = true; return nil }
+        if !m.edits.isEmpty { markedValue = true; heldRun = 0 }
+        return m.read && withholdDecoded ? nil : m
     }
 
     /// RT-08 (CLI): what can go out while the program is quiet (call it on a short timer, 250 ms): everything up to what
@@ -821,13 +725,22 @@ public final class Scrubber: @unchecked Sendable {
         var first = Data()
         if pending.count > checked { nextAt = 0; let (out, runs) = feedLocked(Data()); Scrubber.write(out, runs) { first.append($0) } }
         guard !stopped, !pending.isEmpty else { return first }
-        let lineEnd = lineSafe ? pending.lastIndex(of: 0x0A).map { $0 - pending.startIndex + 1 } ?? 0 : 0
-        let r = table.ready([UInt8](pending), lineEnd: lineEnd, idle: true, settled: quiet >= Scrubber.quietTicks, behind: behind)
+        guard let m = look(whole: true), !finishedAcross() else { _ = stop(); return first }
+        let r = ready(m, lineEnd: lineSafe ? pending.lastIndex(of: 0x0A).map { $0 - pending.startIndex + 1 } ?? 0 : 0, idle: true)
         guard r > 0 else { return first }
-        let (out, runs) = take(r)
+        let (out, runs) = take(r, m)
         (heldRun, checked, nextAt) = (0, pending.count, 0)
         Scrubber.write(out, runs) { first.append($0) }
         return first
+    }
+
+    /// `ScrubNeedles.ready` for `pending` as `m` marks it. Hex or base64 of a value inside another key's value counts as what
+    /// it is: the other one's may go on around it, on the next line.
+    private func ready(_ m: ScrubNeedles.Marked, lineEnd: Int, idle: Bool) -> Int {
+        var (text, edits) = (m.text, m.edits)
+        if edits.contains(where: \.inner) { edits.removeAll(where: \.inner); text = ScrubNeedles.apply(edits, to: pending) }
+        let r = ScrubNeedles.raw(table.ready([UInt8](text), lineEnd: ScrubNeedles.marked(lineEnd, edits), idle: idle, settled: idle && quiet >= Scrubber.quietTicks, behind: behind), edits)
+        return m.edits.first { $0.start < r && $0.end > r }?.start ?? r
     }
 
     /// SPEC 7.5: a long text that has to be held is looked at again only when it has grown by an eighth. So the work stays
@@ -845,21 +758,14 @@ public final class Scrubber: @unchecked Sendable {
         // NULs ahead of the first character a reader sees go out as they are (SPEC 7.5): a sparse file or a disk image
         // is mostly NUL, and nothing in it can start a value.
         if pending.isEmpty, ScrubNeedles.allNUL(chunk) { return (chunk, []) }
-        let old = pending.count, from = max(0, checked - hold)
+        let old = pending.count
         absorb(chunk)
         // SPEC 7.5: a numeric entity padded with 32 or more zeros cuts the stream where it stands. Nothing writes HTML that way but an
         // upstream spreading a value past every hold; none of what is held goes out.
         if ScrubNeedles.collapseZeros(pending) != nil { return stop() }
-        var view = standInView(pending)
-        if privateKey(pending, view: view) { markedShape = true; return stop() }
-        if let r = table.replace(pending, from: min(from, pending.count), zeros: &zeros) { pending = r; markedValue = true; heldRun = 0; view = standInView(pending) }
-        if let r = table.replaceDecoded(pending, zeros: &zeros) {
-            markedValue = true
-            if withholdDecoded { return stop() }
-            pending = r; heldRun = 0; view = standInView(pending)
-        }
-        let dv = view ?? (ScrubNeedles.mayEscape(pending) ? ScrubNeedles.decodedView([UInt8](pending), maps: false)?.bytes : nil)
-        if table.holdsComposedEncoded(pending, decodedView: dv) || (old < table.wrapHold && finishedAcross()) { markedValue = true; return stop() }
+        if privateKey(pending, view: standInView(pending)) { markedShape = true; return stop() }
+        guard let m = look(whole: false) else { return stop() }
+        if old < table.wrapHold, finishedAcross() { return stop() }
         let lineEnd = (!standIn && lineSafe) ? pending.lastIndex(of: 0x0A).map { $0 - pending.startIndex + 1 } ?? 0 : 0
         var (cut, padded) = table.decodedCut(pending, at: max(pending.count - hold, lineEnd), lineEnd: lineEnd)
         if padded { return stop() }
@@ -868,45 +774,53 @@ public final class Scrubber: @unchecked Sendable {
         if !standIn, table.wrapHold > 0 {
             cut = min(cut, max(0, pending.count - table.wrapHold))
             // Finished lines still go out at once when the text does not end in what could be such a value.
-            if lineEnd > cut { cut = max(cut, table.ready([UInt8](pending), lineEnd: lineEnd, idle: false, settled: false, behind: behind)) }
+            if lineEnd > cut {
+                cut = max(cut, ready(m, lineEnd: lineEnd, idle: false))
+            }
         }
-        // Never cut inside an escape: one split there reads as other characters on both sides. Padding is collapsed,
-        // so an entity, %XX, %25XX or \\uXXXX is at most 16 bytes.
+        // Never cut inside an escape: one split there reads as other characters on both sides.
         if cut > 0, cut < pending.count, pending.startIndex == 0 {
             let p = pending
-            for k in stride(from: cut - 1, through: max(0, cut - 16), by: -1) where p[k] == 0x26 || p[k] == 0x25 || p[k] == 0x5C {
-                let tail = p[k..<min(p.count, k + 17)]
+            for k in stride(from: cut - 1, through: max(0, cut - ScrubNeedles.longestEscape), by: -1) where p[k] == 0x26 || p[k] == 0x25 || p[k] == 0x5C {
+                let tail = p[k..<min(p.count, k + ScrubNeedles.longestEscape + 1)]
                 let end: Int? = p[k] == 0x26 ? tail.firstIndex(of: 0x3B).map { $0 + 1 } : k + (p[k] == 0x5C ? 6 : (k + 2 < p.count && p[k + 1] == 0x32 && p[k + 2] == 0x35 ? 5 : 3))
                 if let end, end > cut { cut = k }
                 break
             }
         }
+        // Nor inside a value. Every one that starts before the cut is known whole: the hold is as long as the longest.
+        if let e = m.edits.first(where: { $0.start < cut && $0.end > cut }) { cut = e.start }
         // C32: judged on what is about to go out. The tail behind the cut may be the start of a value, and its characters
         // must not decide whether text before it reads as a whole token.
         if standIn, cut > 0 {
-            let ahead = cut == pending.count ? pending : Data(pending.prefix(cut))
+            let ahead = Data(m.text.prefix(ScrubNeedles.marked(cut, m.edits)))
             if escapedShape(ahead, view: standInView(ahead)) { markedShape = true; return stop() }
         }
         // A shape is only matched whole: hold back an unfinished key block or the token the cut would split, up to
         // 1 MB. Measured at the cut, not the buffer's end (M1): even when a single chunk exceeds 1 MiB, inspect its
         // trailing 1 MiB window so a token straddling the chunk boundary is never emitted in halves (HIGH-09).
         if shapes, cut > 0 {
-            let win = min(cut, 1 << 20)
-            let start = cut - win
-            let slice = pending[(pending.startIndex + start)..<(pending.startIndex + cut)]
-            let r = Shapes.safeCut(slice, held: start == 0 ? heldRun : 0)
-            let nextCut = start + r.cut
-            heldRun = (r.run && start == 0 && cut < (1 << 20)) ? nextCut : 0
-            cut = nextCut
+            let end = ScrubNeedles.marked(cut, m.edits), start = max(0, end - 1 << 20)
+            let r = Shapes.safeCut(m.text[(m.text.startIndex + start)..<(m.text.startIndex + end)], held: start == 0 ? heldRun : 0)
+            heldRun = r.run && start == 0 && end < 1 << 20 ? start + r.cut : 0
+            cut = start + r.cut == end ? cut : ScrubNeedles.raw(start + r.cut, m.edits)
         }
         guard cut > 0 else { return (Data(), []) }
         heldRun = 0
-        return redacted(take(cut))
+        return redacted(take(cut, m))
     }
 
     /// Whether what is held finishes a value whose start went out already (RT-08, CLI).
     private func finishedAcross() -> Bool {
-        !behind.isEmpty && !pending.isEmpty && table.holdsAnyForm(behind + pending.prefix(table.wrapHold))
+        guard !came.isEmpty, !pending.isEmpty else { return false }
+        // As it came: a value that went out marked may be the start of a longer one, or hold the start of another.
+        let both = came + pending.prefix(table.wrapHold)
+        var hits: [ScrubNeedles.Hit] = []
+        table.find(both, into: &hits)
+        let m = table.mark(both, hits, whole: true)
+        guard m == nil || m!.edits.contains(where: { $0.start < came.count && $0.end > came.count }) else { return false }
+        markedValue = true
+        return true
     }
 
     private func redacted(_ t: (Data, [ZeroRun])) -> (Data, [ZeroRun]) {
@@ -934,22 +848,15 @@ public final class Scrubber: @unchecked Sendable {
     private func finishLocked() -> (Data, [ZeroRun]) {
         if stopped { return (Data(), []) }
         if privateKey(pending, view: standInView(pending)) { markedShape = true; return stop() }
-        if let r = table.replace(pending, zeros: &zeros) { pending = r; markedValue = true }
-        if let r = table.replaceDecoded(pending, zeros: &zeros) {
-            markedValue = true
-            if withholdDecoded { return stop() }
-            pending = r
-        }
-        let finView = standInView(pending) ?? (ScrubNeedles.mayEscape(pending) ? ScrubNeedles.decodedView([UInt8](pending), maps: false)?.bytes : nil)
-        if table.holdsComposedEncoded(pending, decodedView: finView) || finishedAcross() { markedValue = true; return stop() }
-        if escapedShape(pending, view: standInView(pending)) { markedShape = true; return stop() }
+        guard let m = look(whole: true), !finishedAcross() else { return stop() }
+        if escapedShape(m.text, view: standInView(m.text)) { markedShape = true; return stop() }
         // A private key cut off before its END line: what comes before it is marked as usual, the rest is the key's.
-        if shapes, let begin = Shapes.openKeyBlockStart(pending) {
+        if shapes, let begin = Shapes.openKeyBlockStart(m.text) {
             markedShape = true
-            let (out, runs) = redacted(take(begin))
+            let (out, runs) = redacted(take(ScrubNeedles.raw(begin, m.edits), m))
             pending = Data(); zeros = []
             return (out + Shapes.compiled[0].0, runs)
         }
-        return redacted(take(pending.count))
+        return redacted(take(pending.count, m))
     }
 }
