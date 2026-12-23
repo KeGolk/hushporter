@@ -18,6 +18,7 @@ public final class ScrubNeedles: @unchecked Sendable {
     /// RT-08 (CLI): what a run scrubber keeps back: the longest form wrapped at one character a line with CRLF (3x),
     /// so an encoding split across lines is seen whole by the composed check before any of it goes out.
     let wrapHold: Int
+    let kind: Kind
     /// For each two-byte start, the needles that begin with it, in priority order; `present` answers "any?" quickly.
     let buckets: [UInt16: [Int]]
     let present: [Bool]
@@ -47,6 +48,9 @@ public final class ScrubNeedles: @unchecked Sendable {
         lineSafe = !needles.contains { $0.0.contains(0x0A) }
         let longestForm = max(needles.first?.0.count ?? 0, encodedPlain.first?.count ?? 0, longestPlain)
         wrapHold = longestForm == 0 ? 0 : 3 * longestForm + 4
+        let values = secrets.filter { $0.value.count >= 4 }.map { Array($0.value.utf8) }
+        kind = values.allSatisfy { $0.allSatisfy { Shapes.isToken($0) } } ? .key
+            : values.allSatisfy { $0.allSatisfy { ScrubNeedles.wordByte[Int($0)] && $0 != 0x0A && $0 != 0x0D } } ? .word : .any
         var b: [UInt16: [Int]] = [:]
         var p = [Bool](repeating: false, count: 65536)
         for (i, n) in needles.enumerated() {
@@ -169,18 +173,74 @@ public final class ScrubNeedles: @unchecked Sendable {
         return changed ? out : nil
     }
 
-    /// RT-08 (CLI): whether `seg` (the stream's tail from some position) could be the start of a value in any form once
-    /// more bytes arrive: its decoded, line-break-free view is a proper prefix of a needle, a raw value or an encoded form.
-    func couldStartMatch(_ seg: [UInt8]) -> Bool {
-        var v = seg
-        if ScrubNeedles.mayEscape(Data(v)), let d = ScrubNeedles.decodedView(v, maps: false)?.bytes { v = d }
-        if let f = ScrubNeedles.stripMIMEBreaks(v) { v = f }
-        guard let first = v.first else { return false }
-        func starts(_ n: [UInt8]) -> Bool { n.count > v.count && n[0] == first && n.starts(with: v) }
-        for n in needles where starts(n.0) { return true }
-        for n in plain where starts(n.0) { return true }
-        for n in encodedPlain where starts(n) { return true }
-        return false
+    /// A byte an encoded value can be written with: base64 and hex, line breaks, what writes an escape, and NUL.
+    static let encodingByte: [Bool] = {
+        var t = [Bool](repeating: false, count: 256)
+        for c in UInt8.min...UInt8.max where Shapes.isToken(c) || Shapes.isEscape(c) { t[Int(c)] = true }
+        t[0x2E] = false; t[0x0A] = true; t[0x0D] = true; t[0] = true
+        return t
+    }()
+
+    /// RT-08 (CLI): what the values are made of, taken together, the only thing about them that decides what waits: letters,
+    /// digits and `+/=_-.` alone (nearly every key), anything but white space, or anything at all.
+    enum Kind { case key, word, any }
+
+    /// Where the last stretch of bytes that `held` knows starts in `p`, looking back at most `wrapHold`.
+    private func stretch(_ p: ArraySlice<UInt8>, _ held: [Bool]) -> Int {
+        let floor = max(p.startIndex, p.endIndex - wrapHold)
+        var i = p.endIndex
+        while i > floor, held[Int(p[i - 1])] { i -= 1 }
+        return i
+    }
+    private static let keyByte: [Bool] = { var t = encodingByte; t[0x2E] = true; return t }()
+    private static let wordByte: [Bool] = { var t = [Bool](repeating: true, count: 256); t[0x20] = false; t[0x09] = false; return t }()
+
+    /// RT-08 (CLI): how much of the held text `p` can go out before what follows it is there, never the start of a value or
+    /// of an encoding of one. Only the kinds of bytes decide, never whether the text matches a value: the moment it appears
+    /// would tell whoever wrote it that a value starts with it.
+    /// `lineEnd`: the end of the last finished line, 0 when a value has line breaks of its own. `idle`: the program is quiet,
+    /// so the unfinished line may go too, up to what could be a value. `settled`: it has been for 2 s. `behind`: what went
+    /// out last.
+    func ready(_ p: [UInt8], lineEnd: Int, idle: Bool, settled: Bool, behind: Data) -> Int {
+        if idle {
+            // A value stands within one line, or it holds line breaks and could be anywhere.
+            let t: Int
+            switch kind {
+            case .key: t = stretch(p[lineEnd...], ScrubNeedles.keyByte)
+            case .word: t = stretch(p[lineEnd...], ScrubNeedles.wordByte)
+            case .any: t = lineEnd
+            }
+            if t > lineEnd { return t }
+        }
+        if !lineSafe {
+            // Text of any kind can be part of a value with line breaks, so by the rule above nothing would show before the
+            // program ends. Its finished lines go once it is settled (THREAT-MODEL.md).
+            return settled ? p.lastIndex(of: 0x0A).map { $0 + 1 } ?? 0 : 0
+        }
+        // The finished lines: no value goes on after one, only an encoding wrapped over lines. A line that ends in one word
+        // of under 16 characters is no such line; a line that is nothing but one can be, and waits.
+        guard lineEnd > 0 else { return 0 }
+        let s = stretch(p[...], ScrubNeedles.encodingByte)
+        if s >= lineEnd { return lineEnd }
+        let word = p[s..<lineEnd].reversed().drop { $0 == 0x0A || $0 == 0x0D }
+        let plain = !word.contains { $0 == 0 || Shapes.isEscape($0) }
+        if s > 0, plain, word.count < 16, !word.contains(0x0A) { return lineEnd }
+        // Short words on lines of their own ("done") go once it is settled, counted with what is out already.
+        if settled, plain, s > 0 || behind.count < wrapHold || !behind.allSatisfy({ ScrubNeedles.encodingByte[Int($0)] }) {
+            let before = s > 0 ? 0 : behind.reversed().prefix { ScrubNeedles.encodingByte[Int($0)] }.filter { $0 != 0x0A && $0 != 0x0D }.count
+            if before + p[s...].filter({ $0 != 0x0A && $0 != 0x0D }).count < 16 { return lineEnd }
+        }
+        // The stretch waits from the start of its line on; one that begins with a line's end leaves that line free.
+        if let at = p[s..<lineEnd].firstIndex(where: { $0 != 0x0A && $0 != 0x0D }), at > s, p[s..<at].contains(0x0A) { return at }
+        return p[..<s].lastIndex(of: 0x0A).map { $0 + 1 } ?? 0
+    }
+
+    /// Whether a value stands in `b` in any form this table knows, written plainly, escaped or wrapped.
+    func holdsAnyForm(_ b: Data) -> Bool {
+        if replace(b) != nil { return true }
+        let v = ScrubNeedles.mayEscape(b) ? ScrubNeedles.decodedView([UInt8](b), maps: false)?.bytes : nil
+        if let v, holdsPlain(v) { return true }
+        return holdsComposedEncoded(b, decodedView: v)
     }
 
     /// Checks for composed encodings (JSON-escaped `\/`, URL-encoded `%2B`/`%2F`/`%3D`, or MIME `\r\n`-wrapped base64/hex).
@@ -200,7 +260,8 @@ public final class ScrubNeedles: @unchecked Sendable {
     /// left to right, an occurrence skipped when it overlaps one already taken.
     /// `from`: where a new match can start. A needle is at most hold + 1 bytes, so one that starts more than `hold`
     /// bytes before the newest chunk lies wholly in text an earlier call already scanned.
-    func replace(_ d: Data, from: Int = 0) -> Data? {
+    /// `zeros`: the NULs counted and left out of `d`, moved with the text around them.
+    func replace(_ d: Data, from: Int = 0, zeros: inout [ZeroRun]) -> Data? {
         let n = d.count
         guard n >= 2, !needles.isEmpty, from < n - 1 else { return nil }
         var hits: [(prio: Int, start: Int)] = []
@@ -237,7 +298,33 @@ public final class ScrubNeedles: @unchecked Sendable {
             }
             out.append(contentsOf: raw[at..<n])
         }
+        ZeroRun.move(&zeros, taken.map { ($0.start, $0.start + needles[$0.prio].0.count, needles[$0.prio].1.count) })
         return out
+    }
+
+    func replace(_ d: Data) -> Data? { var none: [ZeroRun] = []; return replace(d, zeros: &none) }
+}
+
+/// SPEC 7.5: a long run of raw NULs, held as its first `keep` bytes and a count of the rest. A reader drops NULs, so what
+/// stands before a run and after it has to be held together, and a file with a gigabyte of them must still go out whole.
+struct ZeroRun {
+    static let keep = 16
+    /// Where in the held text the rest belongs: inside the bytes kept, so a value in UTF-16 that begins or ends with one
+    /// of them does not take the run along.
+    var at: Int
+    var more: Int
+
+    /// The runs after the text changed: `edits` are what was replaced, in order (start, end, new length). A run inside a
+    /// replaced stretch went with it.
+    static func move(_ runs: inout [ZeroRun], _ edits: [(start: Int, end: Int, len: Int)]) {
+        guard !runs.isEmpty, !edits.isEmpty else { return }
+        var out: [ZeroRun] = [], k = 0, shift = 0
+        for r in runs {
+            while k < edits.count, edits[k].end <= r.at { shift += edits[k].len - (edits[k].end - edits[k].start); k += 1 }
+            if k < edits.count, edits[k].start < r.at { continue }
+            out.append(ZeroRun(at: r.at + shift, more: r.more))
+        }
+        runs = out
     }
 }
 
@@ -360,7 +447,7 @@ extension ScrubNeedles {
 
     /// Review finding (3): a value written with HTML entities, padded or only partly encoded, matched in the decoded
     /// text and replaced in the original. The fixed forms cannot cover every mix of encoded characters.
-    func replaceDecoded(_ d: Data) -> Data? {
+    func replaceDecoded(_ d: Data, zeros: inout [ZeroRun]) -> Data? {
         let b = [UInt8](d)
         // Bytes only first: the maps back to the original are built only when a value is there to replace.
         guard !plain.isEmpty, let quick = ScrubNeedles.decodedView(b, maps: false)?.bytes,
@@ -381,25 +468,14 @@ extension ScrubNeedles {
         }
         guard !taken.isEmpty else { return nil }
         taken.sort { $0.start < $1.start }
-        var out = Data(capacity: b.count), at = 0
+        var out = Data(capacity: b.count), at = 0, edits: [(start: Int, end: Int, len: Int)] = []
         for t in taken where t.start >= at {
             out.append(contentsOf: b[at..<t.start]); out.append(contentsOf: t.mark); at = t.end
+            edits.append((t.start, t.end, t.mark.count))
         }
         out.append(contentsOf: b[at...])
+        ZeroRun.move(&zeros, edits)
         return out
-    }
-
-    /// SPEC 7.5: when a 1 MiB tail must go out anyway, whether 8 characters of a value come in a row in what a reader
-    /// would see. The stream is then cut instead.
-    func runsOfAValue(_ d: Data, after sent: [UInt8]) -> Bool {
-        let b = [UInt8](d), view = sent + (ScrubNeedles.decodedView(b, maps: false)?.bytes ?? b)
-        for (needle, _) in plain where needle.count >= 8 {
-            for k in 0...(needle.count - 8) {
-                let w = needle[k..<(k + 8)]
-                if view.count >= 8, (0...(view.count - 8)).contains(where: { view[$0] == w.first! && view[$0..<($0 + 8)].elementsEqual(w) }) { return true }
-            }
-        }
-        return false
     }
 
     /// Conformance gap 2: the bytes with every numeric entity padded with 32 or more leading zeros cut to one zero, or nil when
@@ -425,15 +501,19 @@ extension ScrubNeedles {
     }
 
     /// Review finding (5): where a cut may fall so the held tail still holds twice the longest value in decoded
-    /// characters (an entity counts as one), up to 1 MB. Without entities in the tail this is the plain hold.
-    func decodedCut(_ d: Data, at cut: Int) -> Int {
+    /// characters (an entity counts as one). Without entities in the tail this is the plain hold. `padded`: that tail is
+    /// over 1 MiB (or 64 bytes a character, for a value so long that ordinary escaped text needs more). Nothing but escaped
+    /// NULs makes it so long, and the stream is cut then, whatever the text is: letting some of it go, or looking for a
+    /// part of a value first, would tell a caller which characters of a value it had guessed.
+    func decodedCut(_ d: Data, at cut: Int, lineEnd: Int) -> (cut: Int, padded: Bool) {
         // No escape or NUL behind the cut: the raw hold reads as itself, so it already holds enough.
-        guard longestPlain > 0, ScrubNeedles.mayEscape(d), cut >= d.count || ScrubNeedles.mayEscape(d[(d.startIndex + max(0, cut))...]) else { return cut }
+        guard longestPlain > 0, ScrubNeedles.mayEscape(d), cut >= d.count || ScrubNeedles.mayEscape(d[(d.startIndex + max(0, cut))...]) else { return (max(cut, lineEnd), false) }
         let b = [UInt8](d)
         let entityChar = { (c: UInt8) in c == 0x23 || (c >= 0x30 && c <= 0x39) || ((c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A) }
-        // An entity not finished yet at the end counts as one character, and the cut never falls inside it.
+        // An entity not finished yet at the end counts as one character, and the cut never falls inside it. The longest
+        // there is has 31 zeros and 8 digits: more letters than that after an `&` are only letters.
         var end = b.count, tail = 0
-        if let amp = b.lastIndex(of: 0x26), b[(amp + 1)...].allSatisfy(entityChar) { end = amp; tail = 1 }
+        if let amp = b[max(0, b.count - 48)...].lastIndex(of: 0x26), b[(amp + 1)...].allSatisfy(entityChar) { end = amp; tail = 1 }
         let need = 2 * longestPlain - tail
         // Only the last stretch matters: decode a window that holds the needed characters with room to spare (an
         // escape is at most 32 bytes over two rounds), and the whole text only when NULs spread them wider.
@@ -448,7 +528,8 @@ extension ScrubNeedles {
         if starts.count <= need + 8, end > 32 * (need + 16) { starts = charStarts(from: 0) }
         // NULs ahead of the first character the reader sees may go out.
         let at = need <= 0 ? end : (starts.count > need ? starts[starts.count - need] : (starts.first ?? end))
-        return min(cut, max(at, b.count - (1 << 20)))
+        let to = max(min(cut, at), lineEnd)
+        return (to, b.count - to > max(1 << 20, 64 * longestPlain))
     }
 
 }
@@ -474,7 +555,14 @@ public final class Scrubber: @unchecked Sendable {
     /// Stand-in 9 notices: whether a value (in any of its forms) was marked, and whether a key shape was.
     public private(set) var markedValue = false
     public private(set) var markedShape = false
-    private var sent: [UInt8] = []
+    /// The NULs counted and left out of `pending`, in order.
+    private var zeros: [ZeroRun] = []
+    /// RT-08 (CLI): the last bytes that went out, as they were held. Text can go out before what follows it is there, so
+    /// a value finished across that point is looked for in both together.
+    private var behind = Data()
+    /// How many times in a row `flushIdle` found nothing new, and after how many the program counts as settled (2 s).
+    private var quiet = 0
+    static let quietTicks = 8
     /// How many bytes at the start of `pending` the last `Shapes.safeCut` found to be one held run, nothing sent since.
     private var heldRun = 0
     /// How many bytes of `pending` have been looked at, and how long it is when it is looked at again.
@@ -649,94 +737,139 @@ public final class Scrubber: @unchecked Sendable {
         return out
     }
 
-    /// Feed a chunk; returns what is safe to emit now.
-    public func feed(_ chunk: Data) -> Data {
-        lock.lock(); defer { lock.unlock() }
-        return feedLocked(chunk)
+    /// `d` with every value in it marked, and nothing else changed: for a check that must see the text as it goes out.
+    public func valuesMarked(_ d: Data) -> Data {
+        var none: [ZeroRun] = []
+        let r = table.replace(d) ?? d
+        return table.replaceDecoded(r, zeros: &none) ?? r
     }
 
-    /// RT-08 (CLI): what can go out while the program is quiet (call it on a short timer, 250 ms): the held tail up to the
-    /// first position that could still start a value in any form, wrapped or escaped. Bytes that might be the start of
-    /// one stay held until more arrive or the stream ends, so latency is bounded without releasing half an encoding.
+    /// Feed a chunk; returns what is safe to emit now.
+    public func feed(_ chunk: Data) -> Data {
+        var out = Data()
+        feed(chunk) { out.append($0) }
+        return out
+    }
+
+    /// The same, handed over in pieces: the NULs of a long run come in blocks of 64 KiB, however many there are, so a
+    /// small compressed answer that holds gigabytes of them does not have to fit in memory.
+    public func feed(_ chunk: Data, emit: (Data) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        if !chunk.isEmpty { quiet = 0 }
+        let (out, runs) = feedLocked(chunk)
+        Scrubber.write(out, runs, emit)
+    }
+
+    private static let zeroBlock = Data(count: 1 << 16)
+    private static func write(_ d: Data, _ runs: [ZeroRun], _ emit: (Data) -> Void) {
+        var at = 0
+        for r in runs {
+            if r.at > at { emit(d[(d.startIndex + at)..<(d.startIndex + r.at)]); at = r.at }
+            var left = r.more
+            while left > 0 { let n = min(left, zeroBlock.count); emit(zeroBlock.prefix(n)); left -= n }
+        }
+        if at < d.count { emit(at == 0 ? d : d[(d.startIndex + at)...]) }
+    }
+
+    /// The chunk at the end of `pending`, a run of more than `ZeroRun.keep` NULs shortened to that and counted.
+    private func absorb(_ chunk: Data) {
+        chunk.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.baseAddress else { return }
+            var i = 0
+            var have = 0
+            while have < ZeroRun.keep, have < pending.count, pending[pending.endIndex - 1 - have] == 0 { have += 1 }
+            while i < raw.count {
+                guard let z = memchr(base + i, 0, raw.count - i) else { pending.append(contentsOf: raw[i...]); return }
+                let k = base.distance(to: UnsafeRawPointer(z))
+                if k > i { pending.append(contentsOf: raw[i..<k]); have = 0 }
+                var j = k
+                while j < raw.count, raw[j] == 0 { j += 1 }
+                let room = min(j - k, ZeroRun.keep - have)
+                pending.append(Data(count: room)); have += room
+                if j - k > room {
+                    let more = j - k - room
+                    if let l = zeros.last, l.at > pending.count - ZeroRun.keep { zeros[zeros.count - 1].more += more }
+                    else { zeros.append(ZeroRun(at: pending.count - ZeroRun.keep / 2, more: more)) }
+                }
+                i = j
+            }
+        }
+    }
+
+    /// The first `cut` bytes of `pending`, taken out of it with the NULs that belong there.
+    private func take(_ cut: Int) -> (Data, [ZeroRun]) {
+        let out = Data(pending.prefix(cut))
+        pending = Data(pending.suffix(from: pending.startIndex + cut))
+        let runs = Array(zeros.prefix { $0.at <= cut })
+        zeros = zeros.dropFirst(runs.count).map { ZeroRun(at: $0.at - cut, more: $0.more) }
+        if !standIn { behind = Data((behind + out).suffix(table.wrapHold)) }
+        return (out, runs)
+    }
+
+    private func stop() -> (Data, [ZeroRun]) {
+        stopped = true; pending = Data(); zeros = []; behind = Data()
+        return (Data(), [])
+    }
+
+    /// RT-08 (CLI): what can go out while the program is quiet (call it on a short timer, 250 ms): everything up to what
+    /// could be a value on its way (`ScrubNeedles.ready`). A prompt goes; an unfinished last word waits for what follows.
+    /// What went out is remembered (`behind`), so a value finished after that still stops the stream.
     public func flushIdle() -> Data {
         lock.lock(); defer { lock.unlock() }
         guard !stopped, !shapes else { return Data() }
+        quiet += 1
         var first = Data()
-        if pending.count > checked { nextAt = 0; first = feedLocked(Data()) }
+        if pending.count > checked { nextAt = 0; let (out, runs) = feedLocked(Data()); Scrubber.write(out, runs) { first.append($0) } }
         guard !stopped, !pending.isEmpty else { return first }
-        let p = [UInt8](pending)
-        let window = max(table.wrapHold, hold + 1)
-        var r = p.count
-        for i in max(0, p.count - window)..<p.count {
-            // Never split an escape (`%XX`, `\uXXXX`, an entity): one split there reads as other characters on both sides.
-            if (p[i] == 0x25 || p[i] == 0x5C || p[i] == 0x26), i >= p.count - 16 { r = i; break }
-            // A line break never starts a value; the text after it is judged at its own position.
-            if p[i] == 0x0A || p[i] == 0x0D { continue }
-            if table.couldStartMatch(Array(p[i...])) { r = i; break }
-        }
+        let lineEnd = lineSafe ? pending.lastIndex(of: 0x0A).map { $0 - pending.startIndex + 1 } ?? 0 : 0
+        let r = table.ready([UInt8](pending), lineEnd: lineEnd, idle: true, settled: quiet >= Scrubber.quietTicks, behind: behind)
         guard r > 0 else { return first }
-        let out = Data(p[0..<r])
-        pending = Data(p[r...])
+        let (out, runs) = take(r)
         (heldRun, checked, nextAt) = (0, pending.count, 0)
-        if ScrubNeedles.mayEscape(out) {
-            let o = [UInt8](out)
-            sent = Array((sent + (ScrubNeedles.decodedView(o, maps: false)?.bytes ?? o)).suffix(64))
-        } else { sent = Array((sent + out.suffix(64)).suffix(64)) }
-        return first + out
+        Scrubber.write(out, runs) { first.append($0) }
+        return first
     }
 
     /// SPEC 7.5: a long text that has to be held is looked at again only when it has grown by an eighth. So the work stays
     /// in proportion to its length, however small the pieces are in which it comes.
-    private func feedLocked(_ chunk: Data) -> Data {
-        if !stopped, pending.count + chunk.count < nextAt { pending.append(chunk); return Data() }
+    private func feedLocked(_ chunk: Data) -> (Data, [ZeroRun]) {
+        if !stopped, pending.count + chunk.count < nextAt { absorb(chunk); return (Data(), []) }
         let out = pass(chunk)
         checked = pending.count
         nextAt = checked > 2 * max(hold, table.wrapHold, 512) ? checked + checked / 8 : 0
         return out
     }
 
-    private func pass(_ chunk: Data) -> Data {
+    private func pass(_ chunk: Data) -> (Data, [ZeroRun]) {
+        if stopped { return (Data(), []) }
         // NULs ahead of the first character a reader sees go out as they are (SPEC 7.5): a sparse file or a disk image
         // is mostly NUL, and nothing in it can start a value.
-        if !stopped, pending.isEmpty, ScrubNeedles.allNUL(chunk) { return chunk }
-        let from = max(0, checked - hold)
-        pending.append(chunk)
+        if pending.isEmpty, ScrubNeedles.allNUL(chunk) { return (chunk, []) }
+        let old = pending.count, from = max(0, checked - hold)
+        absorb(chunk)
         // SPEC 7.5: a numeric entity padded with 32 or more zeros cuts the stream where it stands. Nothing writes HTML that way but an
         // upstream spreading a value past every hold; none of what is held goes out.
-        if !stopped, ScrubNeedles.collapseZeros(pending) != nil { stopped = true; pending = Data(); return Data() }
-        var view = stopped ? nil : standInView(pending)
-        if !stopped, privateKey(pending, view: view) { stopped = true; markedShape = true; pending = Data(); return Data() }
-        if let r = table.replace(pending, from: min(from, pending.count)) { pending = r; markedValue = true; heldRun = 0; view = standInView(pending) }
-        if let r = table.replaceDecoded(pending) {
-            if withholdDecoded { stopped = true; markedValue = true; pending = Data(); return Data() }
-            pending = r; markedValue = true; heldRun = 0; view = standInView(pending)
+        if ScrubNeedles.collapseZeros(pending) != nil { return stop() }
+        var view = standInView(pending)
+        if privateKey(pending, view: view) { markedShape = true; return stop() }
+        if let r = table.replace(pending, from: min(from, pending.count), zeros: &zeros) { pending = r; markedValue = true; heldRun = 0; view = standInView(pending) }
+        if let r = table.replaceDecoded(pending, zeros: &zeros) {
+            markedValue = true
+            if withholdDecoded { return stop() }
+            pending = r; heldRun = 0; view = standInView(pending)
         }
-        if !stopped {
-            let dv = view ?? (ScrubNeedles.mayEscape(pending) ? ScrubNeedles.decodedView([UInt8](pending), maps: false)?.bytes : nil)
-            if table.holdsComposedEncoded(pending, decodedView: dv) {
-                stopped = true; markedValue = true; pending = Data(); return Data()
-            }
-        }
-        if !stopped, escapedShape(pending, view: view) { stopped = true; markedShape = true; pending = Data(); return Data() }
+        let dv = view ?? (ScrubNeedles.mayEscape(pending) ? ScrubNeedles.decodedView([UInt8](pending), maps: false)?.bytes : nil)
+        if table.holdsComposedEncoded(pending, decodedView: dv) || (old < table.wrapHold && finishedAcross()) { markedValue = true; return stop() }
         let lineEnd = (!standIn && lineSafe) ? pending.lastIndex(of: 0x0A).map { $0 - pending.startIndex + 1 } ?? 0 : 0
-        var cut = max(pending.count - hold, lineEnd)
-        cut = max(table.decodedCut(pending, at: cut), lineEnd)
+        var (cut, padded) = table.decodedCut(pending, at: max(pending.count - hold, lineEnd), lineEnd: lineEnd)
+        if padded { return stop() }
         // RT-08 (CLI): a run scrubber keeps `wrapHold` bytes back, whole lines included, so a value encoded and wrapped
-        // across lines is still whole in `pending` when the composed check runs. `flushIdle` releases what cannot start one.
+        // across lines is still whole in `pending` when the composed check runs. `flushIdle` releases the rest.
         if !standIn, table.wrapHold > 0 {
             cut = min(cut, max(0, pending.count - table.wrapHold))
-            // Finished lines still go out at once when nothing in them could start a value in any form: only the lines
-            // from the first such position on are held for the wrapped check.
-            if lineEnd > cut, !stopped {
-                let p = [UInt8](pending)
-                var first = lineEnd
-                for i in cut..<lineEnd where p[i] != 0x0A && p[i] != 0x0D {
-                    if p[i] == 0x25 || p[i] == 0x5C || p[i] == 0x26 || table.couldStartMatch(Array(p[i...])) { first = i; break }
-                }
-                if let nl = p[cut..<first].lastIndex(of: 0x0A) { cut = nl + 1 }
-            }
+            // Finished lines still go out at once when the text does not end in what could be such a value.
+            if lineEnd > cut { cut = max(cut, table.ready([UInt8](pending), lineEnd: lineEnd, idle: false, settled: false, behind: behind)) }
         }
-        if stopped { pending = Data(); return Data() }
         // Never cut inside an escape: one split there reads as other characters on both sides. Padding is collapsed,
         // so an entity, %XX, %25XX or \\uXXXX is at most 16 bytes.
         if cut > 0, cut < pending.count, pending.startIndex == 0 {
@@ -748,7 +881,12 @@ public final class Scrubber: @unchecked Sendable {
                 break
             }
         }
-        if pending.count - cut >= 1 << 20, table.runsOfAValue(pending, after: sent) { stopped = true; pending = Data(); return Data() }
+        // C32: judged on what is about to go out. The tail behind the cut may be the start of a value, and its characters
+        // must not decide whether text before it reads as a whole token.
+        if standIn, cut > 0 {
+            let ahead = cut == pending.count ? pending : Data(pending.prefix(cut))
+            if escapedShape(ahead, view: standInView(ahead)) { markedShape = true; return stop() }
+        }
         // A shape is only matched whole: hold back an unfinished key block or the token the cut would split, up to
         // 1 MB. Measured at the cut, not the buffer's end (M1): even when a single chunk exceeds 1 MiB, inspect its
         // trailing 1 MiB window so a token straddling the chunk boundary is never emitted in halves (HIGH-09).
@@ -761,50 +899,57 @@ public final class Scrubber: @unchecked Sendable {
             heldRun = (r.run && start == 0 && cut < (1 << 20)) ? nextCut : 0
             cut = nextCut
         }
-        guard cut > 0 else { return Data() }
+        guard cut > 0 else { return (Data(), []) }
         heldRun = 0
-        let out = Data(pending.prefix(cut))
-        pending = Data(pending.suffix(from: pending.startIndex + cut))
-        // What a reader saw of the last bytes out, so a run of a value across the cut is still seen (SPEC 7.5).
-        if ScrubNeedles.mayEscape(out) {
-            let o = [UInt8](out)
-            sent = Array((sent + (ScrubNeedles.decodedView(o, maps: false)?.bytes ?? o)).suffix(64))
-        } else { sent = Array((sent + out.suffix(64)).suffix(64)) }
-        return redacted(out)
+        return redacted(take(cut))
     }
 
-    private func redacted(_ d: Data) -> Data {
-        guard shapes else { return d }
-        let r = Shapes.redact(d, standIn: standIn)
-        if r != d { markedShape = true }
-        return r
+    /// Whether what is held finishes a value whose start went out already (RT-08, CLI).
+    private func finishedAcross() -> Bool {
+        !behind.isEmpty && !pending.isEmpty && table.holdsAnyForm(behind + pending.prefix(table.wrapHold))
+    }
+
+    private func redacted(_ t: (Data, [ZeroRun])) -> (Data, [ZeroRun]) {
+        guard shapes else { return t }
+        var runs = t.1
+        let r = Shapes.redact(t.0, standIn: standIn, zeros: &runs)
+        if r != t.0 { markedShape = true }
+        return (r, runs)
     }
 
     /// The held-back tail, at end of stream.
     public func finish() -> Data {
+        var out = Data()
+        finish { out.append($0) }
+        return out
+    }
+
+    /// The same, handed over in pieces, as `feed(_:emit:)` does.
+    public func finish(emit: (Data) -> Void) {
         lock.lock(); defer { lock.unlock() }
-        if stopped { return Data() }
-        if privateKey(pending, view: standInView(pending)) { stopped = true; markedShape = true; pending = Data(); return Data() }
-        replaceAll()
-        if let r = table.replaceDecoded(pending) {
-            if withholdDecoded { stopped = true; markedValue = true; pending = Data(); return Data() }
-            pending = r; markedValue = true
+        let (out, runs) = finishLocked()
+        Scrubber.write(out, runs, emit)
+    }
+
+    private func finishLocked() -> (Data, [ZeroRun]) {
+        if stopped { return (Data(), []) }
+        if privateKey(pending, view: standInView(pending)) { markedShape = true; return stop() }
+        if let r = table.replace(pending, zeros: &zeros) { pending = r; markedValue = true }
+        if let r = table.replaceDecoded(pending, zeros: &zeros) {
+            markedValue = true
+            if withholdDecoded { return stop() }
+            pending = r
         }
         let finView = standInView(pending) ?? (ScrubNeedles.mayEscape(pending) ? ScrubNeedles.decodedView([UInt8](pending), maps: false)?.bytes : nil)
-        if table.holdsComposedEncoded(pending, decodedView: finView) {
-            stopped = true; markedValue = true; pending = Data(); return Data()
-        }
-        if escapedShape(pending, view: standInView(pending)) { stopped = true; markedShape = true; pending = Data(); return Data() }
-        defer { pending = Data() }
+        if table.holdsComposedEncoded(pending, decodedView: finView) || finishedAcross() { markedValue = true; return stop() }
+        if escapedShape(pending, view: standInView(pending)) { markedShape = true; return stop() }
         // A private key cut off before its END line: what comes before it is marked as usual, the rest is the key's.
         if shapes, let begin = Shapes.openKeyBlockStart(pending) {
             markedShape = true
-            return redacted(pending.prefix(begin)) + Shapes.compiled[0].0
+            let (out, runs) = redacted(take(begin))
+            pending = Data(); zeros = []
+            return (out + Shapes.compiled[0].0, runs)
         }
-        return redacted(pending)
-    }
-
-    private func replaceAll() {
-        if let r = table.replace(pending) { pending = r; markedValue = true }
+        return redacted(take(pending.count))
     }
 }

@@ -524,12 +524,13 @@ enum Spawn {
                     if chunk.isEmpty { break }
                     order.lock()
                     first?(); first = nil
-                    emit(s.feed(chunk), end: false)
+                    s.feed(chunk) { emit($0, end: false) }
                     order.unlock()
                 }
                 idle.cancel()
                 order.lock()
-                emit(s.finish(), end: true)
+                s.finish { emit($0, end: false) }
+                emit(Data(), end: true)
                 order.unlock()
                 // Stand-in 7.8 step 9: a stream the scrub stopped says so, once, on standard error.
                 if s.isCut { FileHandle.standardError.write(Data("[output withheld: a secret was still readable in it after scrubbing]\n".utf8)) }

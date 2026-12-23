@@ -787,9 +787,12 @@ final class Forward: PinnedSink, @unchecked Sendable {
             // A header NAME holding a value is never legitimate, and URLSession changes its case: dropped whole.
             if headerScrub.holdsSecretIgnoringCase(key) { droppedValueHeader = true; continue }
             if Forward.givesCredential(key) { credentialHeader = true; continue }
-            let value = Data("\(v)".utf8), marked = Shapes.redact(value, standIn: true)
-            if marked != value { credentialHeader = true }
-            head += "\(key): \(String(decoding: marked, as: UTF8.self))\r\n"
+            // Only the notice is decided here, on the text with the values in it marked. The marks themselves are made when
+            // the head goes out (`headerScrub`): values first, then token shapes. A shape marked first took the start of a
+            // value that stood right behind text the caller chose, and the rest of the value went out readable.
+            let value = headerScrub.valuesMarked(Data("\(v)".utf8))
+            if Shapes.redact(value, standIn: true) != value { credentialHeader = true }
+            head += "\(key): \(v)\r\n"
         }
         if let n = notice?(status) { head += "X-Hushporter-Notice: \(n)\r\n" }
         self.head = head
@@ -828,9 +831,9 @@ final class Forward: PinnedSink, @unchecked Sendable {
     func received(_ data: Data) {
         if headerWithheld { return }
         if codingWithheld { sendHead(withheld: true); return }   // C46: never read, never sent
-        var out = scrub.feed(data)
-        if let f = fields { out = f.feed(out) }
-        if !out.isEmpty {
+        scrub.feed(data) { piece in
+            let out = fields?.feed(piece) ?? piece
+            guard !out.isEmpty else { return }
             sendHead(withheld: false)
             if !headerWithheld { conn.send(content: out, completion: .idempotent) }
         }
@@ -841,10 +844,17 @@ final class Forward: PinnedSink, @unchecked Sendable {
             let body = "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nhushporter-gate: upstream failed\n"
             conn.send(content: Data(body.utf8), completion: .idempotent)
         }
-        var tail = scrub.finish()
-        if let f = fields { tail = f.feed(tail) + f.finish() }
-        // Still holding the head: none of the body went out, so a cut stream is a withheld body.
-        sendHead(withheld: scrub.isCut || codingWithheld)
+        // Still holding the head: none of the body went out, so a cut stream is a withheld body. The last piece waits, to
+        // go with the end of the connection; a long run of NULs before it goes in blocks.
+        var tail = Data(), headSent = false
+        scrub.finish { piece in
+            let out = fields?.feed(piece) ?? piece
+            if !headSent { sendHead(withheld: codingWithheld); headSent = true }
+            if !tail.isEmpty, !headerWithheld { conn.send(content: tail, completion: .idempotent) }
+            tail = out
+        }
+        if let f = fields { tail.append(f.finish()) }
+        if !headSent { sendHead(withheld: scrub.isCut || codingWithheld) }
         if headerWithheld { tail = Data() }
         let value = scrub.markedValue || headerScrub.markedValue || droppedValueHeader
         let credential = scrub.markedShape || headerScrub.markedShape || credentialHeader || fields?.cut == true

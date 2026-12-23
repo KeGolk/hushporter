@@ -10,7 +10,7 @@ import VaultCore
 enum ScrubCommand {
     static func run(_ args: [String]) -> Never {
         guard args.contains("--stdin") else { fail("usage: hushporter scrub --stdin [--if-unlocked] [--decoys [--where TEXT]]", code: 64) }
-        if Session.current() == nil, !args.contains("--if-unlocked") { fail("the vault is locked", code: 77) }
+        if !args.contains("--if-unlocked"), Session.current() == nil { fail("the vault is locked", code: 77) }
         let s = Scrubber(secrets: vaultSecrets(), shapes: true)
         let input = FileHandle.standardInput.readDataToEndOfFile()
         // P2: the decoy check in the same call, so the mod starts one helper per tool result, not two. A hit exits 1
@@ -20,12 +20,22 @@ enum ScrubCommand {
             let w = args.firstIndex(of: "--where").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
             if !list.isEmpty, let name = HoneyCommand.caught(String(decoding: input, as: UTF8.self), in: list, where: w) { print(name); exit(1) }
         }
-        FileHandle.standardOutput.write(s.feed(input) + s.finish())
+        s.feed(input) { FileHandle.standardOutput.write($0) }
+        s.finish { FileHandle.standardOutput.write($0) }
         exit(0)
     }
 
     /// The values to scrub: none while the vault is locked; never the Mac or Bitwarden password.
     static func vaultSecrets() -> [(name: String, value: String)] {
+        #if DEBUG
+        // scripts and checks: a made-up store, NAME=value on each line, instead of the vault. Not in a release build.
+        if let f = ProcessInfo.processInfo.environment["HUSHPORTER_TEST_SCRUB_STORE"] {
+            return ((try? String(contentsOfFile: f, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { l in
+                let p = l.split(separator: "=", maxSplits: 1).map(String.init)
+                return p.count == 2 ? (name: p[0], value: p[1]) : nil
+            }
+        }
+        #endif
         guard Session.current() != nil else { return [] }
         let skip: Set<String> = [MacPassword.account, Sources.bitwardenMaster]
         return Keychain.accounts().filter { !skip.contains($0) }.compactMap { n in Store.value(n).map { (name: n, value: $0) } }

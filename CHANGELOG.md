@@ -20,6 +20,15 @@ Security:
   tokens, Google's `AQ.` keys, Supabase's `sb_secret_` keys, Stripe's organisation keys, Docker's `oat` tokens and
   GitLab's newer service tokens. They are masked in the gate's answers and in the output of commands, and the key
   recognition knows them.
+- macOS: what the masking did could tell part of a value. An answer or a text with more than 1 MiB of zero bytes behind
+  it was cut when 8 characters in a row of a value stood in it, and only then, so someone who could choose the text and
+  read the result could find a value piece by piece. Long runs of zero bytes are now held as a count and go out whole.
+  More than 1 MiB of written-out zeros (`%00`, `&#0;`) is always cut, whatever the text is.
+- macOS: `hushporter run` held a line back when it could be the start of a value, so the moment a line appeared told the
+  same thing. What waits is now decided by the kind of characters and the clock, never by a match. An unfinished last
+  word, or a line that ends in a word of 16 characters or more, can appear only with the output after it.
+- macOS: in a response header, text shaped like the start of a token right before a value took the value's first
+  characters into its mark and left the rest readable. Values are now masked before token shapes there too, as in bodies.
 - A private key at the very end of a text is now masked while the vault is locked, too. One cut off before its END line
   is marked as well.
 - A value the agent typed itself into a request's method, host or path stood in the gate's log, in the text of a

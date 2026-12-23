@@ -109,7 +109,10 @@ public enum Shapes {
     /// pass through unchanged.
     /// `standIn`: the gate's form (Stand-in 7.5): every shape is `[credential]`, and a private key block is left to the
     /// scrubber, which withholds the body.
-    public static func redact(_ d: Data, standIn: Bool = false) -> Data {
+    public static func redact(_ d: Data, standIn: Bool = false) -> Data { var none: [ZeroRun] = []; return redact(d, standIn: standIn, zeros: &none) }
+
+    /// `zeros`: the NULs counted and left out of `d`, moved with the text around them.
+    static func redact(_ d: Data, standIn: Bool, zeros: inout [ZeroRun]) -> Data {
         var wanted = Shapes.wanted(d)
         if standIn { wanted[0] = false }
         guard wanted.contains(true), var s = String(data: d, encoding: .isoLatin1) else { return d }
@@ -121,6 +124,7 @@ public enum Shapes {
             let m = String(decoding: standIn ? credential : mark, as: UTF8.self)
             let out = NSMutableString(string: ns)
             for f in found.reversed() { out.replaceCharacters(in: f.range, with: m) }
+            ZeroRun.move(&zeros, found.map { ($0.range.location, $0.range.location + $0.range.length, m.utf8.count) })
             s = out as String
             hit = true
         }

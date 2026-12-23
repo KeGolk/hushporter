@@ -43,6 +43,12 @@ final class NoticeUpstream: @unchecked Sendable {
                     // Stand-in 9 notices: the Authorization the gate sent, echoed in the body.
                     let auth = String(decoding: d ?? Data(), as: UTF8.self).components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("authorization:") } ?? ""
                     send(head + "you sent " + auth, true)
+                } else if path.contains("/echo-header/") {
+                    // The text after the last slash in a header of its own, with VALUE read as what the gate sent.
+                    let auth = String(decoding: d ?? Data(), as: UTF8.self).components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("authorization:") } ?? ""
+                    let value = auth.components(separatedBy: "Bearer ").last ?? ""
+                    let text = (path.components(separatedBy: "/").last ?? "").replacingOccurrences(of: "VALUE", with: value)
+                    send("HTTP/1.1 200 X\r\nContent-Type: text/plain\r\nX-Echo: \(text)\r\nConnection: close\r\n\r\nok", true)
                 } else if path.hasSuffix("/late-padded") {
                     send(head + NoticeUpstream.clean, false)
                     q.asyncAfter(deadline: .now() + 0.3) { send(NoticeUpstream.padded + String(repeating: "b", count: 4096), true) }
@@ -110,6 +116,29 @@ final class NoticeUpstream: @unchecked Sendable {
             #expect(r.body == "plain body")
         }
         _ = (s, up)
+    }
+
+    /// A header holds text the caller chose and the value right after it: the text must not take the value's first
+    /// characters into a token's shape and leave the rest readable, and the notice must not tell what they are.
+    @Test func aValueRightAfterTextShapedLikeATokenIsMaskedInAHeader() async throws {
+        let up = try NoticeUpstream()
+        func letters(_ n: Int) -> String { String((0..<n).map { _ in "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz".randomElement()! }) }
+        for value in [letters(40), "+/" + letters(38)] {
+            let gate = try Gate(grants: [Grant(name: "GITHUB_TOKEN", value: value, hosts: ["api.example.test"])])
+            let s = try Server(gate: gate, host: "127.0.0.1", port: 0, relay: nil, audit: Audit(url: nil))
+            s.reportRejections = false
+            s.testUpstream = "http://127.0.0.1:\(up.port)/{host}"
+            let port = try await s.start()
+            for (kind, lead) in [("AIza and 34", "AIza" + letters(34)), ("AIza and 30", "AIza" + letters(30)), ("ghp_ and 30", "ghp_" + letters(30)), ("npm_ and 20", "npm_" + letters(20))] {
+                let r = try get(port, gate, "/echo-header/\(lead)VALUE")
+                #expect(r.headers["x-echo"] == lead + "[secret GITHUB_TOKEN]", "\(kind): the header is not the text and the mark")
+                #expect(r.headers["sti-notice"] == nil, "\(kind): \(r.headers["sti-notice"] ?? "")")
+            }
+            // A token of its own is still marked, and said so.
+            let r = try get(port, gate, "/echo-header/ghp_\(letters(36))")
+            #expect(r.headers["x-echo"] == "[credential]" && r.headers["sti-notice"] == "credential-withheld")
+        }
+        _ = up
     }
 
     @Test func aCleanResponseOrOneWithoutAKeyHasNoNotice() async throws {

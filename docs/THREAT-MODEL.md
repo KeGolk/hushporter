@@ -122,8 +122,17 @@ Residuals after 1.0.1 (2026-12-15):
 - MCP: `hushporter-mcp` checks that the gate port is served by the installed gate before it fetches the manifest,
   but a process of the same user could take the port between the check and the fetch. The manifest's free-text
   notes reach the model as text.
-- `hushporter run` scrub: a partial line that could start an encoded value is held until it is whole or 250 ms
-  pass with no output. That costs latency, not coverage.
+- `hushporter run` scrub: the end of what a program printed waits when it could be a value, or an encoding of one, on its way:
+  an unfinished last word, and a line that is or ends in one long word, until more comes or the program ends. Only the
+  kind of characters decides, never a match with a value, since the moment text appears can be seen. So half a value
+  before a pause stays hidden. What the timing still tells is which of three kinds the run's values are: letters, digits
+  and `+/=_-.` only, no white space, or anything.
+- Two cases can still show part of a value when the program pauses in the middle of it for 2 seconds or more: a value with
+  line breaks of its own shows the lines finished so far, and an encoding wrapped at under 16 characters a line shows
+  fewer than 16 of its characters. The output stops when the encoding is whole.
+- A mark says that a guess was right. Anyone who can have text masked (`hushporter scrub --stdin` while the vault is
+  unlocked, a tool result, a gate answer) can test whole guesses, 100000 in under a second. A random key can't be guessed
+  that way; a short password made of words, kept in the vault, can.
 - Linux and Windows verify HPLIC2 licences and the revocation list, but keep no watermark yet: an older token, or a
   clock turned back, is not refused there.
 
