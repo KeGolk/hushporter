@@ -133,6 +133,14 @@ Residuals after 1.0.1 (2026-12-15):
 - A mark says that a guess was right. Anyone who can have text masked (`hushporter scrub --stdin` while the vault is
   unlocked, a tool result, a gate answer) can test whole guesses, 100000 in under a second. A random key can't be guessed
   that way; a short password made of words, kept in the vault, can.
+- On macOS, the time that masking takes can tell that the first eight characters of a guess are right, for a key that looks random:
+  10 to 15 ms more for 1 MiB full of such guesses in escapes, and nothing about the characters after them. Eight characters of
+  a random key are too many to try. A password made of words could be found in two parts that way, so a value under 20
+  characters, or one that looks like words, is looked at 32 characters at once: what was left in a test was 0.2 to 0.6 ms on 20 to
+  50, close to the noise. A longer password that changes between capitals, small letters, digits and signs all the
+  time counts as random.
+- Two encodings are not read: quoted-printable (`=2D`) and octal (`\055`). A value that a program or an API writes that way
+  goes out.
 - Linux and Windows verify HPLIC2 licences and the revocation list, but keep no watermark yet: an older token, or a
   clock turned back, is not refused there.
 

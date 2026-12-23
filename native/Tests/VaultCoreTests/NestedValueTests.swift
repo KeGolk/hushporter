@@ -168,3 +168,52 @@ private func run(_ s: Scrubber, _ d: Data, _ chunk: Int, idle: Bool = false) -> 
         }
     }
 }
+
+/// Passwords made of words get a longer first look (`WrittenFinder`), and all keys can be short.
+@Suite struct WordPasswordTests {
+    private static let words = ["sunflower", "marmalade", "waterfall", "blackbird", "raincloud", "hazelnut", "driftwood", "lighthouse"]
+    private static func password(_ n: Int, odd: Int? = nil) -> String {
+        var v = Array((0..<12).map { _ in words.randomElement()! }.joined(separator: "-").prefix(n))
+        if let odd { v[odd] = "é" }
+        // `\u005a` holds a `u` with a backslash before it, which some readers take as a plain `u`: that would finish the value.
+        if v.last == "u" { v[n - 1] = "k" }
+        return String(v)
+    }
+    private static func partly(_ v: String, _ n: Int) -> String { String(v.enumerated().map { $0.offset < n ? $0.element : "Z" }) }
+    static let ways: [(String, @Sendable (String) -> String)] = [("plain", { $0 }), ("%xx", { Data($0.utf8).map { String(format: "%%%02x", $0) }.joined() }),
+        ("half", { $0.unicodeScalars.enumerated().map { $0.offset % 2 == 1 ? String(format: "\\u%04x", $0.element.value) : String($0.element) }.joined() }),
+        ("hex", { esc(Data($0.utf8).map { String(format: "%02x", $0) }.joined(), "%%%02x") }), ("base64", { esc(Data($0.utf8).base64EncodedString(), "%%%02x") })]
+
+    @Test func aPasswordOfWordsIsFoundWholeAndOnlyWhole() {
+        for (n, odd) in [(9, nil), (12, nil), (31, nil), (32, nil), (33, nil), (33, 31), (34, 32), (45, nil), (70, 30)] as [(Int, Int?)] {
+            let v = Self.password(n, odd: odd), needles = ScrubNeedles(secrets: [("K", v)])
+            #expect(ScrubNeedles.guessable(Array(v.utf8)))
+            for (name, way) in Self.ways { for open in ["", "%4", "\\u00"] { for chunk in [7, 100_000] {
+                let d = Data("some text \(open)\(way(v)) and more\n".utf8)
+                #expect(left(of: v, in: run(Scrubber(needles: needles, shapes: true, standIn: true), d, chunk)) < 9, "\(name) after \(open), \(n) characters, pieces of \(chunk)")
+                for k in [1, 8, n - 1] where k < n && name != "base64" {
+                    let g = Data("some text \(open)\(way(Self.partly(v, k))) and more\n".utf8)
+                    #expect(run(Scrubber(needles: needles, shapes: true, standIn: true), g, chunk) == g, "\(name) after \(open), \(k) of \(n) right")
+                }
+            } } }
+        }
+    }
+
+    @Test func aRandomKeyIsNotTakenForWords() {
+        let some = (0..<200).filter { _ in ScrubNeedles.guessable(Array(text(40).utf8)) }.count
+        #expect(some < 10)
+    }
+
+    /// SPEC 7.5, what a stream holds back: with short keys only, a token in long entities is still seen whole before any of it goes.
+    @Test func shortKeysStillHoldATokenWhole() {
+        let hex = Array("0123456789abcdef"), tokens = ["sntryu_" + String((0..<64).map { _ in hex.randomElement()! }), "pypi-AgEIcHlwaS5vcmc" + text(54), "xai-" + text(60), "ghp_" + text(36)]
+        for t in tokens { for zeros in [0, 4, 20, 31] { for chunk in [1, 40, 1400] {
+            let z = String(repeating: "0", count: zeros)
+            for f in ["&#x\(z)%x;", "&#\(z)%d;", "\\u%04x", "%%%02x"] {
+                let d = Data(("some text " + esc(t, f) + " and more " + String(repeating: "~", count: 3000)).utf8)
+                let o = run(Scrubber(needles: ScrubNeedles(secrets: [("A", text(8)), ("B", text(8))]), shapes: true, standIn: true), d, chunk)
+                #expect(left(of: t, in: o) < 8, "\(t.prefix(4)) as \(f.prefix(3)), \(zeros) zeros, pieces of \(chunk)")
+            }
+        } } }
+    }
+}

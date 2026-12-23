@@ -31,6 +31,15 @@ Security:
   characters into its mark and left the rest readable. Values are now masked before token shapes there too, as in bodies.
 - macOS: a long token from an API that held, by chance, the start of another kind of token was masked in pieces, and part of it
   could stay readable. It is one token now, masked whole.
+- macOS: a value written in escapes (`%41`, `\u0041`, `&#x41;`) stayed readable when an unfinished escape stood right before
+  it, such as `%4`, and so did some values that hold `%`, `&` or `\` themselves. A value, its hex and its base64 are now
+  read whole from their own first character, whatever stands before them.
+- macOS: when one key's value stood inside another's, the mark of the inner one left the rest of the outer one readable.
+  When two values shared characters, the rest of the second stayed readable. All of it is masked now.
+- macOS: the time that masking takes told whether the first characters of a guess were right. For a password made of words the
+  difference is now close to the noise. For a random key it can still tell that eight characters are right at once
+  (docs/THREAT-MODEL.md).
+- macOS: a value in JSON that was written into JSON again, with only the inner one escaping `/`, is masked too.
 - A private key at the very end of a text is now masked while the vault is locked, too. One cut off before its END line
   is marked as well.
 - A value the agent typed itself into a request's method, host or path stood in the gate's log, in the text of a

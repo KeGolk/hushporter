@@ -152,29 +152,34 @@ final class BitTrack {
 
 /// Values, and their encodings, looked for in every way the text can be read. First the first 8 bytes of all of them, near
 /// an escape with `BitTrack` and elsewhere by their hash. Then, only where those stand, the whole of it, over as much text
-/// as it can take whatever is there. So the time can tell that 8 characters are right, as `FormFinder`'s can, and nothing
-/// about those after them.
+/// as it can take whatever is there. So the time can tell that 8 characters are right, and nothing about those after them.
+/// Nobody finds 8 characters of a random key by trying. Of a password made of words somebody might, so there the first look
+/// takes 32 characters, which is nearly always the whole of it (`ScrubNeedles.guessable`).
 struct WrittenFinder {
     let list: [[UInt8]]
     /// The first bytes, 8 or a few more so that no character is cut in two, and which strings start with them.
     private var heads: [(bytes: ArraySlice<UInt8>, encoded: Bool, which: [Int])] = []
     private let table: BitTable, plainHeads: FormFinder
     private let encodedFrom: Int
-    private static let head = 8, longestHead = 11
+    private static let head = 8
+    private let longestHead: Int
 
-    /// The strings of `encoded` are encodings of values: line breaks inside them are dropped too.
-    init(plain: [[UInt8]], encoded: [[UInt8]]) {
+    /// The strings of `encoded` are encodings of values: line breaks inside them are dropped too. `guessable` answers for
+    /// each string of both lists whether its value could be found by trying.
+    init(plain: [[UInt8]], encoded: [[UInt8]], guessable: [Bool]) {
         list = plain + encoded
         encodedFrom = plain.count
         var at: [[UInt8]: Int] = [:]
         for (i, n) in list.enumerated() {
-            var k = min(n.count, WrittenFinder.head)
-            while k < n.count, n[k] & 0xC0 == 0x80, k < WrittenFinder.longestHead { k += 1 }
+            // 32 characters are 64 in hex, all that fits in one word of the table.
+            var k = min(n.count, !guessable[i] ? WrittenFinder.head : i < plain.count ? 32 : 64)
+            while k < n.count, n[k] & 0xC0 == 0x80 { k += 1 }
             let key = [i < plain.count ? 0 : 1] + n.prefix(k)
             if let h = at[key] { heads[h].which.append(i) } else { at[key] = heads.count; heads.append((n.prefix(k), i >= plain.count, [i])) }
         }
         table = BitTable(heads.map { ($0.bytes, $0.encoded) }, apart: true)
-        plainHeads = FormFinder(heads.map { $0.bytes.count >= WrittenFinder.head ? Array($0.bytes.prefix(WrittenFinder.head)) : [] })
+        plainHeads = FormFinder(heads.map { Array($0.bytes) })
+        longestHead = heads.map(\.bytes.count).max() ?? 0
     }
 
     /// Every string read whole in `reader`'s text: which one, and where it ends. One that stands there with no escape in
@@ -188,7 +193,7 @@ struct WrittenFinder {
         }
         plainHeads.each(UnsafeRawBufferPointer(p)) { note($0, $1); return true }
         // The places a head can have come from: as many as its escapes can take, NULs not counted.
-        let span = WrittenFinder.longestHead * WrittenFinder.widest
+        let span = longestHead * WrittenFinder.widest
         var recent = [Int](repeating: 0, count: span), seen = 0, free = 0
         let track = BitTrack(table, reader)
         var i = 0, next = -1, busyTo = 0
@@ -199,13 +204,13 @@ struct WrittenFinder {
                     while next < n, !WrittenFinder.stops[Int(p[next])] { next += 1 }
                 }
                 if next >= n { break }
-                if next - i >= WrittenFinder.longestHead { track.clear(at: i); i = next - WrittenFinder.longestHead + 1; seen = 0 }
+                if next - i >= longestHead { track.clear(at: i); i = next - longestHead + 1; seen = 0 }
                 busyTo = next + 1
             }
             free = max(free, Int(reader.afterNUL[i]))
             if i >= free || seen == 0 { recent[seen % span] = i; seen += 1 }
             let end = track.read(i)
-            if WrittenFinder.stops[Int(p[i])] { busyTo = max(busyTo, end + WrittenFinder.longestHead) }
+            if WrittenFinder.stops[Int(p[i])] { busyTo = max(busyTo, end + longestHead) }
             if !track.hits.isEmpty {
                 for h in track.hits {
                     for w in heads[h.which].which where list[w].count == heads[h.which].bytes.count { out.append((w, h.end)) }
@@ -244,6 +249,14 @@ struct WrittenFinder {
 }
 
 extension ScrubNeedles {
+    /// Whether somebody might find `v` by trying: it is short, or its characters don't change between capitals, small letters,
+    /// digits and the rest as often as in a random key (about half of the time or more).
+    static func guessable(_ v: [UInt8]) -> Bool {
+        func kind(_ c: UInt8) -> Int { c >= 0x30 && c <= 0x39 ? 0 : c >= 0x41 && c <= 0x5A ? 1 : c >= 0x61 && c <= 0x7A ? 2 : 3 }
+        guard v.count >= 20 else { return true }
+        return 10 * zip(v, v.dropFirst()).count { kind($0) != kind($1) } < 3 * v.count
+    }
+
     /// A value, or an encoding of one (`encoded`), and where it stands.
     struct Found { var start: Int; var end: Int; var owner: Int32; var mark: [UInt8]; var encoded = false }
 

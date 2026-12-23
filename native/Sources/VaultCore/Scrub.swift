@@ -70,7 +70,8 @@ public final class ScrubNeedles: @unchecked Sendable {
         needleFinder = FormFinder(needles.map(\.0))
         plainFinder = FormFinder(plain.map(\.0))
         encodedFinder = FormFinder(encodedPlain + left.1)
-        written = WrittenFinder(plain: plain.map(\.0), encoded: encodedPlain)
+        let open = Set(secrets.filter { ScrubNeedles.guessable(Array($0.value.utf8)) }.compactMap { owners[$0.value] })
+        written = WrittenFinder(plain: plain.map(\.0), encoded: encodedPlain, guessable: (plainOwner + encodedOwner).map(open.contains))
         let values = secrets.filter { $0.value.count >= 4 }.map { Array($0.value.utf8) }
         kind = values.allSatisfy { $0.allSatisfy { Shapes.isToken($0) } } ? .key
             : values.allSatisfy { $0.allSatisfy { ScrubNeedles.wordByte[Int($0)] && $0 != 0x0A && $0 != 0x0D } } ? .word : .any
