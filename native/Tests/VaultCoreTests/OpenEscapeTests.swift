@@ -54,7 +54,11 @@ private func letters(_ n: Int, _ from: String = "abcdefghijkmnopqrstuvwxyzABCDEF
 
     @Test func aValueAfterAnOpenEscapeIsFound() {
         // The first characters are ones an escape can take: hex digits.
-        for v in ["4a6b" + letters(28), letters(6, "0123456789abcdef") + letters(26)] {
+        // Not a 3 and a digit: `3\x34` reads as `34` from its start and from inside the escape too, and the mark then begins there.
+        // The 3 is all that is left of the value.
+        var random = "39"
+        while random.wholeMatch(of: /3[0-9].*/) != nil { random = letters(6, "0123456789abcdef") + letters(26) }
+        for v in ["4a6b" + letters(28), random] {
             for e in encodings { for o in OpenEscapeTests.opens { check(v, e, open: o, "a value that starts with hex digits") } }
         }
     }
