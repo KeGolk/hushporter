@@ -3,19 +3,28 @@ import Foundation
 /// Strings looked for in every way `EscapeReader` reads the text, all at once: one bit for each byte of each string
 /// (Shift-And), moved along every reading whatever matches. So the work follows the text and the length of the strings,
 /// never how much of one a caller guessed right (SPEC 7.5, C65).
-struct BitTable {
+final class BitTable: @unchecked Sendable {
     let words: Int
-    fileprivate var mask: [UInt64], starts: [UInt64], ends: [UInt64], breaks: [UInt64], whichEnds: [Int: Int] = [:]
+    /// No string goes from one word into the next: 8 bytes or a few more each, as many to a word as fit.
+    let apart: Bool
+    fileprivate let mask: UnsafeMutablePointer<UInt64>, starts: UnsafeMutablePointer<UInt64>, ends: UnsafeMutablePointer<UInt64>, breaks: UnsafeMutablePointer<UInt64>
+    fileprivate private(set) var whichEnds: [Int: Int] = [:]
 
     /// `encoded`: which strings are encodings of values, so line breaks inside them are dropped too.
-    init(_ list: [(bytes: ArraySlice<UInt8>, encoded: Bool)]) {
-        let W = max(1, (list.reduce(0) { $0 + $1.bytes.count } + 63) / 64)
+    init(_ list: [(bytes: ArraySlice<UInt8>, encoded: Bool)], apart: Bool = false) {
+        self.apart = apart
+        var places: [Int] = [], at = 0
+        for s in list {
+            if apart, (at & 63) + s.bytes.count > 64 { at = (at | 63) + 1 }
+            places.append(at); at += s.bytes.count
+        }
+        // Whole groups of four words, which `move` takes at once.
+        let W = max(1, apart ? (at + 255) / 256 * 4 : (at + 63) / 64)
         words = W
-        mask = [UInt64](repeating: 0, count: 256 * W)
-        starts = [UInt64](repeating: 0, count: W)
-        ends = starts; breaks = starts
-        var at = 0
+        func zeros(_ n: Int) -> UnsafeMutablePointer<UInt64> { let p = UnsafeMutablePointer<UInt64>.allocate(capacity: n); p.initialize(repeating: 0, count: n); return p }
+        (mask, starts, ends, breaks) = (zeros(256 * W), zeros(W), zeros(W), zeros(W))
         for (k, s) in list.enumerated() where !s.bytes.isEmpty {
+            var at = places[k]
             starts[at >> 6] |= 1 << UInt64(at & 63)
             for c in s.bytes {
                 mask[Int(c) * W + (at >> 6)] |= 1 << UInt64(at & 63)
@@ -26,99 +35,118 @@ struct BitTable {
             whichEnds[at - 1] = k
         }
     }
+
+    deinit { mask.deallocate(); starts.deallocate(); ends.deallocate(); breaks.deallocate() }
 }
 
 /// The bits of a `BitTable` on their way through one text.
 final class BitTrack {
-    private let t: BitTable
+    private let t: BitTable, reader: EscapeReader
     private static let rows = 64
-    private var ring: [UInt64], far: [Int: [UInt64]] = [:], tmp: [UInt64], readings: [EscapeReader.Reading] = []
+    private let ring: UnsafeMutablePointer<UInt64>, tmp: UnsafeMutablePointer<UInt64>
+    private var far: [Int: [UInt64]] = [:], readings: [EscapeReader.Reading] = [], high = 0
     /// What ended so far: which string, and where.
-    var hits: [(which: Int, end: Int)] = []
+    private(set) var hits: [(which: Int, end: Int)] = []
 
-    init(_ t: BitTable) {
-        self.t = t
-        ring = [UInt64](repeating: 0, count: BitTrack.rows * t.words)
-        tmp = [UInt64](repeating: 0, count: t.words)
+    init(_ t: BitTable, _ reader: EscapeReader) {
+        (self.t, self.reader) = (t, reader)
+        ring = .allocate(capacity: BitTrack.rows * t.words); ring.initialize(repeating: 0, count: BitTrack.rows * t.words)
+        tmp = .allocate(capacity: t.words); tmp.initialize(repeating: 0, count: t.words)
     }
 
-    func clear() {
+    deinit { ring.deallocate(); tmp.deallocate() }
+
+    func dropHits() { hits.removeAll(keepingCapacity: true) }
+
+    /// Forgets what was read before `i`, the next place in turn: reading goes on somewhere else.
+    func clear(at i: Int) {
         far = [:]
-        ring = [UInt64](repeating: 0, count: ring.count)
+        for k in stride(from: i, through: min(high, i + BitTrack.rows - 1), by: 1) { row(k).update(repeating: 0, count: t.words) }
     }
+
+    private func row(_ i: Int) -> UnsafeMutablePointer<UInt64> { ring + (i % BitTrack.rows) * t.words }
 
     /// The bits at `from`, moved over the byte `c`, added to those at `to`; what ends there is reported.
-    private func move(_ from: UnsafePointer<UInt64>, _ c: Int, _ to: UnsafeMutablePointer<UInt64>, end: Int) {
-        var carry: UInt64 = 0, done: UInt64 = 0, w = 0
-        let W = t.words, row = c * W
-        t.mask.withUnsafeBufferPointer { m in t.starts.withUnsafeBufferPointer { s in t.ends.withUnsafeBufferPointer { e in
+    private func move(_ from: UnsafeMutablePointer<UInt64>, _ c: Int, _ to: UnsafeMutablePointer<UInt64>, end: Int) {
+        let W = t.words, m = t.mask + c * W, s = t.starts, e = t.ends
+        var done: UInt64 = 0, w = 0
+        if t.apart {
+            var all = SIMD4<UInt64>.zero
             while w < W {
-                let f = from[w], v = (f << 1 | carry | s[w]) & m[row + w]
+                func four(_ p: UnsafeMutablePointer<UInt64>) -> SIMD4<UInt64> { UnsafeRawPointer(p + w).loadUnaligned(as: SIMD4<UInt64>.self) }
+                let v = (four(from) &<< 1 | four(s)) & four(m)
+                all |= v & four(e)
+                UnsafeMutableRawPointer(to + w).storeBytes(of: four(to) | v, as: SIMD4<UInt64>.self)
+                w += 4
+            }
+            done = all[0] | all[1] | all[2] | all[3]
+        } else {
+            var carry: UInt64 = 0
+            while w < W {
+                let f = from[w], v = (f << 1 | carry | s[w]) & m[w]
                 carry = f >> 63
                 done |= v & e[w]
                 to[w] |= v
                 w += 1
             }
-        } } }
+        }
         guard done != 0 else { return }
         for w in 0..<W {
-            var v = to[w] & t.ends[w]
+            var v = to[w] & e[w]
             while v != 0 { hits.append((t.whichEnds[w * 64 + v.trailingZeroBitCount]!, end)); v &= v - 1 }
         }
     }
 
     /// The bits at `from` as they are, for a NUL, or only those inside an encoding, for a line break.
-    private func keep(_ from: UnsafePointer<UInt64>, _ to: UnsafeMutablePointer<UInt64>, all: Bool) {
+    private func keep(_ from: UnsafeMutablePointer<UInt64>, _ to: UnsafeMutablePointer<UInt64>, all: Bool) {
         var w = 0
         while w < t.words { to[w] |= all ? from[w] : from[w] & t.breaks[w]; w += 1 }
     }
 
     /// Everything that can be read at `i`, whose bits are complete once every place before it was read. Answers where the
     /// longest of the readings ends.
-    func read(_ i: Int, _ reader: EscapeReader) -> Int {
-        let W = t.words, R = BitTrack.rows, c = reader.p[i]
-        return ring.withUnsafeMutableBufferPointer { r in
-            let ring = r.baseAddress!, row = ring + (i % R) * W
-            var last = i + 1, w = 0
-            if !far.isEmpty, let f = far.removeValue(forKey: i) { for w in 0..<W { row[w] |= f[w] } }
-            if !EscapeReader.opens[Int(c)] {
-                let to = ring + ((i + 1) % R) * W
-                if c == 0 { keep(row, to, all: true) } else {
-                    move(row, Int(c), to, end: i + 1)
-                    if c == 0x0A || c == 0x0D { keep(row, to, all: false) }
-                }
-            } else {
-                reader.readings(i, into: &readings)
-                for r in readings {
-                    last = max(last, r.end)
-                    if r.end - i < R { take(r, i, reader, row, ring + (r.end % R) * W); continue }
-                    var other = far.removeValue(forKey: r.end) ?? [UInt64](repeating: 0, count: W)
-                    other.withUnsafeMutableBufferPointer { take(r, i, reader, row, $0.baseAddress!) }
-                    far[r.end] = other
-                }
+    func read(_ i: Int) -> Int {
+        let W = t.words, c = reader.p[i], here = row(i)
+        var last = i + 1
+        if !far.isEmpty, let f = far.removeValue(forKey: i) { for w in 0..<W { here[w] |= f[w] } }
+        if !EscapeReader.opens[Int(c)] {
+            let to = row(i + 1)
+            if c == 0 { keep(here, to, all: true) } else {
+                move(here, Int(c), to, end: i + 1)
+                if c == 0x0A || c == 0x0D { keep(here, to, all: false) }
             }
-            while w < W { row[w] = 0; w += 1 }
-            return last
+        } else {
+            reader.readings(i, into: &readings)
+            for k in 0..<readings.count {
+                let r = readings[k]
+                last = max(last, r.end)
+                if r.end - i < BitTrack.rows { take(r, i, here, row(r.end)); continue }
+                var other = far.removeValue(forKey: r.end) ?? [UInt64](repeating: 0, count: W)
+                other.withUnsafeMutableBufferPointer { take(r, i, here, $0.baseAddress!) }
+                far[r.end] = other
+            }
         }
+        high = max(high, last)
+        here.update(repeating: 0, count: W)
+        return last
     }
 
-    private func take(_ r: EscapeReader.Reading, _ i: Int, _ reader: EscapeReader, _ row: UnsafePointer<UInt64>, _ to: UnsafeMutablePointer<UInt64>) {
+    private func take(_ r: EscapeReader.Reading, _ i: Int, _ here: UnsafeMutablePointer<UInt64>, _ to: UnsafeMutablePointer<UInt64>) {
         let W = t.words
         if r.count == 1 {
-            if r.bytes == 0 { keep(row, to, all: true); return }
-            move(row, Int(r.bytes), to, end: r.end)
-            if reader.lineBreak(i, r) { keep(row, to, all: false) }
+            if r.bytes == 0 { keep(here, to, all: true); return }
+            move(here, Int(r.bytes), to, end: r.end)
+            if reader.lineBreak(i, r) { keep(here, to, all: false) }
             return
         }
         // A character of several bytes: no string ends inside one.
-        for w in 0..<W { tmp[w] = row[w] }
+        tmp.update(from: here, count: W)
         for k in 0..<(r.count - 1) {
-            let m = Int(UInt8(truncatingIfNeeded: r.bytes >> (8 * UInt32(k)))) * W
+            let m = t.mask + Int(UInt8(truncatingIfNeeded: r.bytes >> (8 * UInt32(k)))) * W
             var carry: UInt64 = 0
-            for w in 0..<W { let f = tmp[w]; tmp[w] = (f << 1 | carry | t.starts[w]) & t.mask[m + w]; carry = f >> 63 }
+            for w in 0..<W { let f = tmp[w]; tmp[w] = (f << 1 | carry | t.starts[w]) & m[w]; carry = t.apart ? 0 : f >> 63 }
         }
-        let from = tmp
-        from.withUnsafeBufferPointer { move($0.baseAddress!, Int(UInt8(truncatingIfNeeded: r.bytes >> (8 * UInt32(r.count - 1)))), to, end: r.end) }
+        move(tmp, Int(UInt8(truncatingIfNeeded: r.bytes >> (8 * UInt32(r.count - 1)))), to, end: r.end)
     }
 }
 
@@ -145,7 +173,7 @@ struct WrittenFinder {
             let key = [i < plain.count ? 0 : 1] + n.prefix(k)
             if let h = at[key] { heads[h].which.append(i) } else { at[key] = heads.count; heads.append((n.prefix(k), i >= plain.count, [i])) }
         }
-        table = BitTable(heads.map { ($0.bytes, $0.encoded) })
+        table = BitTable(heads.map { ($0.bytes, $0.encoded) }, apart: true)
         plainHeads = FormFinder(heads.map { $0.bytes.count >= WrittenFinder.head ? Array($0.bytes.prefix(WrittenFinder.head)) : [] })
     }
 
@@ -162,7 +190,7 @@ struct WrittenFinder {
         // The places a head can have come from: as many as its escapes can take, NULs not counted.
         let span = WrittenFinder.longestHead * WrittenFinder.widest
         var recent = [Int](repeating: 0, count: span), seen = 0, free = 0
-        let track = BitTrack(table)
+        let track = BitTrack(table, reader)
         var i = 0, next = -1, busyTo = 0
         while i < n {
             if i >= busyTo {
@@ -171,36 +199,36 @@ struct WrittenFinder {
                     while next < n, !WrittenFinder.stops[Int(p[next])] { next += 1 }
                 }
                 if next >= n { break }
-                if next - i >= WrittenFinder.longestHead { track.clear(); i = next - WrittenFinder.longestHead + 1; seen = 0 }
+                if next - i >= WrittenFinder.longestHead { track.clear(at: i); i = next - WrittenFinder.longestHead + 1; seen = 0 }
                 busyTo = next + 1
             }
             free = max(free, Int(reader.afterNUL[i]))
             if i >= free || seen == 0 { recent[seen % span] = i; seen += 1 }
-            let end = track.read(i, reader)
+            let end = track.read(i)
             if WrittenFinder.stops[Int(p[i])] { busyTo = max(busyTo, end + WrittenFinder.longestHead) }
             if !track.hits.isEmpty {
                 for h in track.hits {
                     for w in heads[h.which].which where list[w].count == heads[h.which].bytes.count { out.append((w, h.end)) }
                     note(h.which, seen <= span ? recent[0] : recent[seen % span])
                 }
-                track.hits.removeAll(keepingCapacity: true)
+                track.dropHits()
             }
             i += 1
         }
         for w in from.keys.sorted() {
-            let track = BitTrack(BitTable([(list[w][...], w >= encodedFrom)]))
+            let track = BitTrack(BitTable([(list[w][...], w >= encodedFrom)]), reader)
             var left = 0, i = 0, free = 0
             func go(to end: Int) {
                 while i < end, left > 0 {
                     free = max(free, Int(reader.afterNUL[i]))
                     if i >= free { left -= 1 }
-                    _ = track.read(i, reader)
+                    _ = track.read(i)
                     i += 1
                 }
             }
             for at in from[w]!.sorted() {
                 go(to: at)
-                if i < at { track.clear(); i = at }
+                if i < at { track.clear(at: i); i = at }
                 left = list[w].count * WrittenFinder.widest + span
             }
             go(to: n)

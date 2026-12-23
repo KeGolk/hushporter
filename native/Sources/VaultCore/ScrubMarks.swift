@@ -70,30 +70,34 @@ extension ScrubNeedles {
     }
 
     /// A text with every value in it marked. `edits`: where, in the text as it came. `read`: some were found only by reading
-    /// escapes or leaving out NULs.
-    struct Marked { var text: Data; var edits: [Edit]; var read = false }
+    /// escapes or leaving out NULs. `view`: the decoded view of the first `seen` bytes of `text`, nil when nothing decodes.
+    struct Marked { var text: Data; var edits: [Edit]; var read = false; var view: [UInt8]?; var seen = 0 }
 
     /// `d` with the forms in `hits` marked, and every value that only a reader of escapes sees. nil when it holds one that has
     /// no place to mark: an encoding written with escapes or over several lines, or two values that share characters.
     /// `whole`: nothing follows. If something may, an escape at the very end that is not finished is not read yet: what it
-    /// stands for is not known (`&#x4d`, `\`).
-    func mark(_ d: Data, _ hits: [Hit], whole: Bool) -> Marked? {
+    /// stands for is not known (`&#x4d`, `\`). `view`: the decoded view of `d`, when the caller has it.
+    func mark(_ d: Data, _ hits: [Hit], whole: Bool, view known: [UInt8]? = nil) -> Marked? {
         let (edits, clash) = settle(hits, in: d)
         guard !clash else { return nil }
         var m = Marked(text: ScrubNeedles.apply(edits, to: d), edits: edits)
-        guard ScrubNeedles.mayEscape(d) else { return holdsComposedEncoded(m.text, decodedView: nil) ? nil : m }
+        guard ScrubNeedles.mayEscape(d) else {
+            m.seen = m.text.count
+            return holdsComposedEncoded(m.text, decodedView: nil) ? nil : m
+        }
         var b = [UInt8](d)
         if !whole { b.removeSubrange(ScrubNeedles.openEnd(b)...) }
         // Read as it came, not as it is marked: a value that another key's value is a part of is still whole there.
-        let view = ScrubNeedles.decodedView(b, maps: false)?.bytes
+        let view = known != nil && b.count == d.count ? known : ScrubNeedles.decodedView(b, maps: false)?.bytes
         let found = readWritten(b) + (view.map(holdsPlain) ?? false ? decodedValues(b) : [])
         if !found.isEmpty {
             guard let all = ScrubNeedles.merge(edits, found, b) else { return nil }
             if all.changed { m = Marked(text: ScrubNeedles.apply(all.edits, to: d), edits: all.edits, read: true) }
         }
         let t = m.text.prefix(ScrubNeedles.marked(b.count, m.edits))
-        let v = m.edits.isEmpty ? view : ScrubNeedles.decodedView([UInt8](t), maps: false)?.bytes
-        return holdsComposedEncoded(t, decodedView: v) ? nil : m
+        m.view = m.edits.isEmpty ? view : ScrubNeedles.decodedView([UInt8](t), maps: false)?.bytes
+        m.seen = t.count
+        return holdsComposedEncoded(t, decodedView: m.view) ? nil : m
     }
 
     /// The marks for the forms in `edits` and for what reading found. nil: an encoding that no form covers, or two values that

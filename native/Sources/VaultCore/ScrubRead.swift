@@ -158,9 +158,9 @@ struct EscapeReader {
         let open = d == 0 || EscapeReader.opens[Int(d)]
         if c == 0x5C, !open, d | 0x20 != 0x78, d | 0x20 != 0x75 { out.append(Reading(bytes: UInt32(d), count: 1, end: i + 2)); return }
         if c == 0x26, !open, d != 0x23, !((d | 0x20) >= 0x61 && (d | 0x20) <= 0x7A) { return }
-        var more: [Reading] = []
         func add(_ r: Reading) {
-            if !more.contains(where: { $0.end == r.end && $0.bytes == r.bytes && $0.count == r.count }) { more.append(r) }
+            for k in 1..<max(1, out.count) where out[k].end == r.end && out[k].bytes == r.bytes && out[k].count == r.count { return }
+            out.append(r)
         }
         let z = EscapeReader.nul(p, i)
         if z != i { add(Reading(bytes: 0, count: 1, end: z)) }
@@ -169,7 +169,6 @@ struct EscapeReader {
         escapes(c, i + 1, 1) { r in
             if r.count == 1, r.bytes < 0x80, EscapeReader.opens[Int(r.bytes)] { escapes(UInt8(r.bytes), r.end, 2, add) }
         }
-        out += more
     }
 
     /// Whether `r`, which starts at `i`, is a line break of a wrapped encoding: CR, LF, or either written `\r`, `\n`.

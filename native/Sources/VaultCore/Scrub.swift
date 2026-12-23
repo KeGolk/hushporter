@@ -706,11 +706,11 @@ public final class Scrubber: @unchecked Sendable {
 
     /// `pending` with every value in it marked; nil when the stream has to stop. What stood in it at the last look is not
     /// looked through again, but for a form that was not all there yet.
-    private func look(whole: Bool) -> ScrubNeedles.Marked? {
+    private func look(whole: Bool, view: [UInt8]? = nil) -> ScrubNeedles.Marked? {
         let from = max(0, min(checked, pending.count) - hold)
         hits.removeAll { $0.start >= from }
         table.find(pending, from: from, into: &hits)
-        guard let m = table.mark(pending, hits, whole: whole) else { markedValue = true; return nil }
+        guard let m = table.mark(pending, hits, whole: whole, view: view) else { markedValue = true; return nil }
         if !m.edits.isEmpty { markedValue = true; heldRun = 0 }
         return m.read && withholdDecoded ? nil : m
     }
@@ -763,8 +763,9 @@ public final class Scrubber: @unchecked Sendable {
         // SPEC 7.5: a numeric entity padded with 32 or more zeros cuts the stream where it stands. Nothing writes HTML that way but an
         // upstream spreading a value past every hold; none of what is held goes out.
         if ScrubNeedles.collapseZeros(pending) != nil { return stop() }
-        if privateKey(pending, view: standInView(pending)) { markedShape = true; return stop() }
-        guard let m = look(whole: false) else { return stop() }
+        let view = standInView(pending)
+        if privateKey(pending, view: view) { markedShape = true; return stop() }
+        guard let m = look(whole: false, view: view) else { return stop() }
         if old < table.wrapHold, finishedAcross() { return stop() }
         let lineEnd = (!standIn && lineSafe) ? pending.lastIndex(of: 0x0A).map { $0 - pending.startIndex + 1 } ?? 0 : 0
         var (cut, padded) = table.decodedCut(pending, at: max(pending.count - hold, lineEnd), lineEnd: lineEnd)
@@ -794,7 +795,7 @@ public final class Scrubber: @unchecked Sendable {
         // must not decide whether text before it reads as a whole token.
         if standIn, cut > 0 {
             let ahead = Data(m.text.prefix(ScrubNeedles.marked(cut, m.edits)))
-            if escapedShape(ahead, view: standInView(ahead)) { markedShape = true; return stop() }
+            if escapedShape(ahead, view: ahead.count <= m.seen ? m.view : standInView(ahead)) { markedShape = true; return stop() }
         }
         // A shape is only matched whole: hold back an unfinished key block or the token the cut would split, up to
         // 1 MB. Measured at the cut, not the buffer's end (M1): even when a single chunk exceeds 1 MiB, inspect its
@@ -847,9 +848,10 @@ public final class Scrubber: @unchecked Sendable {
 
     private func finishLocked() -> (Data, [ZeroRun]) {
         if stopped { return (Data(), []) }
-        if privateKey(pending, view: standInView(pending)) { markedShape = true; return stop() }
-        guard let m = look(whole: true), !finishedAcross() else { return stop() }
-        if escapedShape(m.text, view: standInView(m.text)) { markedShape = true; return stop() }
+        let view = standInView(pending)
+        if privateKey(pending, view: view) { markedShape = true; return stop() }
+        guard let m = look(whole: true, view: view), !finishedAcross() else { return stop() }
+        if escapedShape(m.text, view: m.view) { markedShape = true; return stop() }
         // A private key cut off before its END line: what comes before it is marked as usual, the rest is the key's.
         if shapes, let begin = Shapes.openKeyBlockStart(m.text) {
             markedShape = true
