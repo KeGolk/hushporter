@@ -150,7 +150,7 @@ struct EscapeReader {
     private func name(_ i: Int, _ depth: Int, _ so: [UInt8], _ emit: (Reading) -> Void) {
         chars(i, depth) { c, at in
             if c == 0x3B {
-                if let v = ScrubNeedles.named(so) { scalar(v, at, emit) }
+                if let v = ScrubNeedles.named(so[...]) { scalar(v, at, emit) }
             } else if so.count < 8, (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A || (0x30...0x39).contains(c) { name(at, depth, so + [c], emit) }
         }
     }

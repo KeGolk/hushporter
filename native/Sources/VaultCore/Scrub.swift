@@ -28,6 +28,8 @@ public final class ScrubNeedles: @unchecked Sendable {
     let needleFinder: FormFinder, plainFinder: FormFinder, encodedFinder: FormFinder, foldedFinder: FormFinder
     /// The values and their encodings, looked for in text with escapes (`readWritten`).
     let written: WrittenFinder
+    /// What is looked for in the flat view (`flatForms`).
+    let flatFinder: FormFinder, flatHeads: [Set<[UInt8]>], flatEscapes: Bool
 
     public convenience init(secrets: [(name: String, value: String)]) { self.init(secrets: secrets, nested: true) }
 
@@ -87,6 +89,8 @@ public final class ScrubNeedles: @unchecked Sendable {
         encodedFinder = FormFinder(encodedPlain + left.1)
         let open = Set(secrets.filter { ScrubNeedles.guessable(Array($0.value.utf8)) }.compactMap { owners[$0.value] })
         written = WrittenFinder(plain: plain.map(\.0), encoded: encodedPlain, guessable: (plainOwner + encodedOwner).map(open.contains))
+        let flat = ScrubNeedles.flatForms(encoded: encodedPlain + left.1, values: plain.map(\.0))
+        (flatFinder, flatHeads, flatEscapes) = (FormFinder(flat.forms), flat.heads, flat.escapes)
         let values = secrets.filter { $0.value.count >= 4 }.map { Array($0.value.utf8) }
         kind = values.allSatisfy { $0.allSatisfy { Shapes.isToken($0) } } ? .key
             : values.allSatisfy { $0.allSatisfy { ScrubNeedles.wordByte[Int($0)] && $0 != 0x0A && $0 != 0x0D } } ? .word : .any
@@ -125,7 +129,7 @@ public final class ScrubNeedles: @unchecked Sendable {
     private func holdsAtAnyDepth(_ b: [UInt8]) -> Bool {
         var view = b
         for _ in 0..<16 {
-            if holdsFolded(view) || !readWritten(view).isEmpty || !readWritten(ScrubNeedles.lower(view)).isEmpty { return true }
+            if holdsFolded(view) || !readWritten(view).isEmpty || !readWritten(ScrubNeedles.lower(view)).isEmpty || holdsFlat(view) { return true }
             guard let next = ScrubNeedles.decodeEntities(view, maps: false)?.bytes else { return false }
             view = next
         }
@@ -167,9 +171,25 @@ public final class ScrubNeedles: @unchecked Sendable {
     /// digits and `+/=_-.` alone (nearly every key), anything but white space, or anything at all.
     enum Kind { case key, word, any }
 
-    /// Where the last stretch of bytes that `held` knows starts in `p`, looking back at most `wrapHold`.
+    /// Where the last `wrapHold` characters of `p` start, counted as `decodedCut` counts them: line ends written with many
+    /// backslashes take more room than the value between them.
+    func wrapStart(_ p: ArraySlice<UInt8>) -> Int {
+        let raw = max(p.startIndex, p.endIndex - wrapHold)
+        guard raw > p.startIndex, ScrubNeedles.mayEscape(p[raw...]) else { return raw }
+        let starts = ScrubNeedles.countedStarts(Array(p))
+        return starts.count > wrapHold ? min(raw, p.startIndex + starts[starts.count - wrapHold]) : p.startIndex
+    }
+
+    /// How many bytes of `d` its first `wrapHold` characters take, counted the same way.
+    func wrapEnd(_ d: Data) -> Int {
+        guard d.count > wrapHold, ScrubNeedles.mayEscape(d.prefix(wrapHold)) else { return min(d.count, wrapHold) }
+        let starts = ScrubNeedles.countedStarts([UInt8](d))
+        return starts.count > wrapHold ? starts[wrapHold] : d.count
+    }
+
+    /// Where the last stretch of bytes that `held` knows starts in `p`, looking back at most `wrapHold` characters.
     private func stretch(_ p: ArraySlice<UInt8>, _ held: [Bool]) -> Int {
-        let floor = max(p.startIndex, p.endIndex - wrapHold)
+        let floor = wrapStart(p)
         var i = p.endIndex
         while i > floor, held[Int(p[i - 1])] { i -= 1 }
         return i
@@ -223,6 +243,7 @@ public final class ScrubNeedles: @unchecked Sendable {
         if let dv {
             if holdsEncoded(dv) { return true }
             if let flat = ScrubNeedles.stripMIMEBreaks(dv), holdsEncoded(flat) { return true }
+            if let bare = ScrubNeedles.bare(dv), holdsEncoded(bare) { return true }
         }
         if d.contains(0x0A) || d.contains(0x0D) || d.contains(0x5C) {
             if let flat = ScrubNeedles.stripMIMEBreaks([UInt8](d)), holdsEncoded(flat) { return true }
@@ -282,7 +303,8 @@ extension ScrubNeedles {
     /// HTML entities (numeric with any number of leading zeros, decimal or hex, and the five named ones), `\\uXXXX` and
     /// `%XX` escapes decoded, with the original byte range of every decoded byte. nil when the text holds none. Any mix
     /// of escaped and literal characters decodes to the value (conformance gap 1: every second character escaped).
-    static func decodeEntities(_ b: [UInt8], maps: Bool = true) -> (bytes: [UInt8], from: [Int], to: [Int])? {
+    /// `controls`: `\\n`, `\\r`, `\\t`, `\\b` and `\\f` read as what they stand for in JSON, not as the letter.
+    static func decodeEntities(_ b: [UInt8], maps: Bool = true, controls: Bool = false, single: Bool = false) -> (bytes: [UInt8], from: [Int], to: [Int])? {
         guard ScrubNeedles.mayEscape(b) else { return nil }
         let hexValue = { (c: UInt8) -> UInt32? in
             switch c { case 0x30...0x39: UInt32(c - 0x30); case 0x41...0x46: UInt32(c - 0x37); case 0x61...0x66: UInt32(c - 0x57); default: nil }
@@ -321,7 +343,7 @@ extension ScrubNeedles {
                         let sig = digits.drop { $0 == 0x30 }
                         if sig.count <= 8 { cp = sig.isEmpty ? 0 : UInt32(String(decoding: sig, as: UTF8.self), radix: hex ? 16 : 10) }
                     }
-                } else if body.count <= 8, let n = ScrubNeedles.named(Array(body)) { cp = n }
+                } else if body.count <= 8, let n = ScrubNeedles.named(body) { cp = n }
                 if cp == 0 { i = semi + 1; any = true; continue }   // SPEC 7.5: a reader drops NULs
                 if let cp, let u = Unicode.Scalar(cp) {
                     for byte in String(Character(u)).utf8 { out.append(byte); if maps { from.append(i); to.append(semi + 1) } }
@@ -350,13 +372,15 @@ extension ScrubNeedles {
             }
             // A plain backslash escape (\\/, \\_, \\\\) reads as the character after it.
             if b[i] == 0x5C, i + 1 < b.count {
-                if b[i + 1] != 0 { out.append(b[i + 1]); if maps { from.append(i); to.append(i + 2) } }
+                let c = controls ? ScrubNeedles.control(b[i + 1]) : b[i + 1]
+                if c != 0 { out.append(c); if maps { from.append(i); to.append(i + 2) } }   // `\0` is a NUL, dropped
                 i += 2; any = true; continue
             }
             if b[i] == 0x25, i + 2 < b.count, let hi = hexValue(b[i + 1]), let lo = hexValue(b[i + 2]) {
-                // A second round: %25XX reads as %XX, then as the byte.
+                // A second round: %25XX reads as %XX, then as the byte. With `single` a round is one round: a value that ends in
+                // `%4` with a `1` after it is only there before the last one.
                 var n = UInt8(hi << 4 | lo), end = i + 3
-                if n == 0x25, i + 4 < b.count, let h2 = hexValue(b[i + 3]), let l2 = hexValue(b[i + 4]) { n = UInt8(h2 << 4 | l2); end = i + 5 }
+                if !single, n == 0x25, i + 4 < b.count, let h2 = hexValue(b[i + 3]), let l2 = hexValue(b[i + 4]) { n = UInt8(h2 << 4 | l2); end = i + 5 }
                 if n != 0 { out.append(n); if maps { from.append(i); to.append(end) } }
                 i = end; any = true; continue
             }
@@ -379,8 +403,17 @@ extension ScrubNeedles {
 
     /// The character an HTML name of at most 8 letters and digits stands for. HTML 4's names past ASCII keep their letter case
     /// (`&Eacute;` is not `&eacute;`), as `htmlentities` writes them; the others are read in any.
-    static func named(_ name: [UInt8]) -> UInt32? {
-        html4Names[name] ?? namedEntities[name.map { $0 >= 0x41 && $0 <= 0x5A ? $0 + 32 : $0 }].map { UInt32($0) }
+    static func named(_ name: ArraySlice<UInt8>) -> UInt32? {
+        // The four that nearly all text has, without a look into the tables: those cost more than all the rest of the decoding.
+        let i = name.startIndex
+        switch name.count {
+        case 2 where name[i + 1] == 0x74: if name[i] == 0x6C { return 0x3C }; if name[i] == 0x67 { return 0x3E }
+        case 3 where name[i] == 0x61 && name[i + 1] == 0x6D && name[i + 2] == 0x70: return 0x26
+        case 4 where name[i] == 0x71 && name[i + 1] == 0x75 && name[i + 2] == 0x6F && name[i + 3] == 0x74: return 0x22
+        default: break
+        }
+        let name = Array(name)
+        return html4Names[name] ?? namedEntities[name.map { $0 >= 0x41 && $0 <= 0x5A ? $0 + 32 : $0 }].map { UInt32($0) }
     }
 
     /// Stand-in's table: HTML 4's 247 names for characters past ASCII without nbsp, each with its code point.
@@ -411,11 +444,15 @@ extension ScrubNeedles {
         return Dictionary(uniqueKeysWithValues: stride(from: 0, to: t.count, by: 2).map { (Array(t[$0].utf8), UInt32(t[$0 + 1], radix: 16)!) })
     }()
 
+    private static func control(_ c: UInt8) -> UInt8 {
+        switch c { case 0x6E: 0x0A; case 0x72: 0x0D; case 0x74: 0x09; case 0x62: 0x08; case 0x66: 0x0C; case 0x30: 0; default: c }
+    }
+
     /// SPEC 7.5: the decoded view, two rounds (`&amp;#97;` and `&#38;#x61;` read as `a`), each byte mapped back to the
     /// original bytes it came from. nil when nothing decodes.
-    static func decodedView(_ b: [UInt8], maps: Bool = true) -> (bytes: [UInt8], from: [Int], to: [Int])? {
-        guard let one = decodeEntities(b, maps: maps) else { return nil }
-        guard let two = decodeEntities(one.bytes, maps: maps) else { return one }
+    static func decodedView(_ b: [UInt8], maps: Bool = true, controls: Bool = false, single: Bool = false) -> (bytes: [UInt8], from: [Int], to: [Int])? {
+        guard let one = decodeEntities(b, maps: maps, controls: controls, single: single) else { return nil }
+        guard let two = decodeEntities(one.bytes, maps: maps, controls: controls, single: single) else { return one }
         return maps ? (two.bytes, two.from.map { one.from[$0] }, two.to.map { one.to[$0 - 1] }) : (two.bytes, [], [])
     }
 
@@ -460,11 +497,7 @@ extension ScrubNeedles {
         // Only the last stretch matters: decode a window that holds the needed characters with room to spare (an
         // escape is at most 32 bytes over two rounds), and the whole text only when NULs spread them wider.
         func charStarts(from lo: Int) -> [Int] {
-            var out: [Int] = []
-            if let (_, from, _) = ScrubNeedles.decodedView(Array(b[lo..<end])) {
-                for f in from where out.last != f { out.append(lo + f) }
-            } else { out = Array(lo..<end) }
-            return out
+            ScrubNeedles.countedStarts(Array(b[lo..<end])).map { lo + $0 }
         }
         var starts = charStarts(from: max(0, end - 32 * (need + 16)))
         if starts.count <= need + 8, end > 32 * (need + 16) { starts = charStarts(from: 0) }
@@ -535,13 +568,15 @@ public final class Scrubber: @unchecked Sendable {
     }
 
     /// Stand-in 7.5: a private key header in the text or its decoded (or MIME-unwrapped) view stops the stream.
-    private func privateKey(_ d: Data, view v: [UInt8]?) -> Bool {
+    private func privateKey(_ d: Data, view v: [UInt8]?, flat: ScrubNeedles.Flat) -> Bool {
         guard standIn else { return false }
         if Shapes.holdsPrivateKeyHeader(d) { return true }
+        for case let f? in [flat.both, flat.first] where Shapes.holdsPrivateKeyHeader(Data(f)) { return true }
         if (d.contains(0x0A) || d.contains(0x0D)), Shapes.holdsPrivateKeyHeader(Data([UInt8](d).filter { $0 != 0x0A && $0 != 0x0D })) { return true }
         guard let v else { return false }
         if Shapes.holdsPrivateKeyHeader(Data(v)) { return true }
         if let flat = ScrubNeedles.stripMIMEBreaks(v), Shapes.holdsPrivateKeyHeader(Data(flat)) { return true }
+        if let bare = ScrubNeedles.bare(v), Shapes.holdsPrivateKeyHeader(Data(bare)) { return true }
         return false
     }
 
@@ -761,7 +796,10 @@ public final class Scrubber: @unchecked Sendable {
     /// The first `cut` bytes of `pending`, marked as in `m`, taken out of it with the NULs that belong there.
     private func take(_ cut: Int, _ m: ScrubNeedles.Marked) -> (Data, [ZeroRun]) {
         let out = Data(m.text.prefix(ScrubNeedles.marked(cut, m.edits)))
-        if !standIn { behind = Data((behind + out).suffix(table.wrapHold)); came = Data((came + pending.prefix(cut)).suffix(table.wrapHold)) }
+        if !standIn {
+            let b = [UInt8](behind + out), c = [UInt8](came + pending.prefix(cut))
+            behind = Data(b[table.wrapStart(b[...])...]); came = Data(c[table.wrapStart(c[...])...])
+        }
         pending = Data(pending.suffix(from: pending.startIndex + cut))
         var runs = Array(zeros.prefix { $0.at <= cut })
         zeros = zeros.dropFirst(runs.count).map { ZeroRun(at: $0.at - cut, more: $0.more) }
@@ -777,11 +815,11 @@ public final class Scrubber: @unchecked Sendable {
 
     /// `pending` with every value in it marked; nil when the stream has to stop. What stood in it at the last look is not
     /// looked through again, but for a form that was not all there yet.
-    private func look(whole: Bool, view: [UInt8]? = nil) -> ScrubNeedles.Marked? {
+    private func look(whole: Bool, view: [UInt8]? = nil, flat: ScrubNeedles.Flat? = nil) -> ScrubNeedles.Marked? {
         let from = max(0, min(checked, pending.count) - hold)
         hits.removeAll { $0.start >= from }
         table.find(pending, from: from, into: &hits)
-        guard let m = table.mark(pending, hits, whole: whole, view: view) else { markedValue = true; return nil }
+        guard let m = table.mark(pending, hits, whole: whole, view: view, flat: flat) else { markedValue = true; return nil }
         if !m.edits.isEmpty { markedValue = true; heldRun = 0 }
         // C62: a value spread over a long run of NULs is no text to mark: the stream stops there (SPEC 7.5).
         if standIn, zeros.contains(where: { z in m.edits.contains { $0.start < z.at && $0.end > z.at } }) { return nil }
@@ -837,16 +875,17 @@ public final class Scrubber: @unchecked Sendable {
         // upstream spreading a value past every hold; none of what is held goes out.
         if ScrubNeedles.collapseZeros(pending) != nil { return stop() }
         let view = standInView(pending)
-        if privateKey(pending, view: view) { markedShape = true; return stop() }
-        guard let m = look(whole: false, view: view) else { return stop() }
-        if old < table.wrapHold, finishedAcross() { return stop() }
+        let flat = ScrubNeedles.flat([UInt8](pending))
+        if privateKey(pending, view: view, flat: flat) { markedShape = true; return stop() }
+        guard let m = look(whole: false, view: view, flat: flat) else { return stop() }
+        if !came.isEmpty, old < table.wrapEnd(pending), finishedAcross() { return stop() }
         let lineEnd = (!standIn && lineSafe) ? pending.lastIndex(of: 0x0A).map { $0 - pending.startIndex + 1 } ?? 0 : 0
         var (cut, padded) = table.decodedCut(pending, at: max(pending.count - hold, lineEnd), lineEnd: lineEnd)
         if padded { return stop() }
         // RT-08 (CLI): a run scrubber keeps `wrapHold` bytes back, whole lines included, so a value encoded and wrapped
         // across lines is still whole in `pending` when the composed check runs. `flushIdle` releases the rest.
         if !standIn, table.wrapHold > 0 {
-            cut = min(cut, max(0, pending.count - table.wrapHold))
+            cut = min(cut, table.wrapStart([UInt8](pending)[...]))
             // Finished lines still go out at once when the text does not end in what could be such a value.
             if lineEnd > cut {
                 cut = max(cut, ready(m, lineEnd: lineEnd, idle: false))
@@ -888,7 +927,7 @@ public final class Scrubber: @unchecked Sendable {
     private func finishedAcross() -> Bool {
         guard !came.isEmpty, !pending.isEmpty else { return false }
         // As it came: a value that went out marked may be the start of a longer one, or hold the start of another.
-        let both = came + pending.prefix(table.wrapHold)
+        let both = came + pending.prefix(table.wrapEnd(pending))
         var hits: [ScrubNeedles.Hit] = []
         table.find(both, into: &hits)
         let m = table.mark(both, hits, whole: true)
@@ -922,8 +961,9 @@ public final class Scrubber: @unchecked Sendable {
     private func finishLocked() -> (Data, [ZeroRun]) {
         if stopped { return (Data(), []) }
         let view = standInView(pending)
-        if privateKey(pending, view: view) { markedShape = true; return stop() }
-        guard let m = look(whole: true, view: view), !finishedAcross() else { return stop() }
+        let flat = ScrubNeedles.flat([UInt8](pending))
+        if privateKey(pending, view: view, flat: flat) { markedShape = true; return stop() }
+        guard let m = look(whole: true, view: view, flat: flat), !finishedAcross() else { return stop() }
         if escapedShape(m.text, view: m.view) { markedShape = true; return stop() }
         // A private key cut off before its END line: what comes before it is marked as usual, the rest is the key's.
         if shapes, let begin = Shapes.openKeyBlockStart(m.text) {

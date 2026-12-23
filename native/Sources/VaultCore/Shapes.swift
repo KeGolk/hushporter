@@ -248,8 +248,10 @@ public enum Shapes {
         // C32 (2026-12-01): `PRIVATE KEY-----` as base64 too. Google's serviceAccounts.keys.create returns the key file
         // as `privateKeyData`, the base64 of JSON holding `private_key`, and a Kubernetes Secret holds `tls.key` as the
         // base64 of the PEM, so the header has no plain text there.
-        if privateKeyB64.contains(where: { d.range(of: $0) != nil }) { return true }
-        guard d.range(of: Data("PRIVATE KEY-----".utf8)) != nil, let s = String(data: d, encoding: .isoLatin1) else { return false }
+        var marks = 0
+        d.withUnsafeBytes { privateKeyMarks.each($0) { which, _ in marks |= which == 0 ? 1 : 2; return marks & 2 == 0 } }
+        if marks & 2 != 0 { return true }
+        guard marks != 0, let s = String(data: d, encoding: .isoLatin1) else { return false }
         return privateKeyHeader.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
     }
 
@@ -262,6 +264,9 @@ public enum Shapes {
         }
         return out
     }()
+
+    /// All of them in one pass, the plain text first.
+    private static let privateKeyMarks = FormFinder([Array("PRIVATE KEY-----".utf8)] + privateKeyB64.map { [UInt8]($0) })
 
     static func b64Aligned(_ v: [UInt8], offset k: Int, urlSafe: Bool) -> Data? {
         var e = Data([UInt8](repeating: 0, count: k) + v).base64EncodedString().replacingOccurrences(of: "=", with: "")

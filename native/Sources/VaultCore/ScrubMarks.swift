@@ -76,14 +76,14 @@ extension ScrubNeedles {
     /// `d` with the forms in `hits` marked, and every value that only a reader of escapes sees. nil when it holds one that has
     /// no place to mark: an encoding written with escapes or over several lines, or two values that share characters.
     /// `whole`: nothing follows. If something may, an escape at the very end that is not finished is not read yet: what it
-    /// stands for is not known (`&#x4d`, `\`). `view`: the decoded view of `d`, when the caller has it.
-    func mark(_ d: Data, _ hits: [Hit], whole: Bool, view known: [UInt8]? = nil) -> Marked? {
+    /// stands for is not known (`&#x4d`, `\`). `view`, `flat`: the decoded and the flat view of `d`, when the caller has them.
+    func mark(_ d: Data, _ hits: [Hit], whole: Bool, view known: [UInt8]? = nil, flat: Flat? = nil) -> Marked? {
         let (edits, clash) = settle(hits, in: d)
         guard !clash else { return nil }
         var m = Marked(text: ScrubNeedles.apply(edits, to: d), edits: edits)
         guard ScrubNeedles.mayEscape(d) else {
             m.seen = m.text.count
-            return holdsComposedEncoded(m.text, decodedView: nil) ? nil : m
+            return holdsFlat([UInt8](m.text), flat: edits.isEmpty ? flat : nil) ? nil : m
         }
         var b = [UInt8](d)
         if !whole { b.removeSubrange(ScrubNeedles.openEnd(b)...) }
@@ -97,7 +97,7 @@ extension ScrubNeedles {
         let t = m.text.prefix(ScrubNeedles.marked(b.count, m.edits))
         m.view = m.edits.isEmpty ? view : ScrubNeedles.decodedView([UInt8](t), maps: false)?.bytes
         m.seen = t.count
-        return holdsComposedEncoded(t, decodedView: m.view) ? nil : m
+        return holdsComposedEncoded(t, decodedView: m.view) || holdsFlat([UInt8](t), flat: m.edits.isEmpty && t.count == d.count ? flat : nil) ? nil : m
     }
 
     /// The marks for the forms in `edits` and for what reading found. nil: an encoding that no form covers, or two values that
@@ -164,8 +164,20 @@ extension ScrubNeedles {
 
     /// The other spellings of a value with a character past ASCII, none for any other value. `text`: its UTF-8 read as Latin-1 or
     /// as Windows-1252 (`\u{C3}\u{A9}` for `\u{E9}`), as many servers read a header. `bytes`: the value written in one of
-    /// those, where every character has a place there. Each also with its letters folded either way; none twice.
+    /// those, where every character has a place there. Each also with its letters folded either way; none twice. A value of several
+    /// lines has its other line ends too (`lineSpellings`).
     static func spellings(of v: String) -> (text: [String], bytes: [[UInt8]]) {
+        let lines = lineSpellings(of: v)
+        guard !lines.isEmpty else { return charsets(of: v) }
+        var all = charsets(of: v)
+        for l in lines {
+            let c = charsets(of: l)
+            all.text += [l] + c.text; all.bytes += c.bytes
+        }
+        return all
+    }
+
+    private static func charsets(of v: String) -> (text: [String], bytes: [[UInt8]]) {
         guard v.utf8.contains(where: { $0 >= 0x80 }) else { return ([], []) }
         var text: [String] = [], bytes: [[UInt8]] = []
         let folded = [v, v.lowercased(), v.uppercased()]

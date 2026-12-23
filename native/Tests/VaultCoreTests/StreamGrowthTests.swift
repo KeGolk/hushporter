@@ -58,8 +58,12 @@ import Testing
         for (shapes, standIn) in [(false, false), (true, false), (true, true)] {
             func body(_ n: Int) -> Data { Data(Data(String(repeating: unit, count: n / unit.utf8.count + 1).utf8).prefix(n)) }
             for (chunk, small) in [(1024, 8 * 1024), (64, 4 * 1024)] {
-                let a = Self.spent(body(small), chunk: chunk, shapes: shapes, standIn: standIn)
-                let b = Self.spent(body(4 * small), chunk: chunk, shapes: shapes, standIn: standIn)
+                var small = small
+                var a = Self.spent(body(small), chunk: chunk, shapes: shapes, standIn: standIn)
+                var b = Self.spent(body(4 * small), chunk: chunk, shapes: shapes, standIn: standIn)
+                // What is held back grows up to its full length first, 5 KB of `&amp;amp;` for this value, and until then the time grows
+                // faster than the text. So a second look at 4 times the length: work that is quadratic takes 16 times as long there too.
+                if b >= 5, b >= a * 9 { small *= 4; (a, b) = (b, Self.spent(body(4 * small), chunk: chunk, shapes: shapes, standIn: standIn)) }
                 #expect(b < 5 || b < a * 9, "\(unit.debugDescription) \(shapes) \(standIn) in chunks of \(chunk): \(small) bytes \(a) ms, \(4 * small) bytes \(b) ms")
             }
         }
