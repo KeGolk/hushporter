@@ -3,7 +3,7 @@
 Every security-relevant change, in plain words. Newest first. Versions are the helper's (`hushporter --version`);
 the mod's version in `.claude-plugin/plugin.json` moves with it.
 
-## 1.0.3 (2026-12-24)
+## 1.0.3 (2026-12-30)
 
 Security release. Vault format, stand-in handles and the Stand-in wire format are unchanged. Takes Stand-in 1.0.3.
 

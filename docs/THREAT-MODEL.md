@@ -49,7 +49,7 @@ Residuals after SPEC-1 (vault-health, 2026-10-24, 26/26 unit tests, lands after 
 - Bindings are by real path, not content hash: an in-place rewrite of `/opt/homebrew/bin/gh` keeps its binding.
   Fix path: record the code-signing identity or cdhash at bind time and refuse on change (ROADMAP, new MUST M7).
 
-Residuals after 1.0.3 (2026-12-24):
+Residuals after 1.0.3 (2026-12-30):
 - The gate can tell a web page from a program only by what the browser sends (`Host`, `Origin`, `Sec-Fetch-Site`). A
   program on this Mac that runs as the user can send what it likes and use the keys the gate serves, within their rules.
 - The cleaning of the gate's log and of refusals covers the values of keys the gate serves and known token shapes. A
