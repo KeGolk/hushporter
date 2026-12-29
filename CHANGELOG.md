@@ -51,6 +51,8 @@ Security:
   when the start of an escape stood right before it and it was in JSON inside JSON whose backslashes were escaped too. It is
   masked now.
 - Linux and Windows: a value written in escapes with a capital letter (`\X41`, `\U0041`) came through whole. It is masked now.
+- Linux and Windows: a short value that holds escapes itself (`%6e&#65;`) came through when an answer gave it back with some of them
+  undone, in JSON. It is masked now.
 - macOS: a value shown with `\0` between its characters, as some programs show UTF-16, was not found. Such an answer is cut now.
 - A value with a letter outside plain English (`é`, `š`, `€`, an emoji) was not found when a program or an API had read it in an
   older character set (`Ã©` for `é`) or written it in one (Latin-1, Windows-1252), in any form: plain, `\u00c3`, percent, base64
