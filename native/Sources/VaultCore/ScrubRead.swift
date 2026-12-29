@@ -12,7 +12,9 @@ struct EscapeReader {
     let afterNUL: [Int32]
 
     /// One way to read what starts at a place: the bytes it stands for (at most 4, the first one lowest), and where it ends.
-    struct Reading { var bytes: UInt32; var count: Int; var end: Int }
+    /// `opens`: it is the letter of an escape that is there whole, the `x` of `\x71`. No string ends with it: what comes before
+    /// `\x71` would be a guess at all but the last letter of a value that ends in `x`, and get an answer (SPEC 7.5).
+    struct Reading { var bytes: UInt32; var count: Int; var end: Int; var opens = false }
 
     static let opens: [Bool] = {
         var t = [Bool](repeating: false, count: 256)
@@ -93,8 +95,10 @@ struct EscapeReader {
         case 0x25: number(at, depth, 2, 0) { emit(Reading(bytes: $0, count: 1, end: $1)) }
         case 0x5C:
             chars(at, depth) { d, next in
-                if d | 0x20 == 0x78 { number(next, depth, 2, 0) { emit(Reading(bytes: $0, count: 1, end: $1)) } }
+                var whole = false
+                if d | 0x20 == 0x78 { number(next, depth, 2, 0) { whole = true; emit(Reading(bytes: $0, count: 1, end: $1)) } }
                 if d | 0x20 == 0x75 { number(next, depth, 4, 0) { v, end in
+                    whole = true
                     guard v >> 10 == 0x36 else { scalar(v, end, emit); return }
                     // The first half of a character: the second one is the next escape (`\ud83d\ude00`).
                     chars(end, depth) { c, at in
@@ -108,7 +112,7 @@ struct EscapeReader {
                     }
                 } }
                 // A backslash before any other character, or before a letter that makes no whole escape.
-                emit(Reading(bytes: UInt32(d), count: 1, end: next))
+                emit(Reading(bytes: UInt32(d), count: 1, end: next, opens: whole))
             }
         case 0x26:
             chars(at, depth) { d, next in
@@ -171,7 +175,7 @@ struct EscapeReader {
         if c == 0x5C, !open, d | 0x20 != 0x78, d | 0x20 != 0x75 { out.append(Reading(bytes: UInt32(d), count: 1, end: i + 2)); return }
         if c == 0x26, !open, d != 0x23, !((d | 0x20) >= 0x61 && (d | 0x20) <= 0x7A) { return }
         func add(_ r: Reading) {
-            for k in 1..<max(1, out.count) where out[k].end == r.end && out[k].bytes == r.bytes && out[k].count == r.count { return }
+            for k in 1..<max(1, out.count) where out[k].end == r.end && out[k].bytes == r.bytes && out[k].count == r.count && out[k].opens == r.opens { return }
             out.append(r)
         }
         let z = EscapeReader.nul(p, i)
@@ -210,7 +214,7 @@ struct EscapeReader {
                     var same = true
                     for j in 0..<r.count where n[k + j] != UInt8(truncatingIfNeeded: r.bytes >> (8 * UInt32(j))) { same = false }
                     guard same else { continue }
-                    if k + r.count == n.count { if r.end == end { return true } }
+                    if k + r.count == n.count { if r.end == end, !r.opens { return true } }
                     else if !at[r.count - 1].contains(r.end) { at[r.count - 1].append(r.end) }
                 }
             }

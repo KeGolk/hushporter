@@ -45,8 +45,8 @@ final class BitTrack {
     private static let rows = 64
     private let ring: UnsafeMutablePointer<UInt64>, tmp: UnsafeMutablePointer<UInt64>
     private var far: [Int: [UInt64]] = [:], readings: [EscapeReader.Reading] = [], high = 0
-    /// What ended so far: which string, and where.
-    private(set) var hits: [(which: Int, end: Int)] = []
+    /// What ended so far: which string, and where. `opens`: with the letter of an escape, which ends no whole string.
+    private(set) var hits: [(which: Int, end: Int, opens: Bool)] = []
 
     init(_ t: BitTable, _ reader: EscapeReader) {
         (self.t, self.reader) = (t, reader)
@@ -67,7 +67,7 @@ final class BitTrack {
     private func row(_ i: Int) -> UnsafeMutablePointer<UInt64> { ring + (i % BitTrack.rows) * t.words }
 
     /// The bits at `from`, moved over the byte `c`, added to those at `to`; what ends there is reported.
-    private func move(_ from: UnsafeMutablePointer<UInt64>, _ c: Int, _ to: UnsafeMutablePointer<UInt64>, end: Int) {
+    private func move(_ from: UnsafeMutablePointer<UInt64>, _ c: Int, _ to: UnsafeMutablePointer<UInt64>, end: Int, opens: Bool = false) {
         let W = t.words, m = t.mask + c * W, s = t.starts, e = t.ends
         var done: UInt64 = 0, w = 0
         if t.apart {
@@ -91,9 +91,11 @@ final class BitTrack {
             }
         }
         guard done != 0 else { return }
+        var carry: UInt64 = 0
         for w in 0..<W {
-            var v = to[w] & e[w]
-            while v != 0 { hits.append((t.whichEnds[w * 64 + v.trailingZeroBitCount]!, end)); v &= v - 1 }
+            var v = (from[w] << 1 | carry | s[w]) & m[w] & e[w]
+            carry = t.apart ? 0 : from[w] >> 63
+            while v != 0 { hits.append((t.whichEnds[w * 64 + v.trailingZeroBitCount]!, end, opens)); v &= v - 1 }
         }
     }
 
@@ -135,7 +137,7 @@ final class BitTrack {
         let W = t.words
         if r.count == 1 {
             if r.bytes == 0 { keep(here, to, all: true); return }
-            move(here, Int(r.bytes), to, end: r.end)
+            move(here, Int(r.bytes), to, end: r.end, opens: r.opens)
             if reader.lineBreak(i, r) { keep(here, to, all: false) }
             return
         }
@@ -213,7 +215,7 @@ struct WrittenFinder {
             if WrittenFinder.stops[Int(p[i])] { busyTo = max(busyTo, end + longestHead) }
             if !track.hits.isEmpty {
                 for h in track.hits {
-                    for w in heads[h.which].which where list[w].count == heads[h.which].bytes.count { out.append((w, h.end)) }
+                    for w in heads[h.which].which where !h.opens && list[w].count == heads[h.which].bytes.count { out.append((w, h.end)) }
                     note(h.which, seen <= span ? recent[0] : recent[seen % span])
                 }
                 track.dropHits()
@@ -237,7 +239,7 @@ struct WrittenFinder {
                 left = list[w].count * WrittenFinder.widest + span
             }
             go(to: n)
-            out += track.hits.map { (w, $0.end) }
+            out += track.hits.filter { !$0.opens }.map { (w, $0.end) }
         }
         return out
     }
