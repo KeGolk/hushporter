@@ -228,9 +228,10 @@ extension Policy {
 public enum RuleChange {
     /// Narrowing needs no Touch ID (ask, unbind, a Postgres temporary role), except on a key marked "always ask": every
     /// change to that one does, and so does setting or clearing the mark itself.
-    public static func needsTouchID(_ args: [String], alwaysAsk: Bool) -> Bool {
+    /// `role`: the temporary database role the key has now. Another one can be a stronger one, so only the first is free.
+    public static func needsTouchID(_ args: [String], alwaysAsk: Bool, role: String? = nil) -> Bool {
         guard args.count >= 2, !alwaysAsk, args[1] != "always-ask" else { return true }
-        return !(args[1] == "ask" || args[1] == "unbind" || (args[1] == "pg-temp-role" && args.count == 3 && args[2] != "off"))
+        return !(args[1] == "ask" || args[1] == "unbind" || (args[1] == "pg-temp-role" && args.count == 3 && args[2] != "off" && (role == nil || role == args[2])))
     }
 
     /// "Always asks" must be true. A marked key that never asks (automatic for its programs, and no gate approval)

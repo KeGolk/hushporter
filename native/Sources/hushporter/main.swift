@@ -47,6 +47,8 @@ func add(_ args: [String]) -> Never {
     let policy = Store.policy()
     let replacing = Keychain.read(name) != nil
     var mode: KeyRule.Mode = policy.keys[name]?.mode ?? .automatic
+    // The panels below say where the key may go afterwards when this command adds a host.
+    let hostRow = host.map { h in [("May go to", ((policy.keys[name]?.hosts ?? []).filter { $0 != h } + [h]).joined(separator: ", "))] } ?? []
     var addedVia = "cli add"   // the add panel; a file or a paste says so below
     // Pass step 3: a full pass covers a value the agent supplies (a file, stdin); it never widens an existing key.
     var byPass = false
@@ -60,7 +62,8 @@ func add(_ args: [String]) -> Never {
         guard name == MacPassword.account || !KeyShape.tooShort(value) else {
             fail("refused: \(key) in \(file) is under \(KeyShape.minLength) characters, too short to be a key", code: 65)
         }
-        var rows = [("From", "\(file) : \(key)"), ("Into", "vault : \(name)")]
+        var rows = [("From", "\(file) : \(key)"), ("Into", "vault : \(name)")] + hostRow
+        if replacing { rows.append(("Replaces", "the value \(name) has now")) }
         if let w = KeyShape.warning(name: name, value: value) { rows.append(("Check", w)) }
         guard let o = FullPassAsk.gate(.put, key: name, panel: {
             ConfirmFlow.present(symbol: "tray.and.arrow.down.fill", title: "Move \(name) into your vault?",
@@ -75,7 +78,7 @@ func add(_ args: [String]) -> Never {
         // S17: the mod caught a key pasted into a prompt and hands it over here on stdin; it never reached the model.
         let value = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !KeyShape.tooShort(value) else { fail("refused: too short to be a key", code: 65) }
-        var rows = [("Into", "vault : \(name)")]
+        var rows = [("Into", "vault : \(name)")] + hostRow
         if let w = KeyShape.warning(name: name, value: value) { rows.append(("Check", w)) }
         if replacing { rows.append(("Replaces", "the value \(name) has now")) }
         guard let o = FullPassAsk.gate(.put, key: name, panel: {
@@ -490,7 +493,7 @@ func rule(_ args: [String]) -> Never {
     if let why = RuleChange.alwaysAskDishonest(r) { fail("refused: \(why.replacingOccurrences(of: "NAME", with: name))", code: 64) }
     // Widening needs Touch ID; narrowing does not, except on an "always ask" key (RuleChange). A full pass covers
     // what FullPass.classify allows; widening an existing key gets its own panel.
-    let touch = RuleChange.needsTouchID(args, alwaysAsk: p.keys[name]?.alwaysAsk == true)
+    let touch = RuleChange.needsTouchID(args, alwaysAsk: p.keys[name]?.alwaysAsk == true, role: p.keys[name]?.gate?.pgTempRole)
     let usual = {
         ConfirmFlow.present(symbol: "checklist", title: "Change the rule for \(name)?", subtitle: what,
                             rows: [("Key", name), ("Rule", args.dropFirst().joined(separator: " "))],

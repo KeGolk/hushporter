@@ -4,11 +4,12 @@ import VaultCore
 
 let usage = """
 usage: hushporter-gate pg [--port N] [--state DIR] [--lock-fd N]
-       hushporter run --stdin 'GRANT LINES' NAME... -- hushporter-gate serve [--port N] [--listen ADDR]
+       hushporter-gate serve [--port N] [--listen ADDR]
                       [--relay-token-file FILE] [--state DIR] [--notify-command EXE --approve-base URL] [--intercept]
                       [--receipt-head-lines] [--refuse-lines]
 
-Reads one JSON grant per line on stdin (from the broker, never from a terminal), then serves
+Started by `hushporter gate` and `hushporter pg`, not by hand and not through `hushporter run`: the hosts come from
+your rules. Reads one JSON grant per line on stdin (from the broker, never from a terminal), then serves
 http://ADDR:PORT/<host>/<path> and forwards to https://<host>/<path>, attaching the real value only in the
 bound header for a bound host. Writes DIR/env with placeholders and base URLs for the agent to source.
 """

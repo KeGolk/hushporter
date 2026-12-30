@@ -54,6 +54,22 @@ public enum Program {
         return nil
     }
 
+    /// The gate programs. They read on stdin which key goes to which host, so only `gate` and `pg`, which build those
+    /// lines from the rules, may start one. Started by `run --stdin`, one would take the hosts from the caller.
+    public static let gates: Set<String> = ["hushporter-gate", "hushporter-gate2"]
+    public static let gateAdvice = "it is a gate, and it takes the hosts from whoever starts it; start it with hushporter gate NAME... or hushporter pg NAME, which take them from your rules"
+
+    /// By name, or by the identifier it is signed with, so a copy under another name is one too.
+    public static func isGate(_ realPath: String) -> Bool {
+        if gates.contains((realPath as NSString).lastPathComponent.lowercased()) { return true }
+        var code: SecStaticCode?
+        var info: CFDictionary?
+        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: realPath) as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, [], &info) == errSecSuccess,
+              let id = (info as? [String: Any])?[kSecCodeInfoIdentifier as String] as? String else { return false }
+        return gates.contains { id == $0 || id.hasPrefix($0 + "-") }   // a build tool adds `-` and a hash
+    }
+
     public static func isCurl(_ path: String) -> Bool { (path as NSString).lastPathComponent == "curl" }
 
     /// The real path of `name` as `execvp` would find it on `path`, symlinks resolved.

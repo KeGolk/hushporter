@@ -3,6 +3,26 @@ import Foundation
 /// S12: an OpenAPI 3 description (JSON) turned into named tools for the MCP server and operation rules for the gate.
 /// The tools file is only what the agent is offered; the rules in the policy are what the gate enforces.
 public struct ApiTools: Codable, Equatable, Sendable {
+    /// Conservative segment-wise overlap check between two OpenAPI path templates (a `{param}` matches any segment).
+    /// Segments are percent-decoded before comparing so `/users/%6de` cannot evade an overlap check against `/users/me`,
+    /// and what follows a `?` or `#` is left out, as the gate leaves it out.
+    public static func pathsOverlap(_ a: String, _ b: String) -> Bool {
+        let norm = { (p: String) -> [String] in
+            p.prefix { $0 != "?" && $0 != "#" }.split(separator: "/").map { seg in
+                let raw = String(seg)
+                return (raw.removingPercentEncoding ?? raw).lowercased()
+            }
+        }
+        let sa = norm(a), sb = norm(b)
+        guard sa.count == sb.count else { return false }
+        for (x, y) in zip(sa, sb) {
+            let xVar = x.hasPrefix("{") && x.hasSuffix("}")
+            let yVar = y.hasPrefix("{") && y.hasSuffix("}")
+            if !xVar && !yVar && x != y { return false }
+        }
+        return true
+    }
+
     public struct Param: Codable, Equatable, Sendable { public var name, location: String; public var required: Bool }
     public struct Tool: Codable, Equatable, Sendable {
         public var name, method, path, description: String

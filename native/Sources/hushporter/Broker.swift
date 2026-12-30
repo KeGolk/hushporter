@@ -37,23 +37,30 @@ enum Broker {
             fail("cannot find \(req.argv[0]) on PATH", code: 127)
         }
         let args = Array(req.argv.dropFirst())
+        // What goes to the program's stdin is part of what the person approves and what the log keeps.
+        let commandLine = req.argv.joined(separator: " ") + (req.stdinTemplate.map { " <<< " + Display.safe($0) } ?? "")
+        if Program.isGate(program) {
+            Audit.log(.init(kind: "run", key: req.names.joined(separator: ","), program: program, command: commandLine, outcome: "refused", reason: Program.gateAdvice))
+            PassStrike.note(consumer: nil)
+            fail("refused: \(req.argv[0]): \(Program.gateAdvice)", code: 77)
+        }
         // The command as typed counts too: `npx` resolves to npx-cli.js, which a list of names would miss.
         // One release (0.4.59): every named key already bound to Claude Code (that file) runs, with a warning.
         let claudeGrace = Program.isClaudeCode(program) && req.names.allSatisfy { Store.policy().keys[$0]?.programs.contains(program) == true }
         if let why = Program.refusal(req.argv[0]), !claudeGrace {
-            Audit.log(.init(kind: "run", key: req.names.joined(separator: ","), program: program, command: req.argv.joined(separator: " "), outcome: "refused", reason: why))
+            Audit.log(.init(kind: "run", key: req.names.joined(separator: ","), program: program, command: commandLine, outcome: "refused", reason: why))
             PassStrike.note(consumer: nil)
             fail("refused: \(req.argv[0]): \(why)", code: 77)
         }
         if claudeGrace {
             FileHandle.standardError.write(Data("hushporter: warning: \(Program.claudeGraceWarning)\n".utf8))
-            Audit.log(.init(kind: "run", key: req.names.joined(separator: ","), program: program, command: req.argv.joined(separator: " "), outcome: "allowed", reason: "warning: " + Program.claudeGraceWarning))
+            Audit.log(.init(kind: "run", key: req.names.joined(separator: ","), program: program, command: commandLine, outcome: "allowed", reason: "warning: " + Program.claudeGraceWarning))
         }
         // M5: one fingerprint for the pin check and for the check of what really starts.
         // P7: from the policy's cache while the file is unchanged.
         var cache = Store.policy().fingerprints ?? [:]
         let (fingerprint, slices) = Program.fingerprints(program, cache: &cache)
-        let (policy, values) = authorize(req.names, program: program, args: args, commandLine: req.argv.joined(separator: " "), reason: req.reason,
+        let (policy, values) = authorize(req.names, program: program, args: args, commandLine: commandLine, reason: req.reason,
                                          fingerprint: fingerprint, cache: cache)
         let allow = req.names.flatMap { policy.keys[$0]?.envAllow ?? [] }
         let stdin = req.stdinTemplate.map { t in values.reduce(t) { $0.replacingOccurrences(of: "{\($1.0)}", with: $1.1) } + "\n" }
@@ -74,6 +81,7 @@ enum Broker {
         // 1. Rules first: a refusal needs no unlock.
         let fingerprint = known ?? Program.fingerprint(program)
         var toAsk: [String] = []
+        var remember: [String] = []   // the keys of an "always"
         var changed: String?
         for name in names {
             switch policy.decide(key: name, program: program, args: args, fingerprint: fingerprint) {
@@ -116,10 +124,7 @@ enum Broker {
                 fail("you declined \(toAsk.joined(separator: ", ")) for \(program)", code: 77)
             case .once: break
             case .always:
-                for k in toAsk where policy.keys[k]?.mode == .automatic {
-                    if !policy.keys[k]!.programs.contains(program) { policy.keys[k]!.programs.append(program) }
-                    policy.keys[k]!.pins = (policy.keys[k]!.pins ?? [:]).merging([program: fingerprint].compactMapValues { $0 }) { $1 }
-                }
+                remember = toAsk
             }
         }
 
@@ -131,7 +136,26 @@ enum Broker {
                 fail("could not read \(name) (missing, or Bitwarden locked)", code: 74)
             }
             values.append((name, v))
-            policy.keys[name]?.lastUsed = Date()
+        }
+
+        // 5. A panel can be open for long, and this run can be held up. So the rules are read again, and what the person
+        // changed meanwhile counts and stays: saving the copy from the start would undo it.
+        policy = Store.policy()
+        for name in names {
+            let still = switch policy.decide(key: name, program: program, args: args, fingerprint: fingerprint) {
+            case .allow: true
+            case .refuse: false
+            case .ask, .changed: toAsk.contains(name) || (passID != nil && policy.passCovers(key: name, program: program, args: args, fingerprint: fingerprint))
+            }
+            guard still, policy.keys[name] != nil else {
+                Audit.log(.init(kind: "run", key: name, program: program, command: commandLine, outcome: "refused", reason: "its rule changed meanwhile", values: values))
+                fail("refused: the rule for \(name) changed meanwhile; run it again", code: 77)
+            }
+            if remember.contains(name), policy.keys[name]!.mode == .automatic {
+                if !policy.keys[name]!.programs.contains(program) { policy.keys[name]!.programs.append(program) }
+                policy.keys[name]!.pins = (policy.keys[name]!.pins ?? [:]).merging([program: fingerprint].compactMapValues { $0 }) { $1 }
+            }
+            policy.keys[name]!.lastUsed = Date()
             // A binding approved before pins existed takes its pin now (trust on first use after the upgrade). One
             // allowed with a pin that differs can only be a pre-0.4.52 SHA-256 pin of these same bytes: re-pin by cdhash.
             let pin = policy.keys[name]!.pins?[program]

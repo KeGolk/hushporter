@@ -177,7 +177,9 @@ public struct PinnedRequest: Sendable {
         }
         if !names.contains("user-agent") { out += Data("User-Agent: hushporter-gate\r\n".utf8) }
         if !names.contains("accept") { out += Data("Accept: */*\r\n".utf8) }
-        out += Data("Accept-Encoding: gzip, deflate\r\n".utf8)   // C46: only what the swap point decodes
+        // Not packed: how small an answer packs depends on the value when it stands beside text the caller chose, and the
+        // sizes of the pieces that go on would tell it. A server that packs all the same is still read (C46).
+        out += Data("Accept-Encoding: identity\r\n".utf8)
         if !body.isEmpty || ["POST", "PUT", "PATCH"].contains(method.uppercased()) { out += Data("Content-Length: \(body.count)\r\n".utf8) }
         out += Data("Connection: close\r\n\r\n".utf8)
         return out + body

@@ -45,7 +45,7 @@ enum ApiCommand {
             let weakens = added.contains { op in
                 let newRank = rank[op.policy] ?? 2
                 return existingRestricted.contains { ex in
-                    ex.method.uppercased() == op.method.uppercased() && newRank > (rank[ex.policy] ?? 0) && pathsOverlap(ex.path, op.path)
+                    ex.method.uppercased() == op.method.uppercased() && newRank > (rank[ex.policy] ?? 0) && ApiTools.pathsOverlap(ex.path, op.path)
                 }
             }
             if weakens {
@@ -62,7 +62,12 @@ enum ApiCommand {
             print("the gate enforces these whenever \(a[2]) is used; restart it (hushporter gate \(a[2])) and the MCP server shows them as tools")
             exit(0)
         case "policy" where a.count == 4 && ["allow", "ask", "block"].contains(a[3]):
-            let t = load(a[1])
+            // The tools file is the agent's to edit: a path added to it by hand would get a rule nobody was asked about.
+            guard let bytes = FileManager.default.contents(atPath: file(a[1]).path),
+                  vouched()[file(a[1]).lastPathComponent] == SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined(),
+                  let t = try? JSONDecoder().decode(ApiTools.self, from: bytes) else {
+                fail("refused: the tools of \(a[1]) are missing or were changed outside Hushporter; import \(a[1]) again", code: 77)
+            }
             guard let tool = t.tools.first(where: { $0.name == a[2] }) else { fail("\(a[1]) has no tool \(a[2]); see: hushporter api list", code: 65) }
             var p = Store.policy()
             guard var r = p.keys[t.key], var ops = r.gate?.operations else { fail("\(t.key) has no imported operations; import \(a[1]) again", code: 65) }
@@ -123,25 +128,6 @@ enum ApiCommand {
     }
 
     static func valid(_ api: String) -> Bool { api.range(of: "^[a-z][a-z0-9-]{0,31}$", options: .regularExpression) != nil }
-
-    /// Conservative segment-wise overlap check between two OpenAPI path templates (a `{param}` matches any segment).
-    /// Segments are percent-decoded before comparing so `/users/%6de` cannot evade an overlap check against `/users/me`.
-    static func pathsOverlap(_ a: String, _ b: String) -> Bool {
-        let norm = { (p: String) -> [String] in
-            p.split(separator: "/").map { seg in
-                let raw = String(seg)
-                return (raw.removingPercentEncoding ?? raw).lowercased()
-            }
-        }
-        let sa = norm(a), sb = norm(b)
-        guard sa.count == sb.count else { return false }
-        for (x, y) in zip(sa, sb) {
-            let xVar = x.hasPrefix("{") && x.hasSuffix("}")
-            let yVar = y.hasPrefix("{") && y.hasSuffix("}")
-            if !xVar && !yVar && x != y { return false }
-        }
-        return true
-    }
 
     static func load(_ api: String) -> ApiTools {
         guard valid(api), let d = FileManager.default.contents(atPath: file(api).path),

@@ -8,6 +8,22 @@ the mod's version in `.claude-plugin/plugin.json` moves with it.
 Security release. Vault format, stand-in handles and the Stand-in wire format are unchanged. Takes Stand-in 1.0.3.
 
 Security:
+- macOS: an agent could start the gate program itself with `hushporter run --stdin` and tell it which key goes to which
+  host, so a key could go to a host that your rules do not name. It needed an open vault, and the gate once allowed with
+  "Always allow" or a running use pass. `run` now refuses the gate programs, under any file name. `hushporter gate` and
+  `hushporter pg`, which take the hosts from your rules, start them as before.
+- macOS: the panel and the log of `hushporter run --stdin` did not show the text that goes to the program. They do now, with the
+  names of the keys in it and never a value.
+- macOS: `hushporter add --from-file` and `--stdin` with `--host` gave a key one more host, and the panel did not say so. It shows
+  where the key may go afterwards, and that it replaces a value when it does.
+- macOS: `hushporter api policy` took the path of a tool from a file the agent can edit. It now refuses a tools file that was
+  changed outside Hushporter, and the check for overlapping paths reads a path without its `?` and `#`, as the gate does.
+- macOS: `hushporter rule NAME pg-temp-role ROLE` changed one temporary database role into another without asking. Only the first
+  one, which narrows, is still free. Another one needs Touch ID.
+- macOS: a rule you changed while a panel of `hushporter run` was open could be undone when that run ended. The rules are now read
+  again after the panel, and a run whose key was narrowed meanwhile is refused.
+- macOS: the gate asked servers for packed answers. How small an answer packs depends on what stands in it, so someone who
+  could choose text beside a value could learn from the sizes. It asks for unpacked ones now, as on Linux and Windows.
 - The gate answered a request with any `Host` and any `Origin`. A web page could use DNS rebinding to send requests with
   the keys the gate serves, within their rules; it could not read a value. The gate now answers only at its own address
   and port, and refuses another `Origin`, `null` and a cross-site `Sec-Fetch-Site` with a plain 403. A relay is not

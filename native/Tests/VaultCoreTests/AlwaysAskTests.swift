@@ -44,6 +44,14 @@ import Testing
         #expect(RuleChange.needsTouchID(["K", "pg-temp-role", "off"], alwaysAsk: false))
     }
 
+    /// The first temporary role narrows; another one in its place can be a stronger one.
+    @Test func anotherDatabaseRoleNeedsTouchID() {
+        #expect(!RuleChange.needsTouchID(["K", "pg-temp-role", "reader"], alwaysAsk: false, role: nil))
+        #expect(!RuleChange.needsTouchID(["K", "pg-temp-role", "reader"], alwaysAsk: false, role: "reader"))
+        #expect(RuleChange.needsTouchID(["K", "pg-temp-role", "owner"], alwaysAsk: false, role: "reader"))
+        #expect(!RuleChange.needsTouchID(["K", "ask"], alwaysAsk: false, role: "reader"))   // control
+    }
+
     @Test func theMarkChangesOnlyWithTouchIDBothWays() {
         #expect(RuleChange.needsTouchID(["K", "always-ask", "on"], alwaysAsk: false))
         #expect(RuleChange.needsTouchID(["K", "always-ask", "off"], alwaysAsk: true))

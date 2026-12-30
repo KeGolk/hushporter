@@ -50,3 +50,14 @@ let petSpec = Data(#"""
     #expect(ApiTools.defaultPolicy("OPTIONS") == "ask" && ApiTools.defaultPolicy("options") == "ask")
     #expect(ApiTools.reads == ApprovalCard.readMethods)
 }
+
+/// A path is compared as the gate reads it: decoded, without its query or fragment.
+@Test func overlapLooksPastAQueryAndAFragment() {
+    #expect(ApiTools.pathsOverlap("/users/{id}", "/users/me"))
+    #expect(ApiTools.pathsOverlap("/users/me", "/users/%6de"))
+    #expect(ApiTools.pathsOverlap("/users/me", "/users/me?x=1"))
+    #expect(ApiTools.pathsOverlap("/users/me", "/users/me#x"))
+    #expect(ApiTools.pathsOverlap("/users/me", "/users/me?a/b"))
+    #expect(!ApiTools.pathsOverlap("/users/me", "/users/you?x=1"))   // control
+    #expect(!ApiTools.pathsOverlap("/users/me", "/users"))
+}
